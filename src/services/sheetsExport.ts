@@ -178,11 +178,12 @@ export async function exportLeadsToGoogleSheet(
         isNewSheet = true;
 
         // Write Headers
-        await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A1:update?valueInputOption=RAW`, {
+        const headerRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A1?valueInputOption=RAW`, {
           method: 'PUT',
           headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ values: [HEADERS] })
         });
+        if (!headerRes.ok) throw new Error(`Failed to write headers: ${await headerRes.text()}`);
       }
     }
 
@@ -258,6 +259,7 @@ export async function exportLeadsToGoogleSheet(
         escapeValue(l.notes)                                // 24: Notes
       ]);
 
+      console.log(`[Export Diagnostic] Submitting ${valueRows.length} rows to spreadsheet ${spreadsheetId}`);
       const appendRes = await fetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A1:append?valueInputOption=USER_ENTERED`,
         {
@@ -267,6 +269,27 @@ export async function exportLeadsToGoogleSheet(
         }
       );
       if (!appendRes.ok) throw new Error(`Failed to write rows: ${await appendRes.text()}`);
+
+      const appendData = await appendRes.json();
+      console.log('[Export Diagnostic] Append response:', appendData);
+      const updatedRowsCount = appendData?.updates?.updatedRows || 0;
+      if (updatedRowsCount === 0 && valueRows.length > 0) {
+        throw new Error('Google Sheets API reported 0 updated rows despite having data to append.');
+      }
+
+      // Read-back verification (Phase 6)
+      const readBackRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A:B`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (readBackRes.ok) {
+        const readBackData = await readBackRes.json();
+        const readRows = readBackData.values || [];
+        console.log(`[Export Diagnostic] Read-back verification: found ${readRows.length} total rows in sheet (expected at least ${leadsToAdd.length + 1}).`);
+        if (readRows.length <= 1 && leadsToAdd.length > 0) {
+          throw new Error('Read-back verification failed: Sheet data rows are blank after append.');
+        }
+      }
     }
 
     // Step 5: Format Spreadsheet
