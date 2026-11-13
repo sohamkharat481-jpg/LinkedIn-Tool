@@ -258,6 +258,8 @@ export interface GoogleSheetExportResult {
   skippedDuplicatesCount: number;
   message: string;
   updatedRows?: number;
+  skippedInvalidCount?: number;
+  validationWarnings?: string[];
 }
 
 export interface ProviderStatusInfo {

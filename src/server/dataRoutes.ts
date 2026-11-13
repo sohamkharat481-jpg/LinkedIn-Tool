@@ -12,8 +12,20 @@ import {
 import { Organization, Workspace, Client, LeadRecord, SearchHistoryRecord, GoogleIntegration, ExportHistoryRecord } from '../types';
 import { logger } from '../services/loggerService';
 import { dbService } from '../services/storage';
+import { normalizeLeadRecord, isGenuineLinkedInProfileUrl, isValidHttpUrl } from '../services/leadNormalizer';
 
 export const dataRouter = express.Router();
+
+const normalizeClientRow = (c: any) => {
+    if (!c) return c;
+    return {
+        ...c,
+        organizationId: c.organizationId || c.organization_id || '',
+        workspaceId: c.workspaceId || c.workspace_id || '',
+        createdAt: c.createdAt || c.created_at || new Date().toISOString(),
+        updatedAt: c.updatedAt || c.updated_at || c.created_at || new Date().toISOString()
+    };
+};
 
 /**
  * SCHEMA DEFINITIONS
@@ -462,7 +474,7 @@ dataRouter.get('/workspaces/:workspaceId/clients', async (req: Request, res: Res
                 .order('created_at', { ascending: false });
 
             if (error) throw error;
-            return res.json({ clients: data || [] });
+            return res.json({ clients: (data || []).map(normalizeClientRow) });
         }
         if (process.env.NODE_ENV === 'test') {
             return res.json({ clients: dbService.getClients(workspaceId) });
@@ -497,7 +509,7 @@ dataRouter.post('/workspaces/:workspaceId/clients', async (req: Request, res: Re
                 .single();
 
             if (error) throw error;
-            return res.status(201).json({ client: data });
+            return res.status(201).json({ client: normalizeClientRow(data) });
         }
         if (process.env.NODE_ENV === 'test') {
             const client = dbService.addClient(workspaceId, name, niche, notes);
@@ -533,7 +545,7 @@ dataRouter.put('/workspaces/:workspaceId/clients/:clientId', async (req: Request
                 .single();
 
             if (error) throw error;
-            return res.json({ client: data });
+            return res.json({ client: normalizeClientRow(data) });
         }
         if (process.env.NODE_ENV === 'test') {
             const client = dbService.updateClient(workspaceId, clientId, validUpdates);
@@ -612,16 +624,16 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
 
                 const leadsData = await fetchLeadsWithSchemaFallback(workspaceId, leadIds, ALL_LEAD_COLUMNS);
                 
-                // Map the clientId back onto the leads for the frontend
+                // Normalize snake_case DB rows into canonical camelCase LeadRecord objects
                 const leadsWithClientId = (leadsData || []).map((l: any) => {
                     const clRow = (clData || []).find(r => r.lead_id === l.id);
-                    return {
-                        ...l,
+                    return normalizeLeadRecord(l, {
+                        workspaceId,
                         clientId: clientId.trim(),
                         status: clRow?.status || 'Not Contacted',
                         notes: clRow?.notes || '',
-                        dateAdded: l.created_at || new Date().toISOString()
-                    };
+                        dateAdded: l.created_at || l.dateAdded || new Date().toISOString()
+                    });
                 });
 
                 return res.json({ leads: leadsWithClientId });
@@ -649,29 +661,31 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
 
                 const data = await fetchLeadsWithSchemaFallback(workspaceId, leadIds, ALL_LEAD_COLUMNS);
 
-                // Map the clientId onto each lead record
+                // Normalize snake_case DB rows and attach client association
                 const leadsWithClientId = (data || []).map((l: any) => {
                     const clRow = (clData || []).find(r => r.lead_id === l.id);
-                    return {
-                        ...l,
-                        clientId: leadClientMap.get(l.id),
+                    return normalizeLeadRecord(l, {
+                        workspaceId,
+                        clientId: leadClientMap.get(l.id) || '',
                         status: clRow?.status || 'Not Contacted',
                         notes: clRow?.notes || '',
-                        dateAdded: l.created_at || new Date().toISOString()
-                    };
+                        dateAdded: l.created_at || l.dateAdded || new Date().toISOString()
+                    });
                 });
 
                 return res.json({ leads: leadsWithClientId });
             }
         }
         if (process.env.NODE_ENV === 'test') {
-            const leads = clientId ? dbService.getLeadsForClient(workspaceId, clientId as string) : dbService.getAllLeads(workspaceId);
+            const leads = (clientId ? dbService.getLeadsForClient(workspaceId, clientId as string) : dbService.getAllLeads(workspaceId))
+                .map((l) => normalizeLeadRecord(l, { workspaceId }));
             return res.json({ leads });
         }
         return res.status(503).json({ error: 'Database service unavailable' });
     } catch (err: any) {
         if (process.env.NODE_ENV === 'test') {
-            const leads = clientId ? dbService.getLeadsForClient(workspaceId, clientId as string) : dbService.getAllLeads(workspaceId);
+            const leads = (clientId ? dbService.getLeadsForClient(workspaceId, clientId as string) : dbService.getAllLeads(workspaceId))
+                .map((l) => normalizeLeadRecord(l, { workspaceId }));
             return res.json({ leads });
         }
         logger.error('Lead fetch failed', { workspaceId, error: err.message });
@@ -709,12 +723,13 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
             if (leadsData) {
                 const leadsWithMeta = leadsData.map((l: any) => {
                     const clRow = (clData || []).find(r => r.lead_id === l.id);
-                    return {
-                        ...l,
+                    return normalizeLeadRecord(l, {
+                        workspaceId,
+                        clientId,
                         status: clRow?.status || 'Not Contacted',
                         notes: clRow?.notes || '',
-                        dateAdded: l.created_at || new Date().toISOString()
-                    };
+                        dateAdded: l.created_at || l.dateAdded || new Date().toISOString()
+                    });
                 });
                 return res.json({
                     success: true,
@@ -725,7 +740,8 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
             }
         }
         if (process.env.NODE_ENV === 'test') {
-            const leads = dbService.getLeadsForClient(workspaceId, clientId);
+            const leads = dbService.getLeadsForClient(workspaceId, clientId)
+                .map((l) => normalizeLeadRecord(l, { workspaceId, clientId }));
             return res.json({
                 success: true,
                 clientId,
@@ -736,7 +752,8 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
         return res.status(503).json({ error: 'Database service unavailable' });
     } catch (err: any) {
         if (process.env.NODE_ENV === 'test') {
-            const leads = dbService.getLeadsForClient(workspaceId, clientId);
+            const leads = dbService.getLeadsForClient(workspaceId, clientId)
+                .map((l) => normalizeLeadRecord(l, { workspaceId, clientId }));
             return res.json({
                 success: true,
                 clientId,
@@ -756,11 +773,27 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        const leadList = Array.isArray(leads) ? leads : [];
+        const rawLeadList = Array.isArray(leads) ? leads : [];
+        const leadList = rawLeadList.filter((l: any) => {
+            const candidateName = String(l?.full_name || l?.fullName || l?.name || '').trim();
+            const candidateUrl = l?.profile_url || l?.profileUrl || l?.linkedin_profile_url || l?.linkedInProfileUrl || l?.linkedin_url || l?.linkedinUrl;
+            const badNames = new Set(['anonymous lead', 'unknown', 'n/a', 'unavailable']);
+            return candidateName.length >= 2 && !badNames.has(candidateName.toLowerCase()) && !/^q\d+$/i.test(candidateName) && isValidHttpUrl(candidateUrl);
+        });
         if (getSupabaseServerClient) {
+            if (leadList.length === 0) {
+                return res.status(200).json({
+                    success: true,
+                    added: 0,
+                    rejectedInvalidCount: rawLeadList.length,
+                    persistenceStatus: 'confirmed',
+                    persistenceMessage: 'No valid leads to persist.'
+                });
+            }
+            const leadIdSeedMap = new Map<any, string>();
             // 1. Resolve existing IDs to prevent changing them during upsert
             const profileUrls = leadList
-                .map((l: any) => (l.profile_url || l.profileUrl || l.linkedin_url || l.linkedinUrl))
+                .map((l: any) => (l.profile_url || l.profileUrl || l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedin_url || l.linkedinUrl))
                 .filter(Boolean);
             
             const existingIdMap = new Map<string, string>();
@@ -776,18 +809,29 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                 });
             }
 
-            // 2. Prepare leads with valid IDs and full field mapping
+            // 2. Prepare leads with valid IDs and full field mapping (never fabricate fields)
             const prepareLeadPayload = (l: any, minimal = false) => {
-                const profileUrl = l.profile_url || l.profileUrl || l.linkedin_url || l.linkedinUrl || `https://www.linkedin.com/in/lead-${Math.random().toString(36).substr(2, 9)}`;
+                const rawLinkedin = l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedinProfileUrl || l.linkedin_url || l.linkedinUrl;
+                const explicitLinkedinUrl = isGenuineLinkedInProfileUrl(rawLinkedin)
+                    ? rawLinkedin.trim()
+                    : isGenuineLinkedInProfileUrl(l.profile_url || l.profileUrl)
+                    ? String(l.profile_url || l.profileUrl).trim()
+                    : null;
+                const profileUrl = (isValidHttpUrl(l.profile_url) ? l.profile_url.trim() : null) ||
+                    (isValidHttpUrl(l.profileUrl) ? l.profileUrl.trim() : null) ||
+                    explicitLinkedinUrl ||
+                    (isValidHttpUrl(rawLinkedin) ? String(rawLinkedin).trim() : '');
+                const resolvedId = l.id || existingIdMap.get(profileUrl) || leadIdSeedMap.get(l) || crypto.randomUUID();
+                leadIdSeedMap.set(l, resolvedId);
                 
                 const coreBase = {
-                    id: l.id || existingIdMap.get(profileUrl) || crypto.randomUUID(),
+                    id: resolvedId,
                     workspace_id: workspaceId,
-                    full_name: l.full_name || l.fullName || l.name || 'Anonymous Lead',
-                    headline: l.headline || l.job_title || l.title || l.headlineRole || '',
-                    current_job_title: l.current_job_title || l.currentJobTitle || l.job_title || l.title || '',
+                    full_name: String(l.full_name || l.fullName || l.name || '').trim(),
+                    headline: l.headline || l.company_description || l.companyDescription || l.description || '',
+                    current_job_title: l.current_job_title || l.currentJobTitle || l.jobTitle || l.job_title || l.title || '',
                     company_name: l.company_name || l.companyName || l.company || '',
-                    location: l.location || l.country || '',
+                    location: l.location || l.business_country || l.businessCountry || l.country || '',
                     profile_url: profileUrl,
                     source: l.source || 'Wikidata'
                 };
@@ -796,19 +840,19 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
 
                 return {
                     ...coreBase,
-                    seniority: l.seniority || 'Entry',
+                    seniority: l.seniority || null,
                     // Expanded professional fields
                     lead_type: l.lead_type || l.leadType || 'business',
-                    business_category: l.business_category || l.businessCategory,
+                    business_category: l.business_category || l.businessCategory || l.industryName || l.industry_name || (typeof l.industry === 'string' ? l.industry : undefined),
                     business_website: l.business_website || l.businessWebsite,
                     business_phone: l.business_phone || l.businessPhone,
                     business_address: l.business_address || l.businessAddress,
                     business_city: l.business_city || l.businessCity,
-                    business_country: l.business_country || l.businessCountry,
+                    business_country: l.business_country || l.businessCountry || l.country,
                     latitude: l.latitude,
                     longitude: l.longitude,
-                    business_email: l.business_email || l.businessEmail,
-                    linkedin_profile_url: l.linkedin_profile_url || l.linkedInProfileUrl || l.profileUrl,
+                    business_email: l.business_email || l.businessEmail || l.email,
+                    linkedin_profile_url: explicitLinkedinUrl,
                     contact_source: l.contact_source || l.contactSource || l.source || 'Wikidata',
                     contact_verification_status: l.contact_verification_status || l.contactVerificationStatus || 'Not checked',
                     
@@ -821,7 +865,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                     instagram_last_checked_at: l.instagram_last_checked_at || l.instagramLastCheckedAt,
                     
                     // B2B Relevance & Intelligence fields
-                    relevance_score: l.relevance_score || l.relevanceScore,
+                    relevance_score: l.relevance_score ?? l.relevanceScore,
                     relevance_explanation: l.relevance_explanation || l.relevanceExplanation,
                     relevance_breakdown: l.relevance_breakdown || l.relevanceBreakdown,
                     b2b_classification: l.b2b_classification || l.b2bClassification || 'Discovered',
@@ -1211,7 +1255,20 @@ dataRouter.get('/workspaces/:workspaceId/google-integrations', async (req: Reque
                 .eq('client_id', clientId)
                 .maybeSingle();
 
-            if (!error && data) return res.json({ integration: data });
+            if (!error && data) {
+                return res.json({
+                    integration: {
+                        ...data,
+                        organizationId: data.organizationId || data.organization_id || '',
+                        workspaceId: data.workspaceId || data.workspace_id || '',
+                        clientId: data.clientId || data.client_id || '',
+                        spreadsheetId: data.spreadsheetId || data.spreadsheet_id || '',
+                        spreadsheetUrl: data.spreadsheetUrl || data.spreadsheet_url || '',
+                        sheetTitle: data.sheetTitle || data.sheet_title || 'Leads',
+                        lastExportedAt: data.lastExportedAt || data.last_exported_at || ''
+                    }
+                });
+            }
         }
         if (process.env.NODE_ENV === 'test') {
             const integration = dbService.getGoogleIntegration(workspaceId, clientId as string);

@@ -15,6 +15,7 @@ import {
 } from '../types';
 import { apiUrl } from './apiClient';
 import { getAuthToken } from './auth';
+import { normalizeLeadRecord } from './leadNormalizer';
 
 export type LeadPersistenceStatus = 'confirmed' | 'pending' | 'failed';
 
@@ -180,10 +181,15 @@ export class SupabaseDataService {
       `/api/workspaces/${encodeURIComponent(workspaceId)}/leads${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`
     );
     if (apiRes.success && Array.isArray(apiRes.data?.leads)) {
-      return apiRes.data.leads;
+      return apiRes.data.leads.map((l) =>
+        normalizeLeadRecord(l, clientId ? { workspaceId, clientId } : { workspaceId })
+      );
     }
     if (process.env.NODE_ENV === 'test') {
-      return clientId ? dbService.getLeadsForClient(workspaceId, clientId) : dbService.getAllLeads(workspaceId);
+      const leads = clientId ? dbService.getLeadsForClient(workspaceId, clientId) : dbService.getAllLeads(workspaceId);
+      return leads.map((l) =>
+        normalizeLeadRecord(l, clientId ? { workspaceId, clientId } : { workspaceId })
+      );
     }
     throw new Error(apiRes.error || 'Failed to fetch leads.');
   }

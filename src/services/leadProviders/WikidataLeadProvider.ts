@@ -165,7 +165,9 @@ export class WikidataLeadProvider implements LeadProvider {
       const seenUrls = new Set<string>();
       const leads: RawLead[] = [];
 
+      const maxLeads = Math.min(Math.max(Number(filters.maxLeads) || 20, 1), 100);
       for (const binding of data.results.bindings) {
+        if (leads.length >= maxLeads) break;
         const lead = this.toLead(binding, primaryTitle, filters);
         if (lead && !seenUrls.has(lead.profileUrl)) {
           seenUrls.add(lead.profileUrl);
@@ -271,11 +273,11 @@ export class WikidataLeadProvider implements LeadProvider {
 
     const query = `
       SELECT DISTINCT 
-        ?item ?itemLabel ?itemDescription ?website ?countryLabel ?cityLabel 
+        ?item ?itemLabel ?itemDescription ?occLabel ?website ?countryLabel ?cityLabel 
         ?employerLabel ?dateOfBirth ?email ?phone ?linkedin ?instagram 
       WHERE {
         {
-          SELECT DISTINCT ?item WHERE {
+          SELECT DISTINCT ?item ?occ WHERE {
             ?item wdt:P106 ?occ .
             VALUES ?occ { ${occValues} }
             ${countryClause}
@@ -286,6 +288,7 @@ export class WikidataLeadProvider implements LeadProvider {
         }
         OPTIONAL { ?item wdt:P570 ?deathDate . }
         FILTER(!BOUND(?deathDate))
+        OPTIONAL { ?item schema:description ?itemDescription . FILTER(LANG(?itemDescription) = "en") }
         OPTIONAL { ?item wdt:P856 ?website . }
         OPTIONAL { ?item wdt:P27 ?country . }
         OPTIONAL { ?item wdt:P19 ?city . }
@@ -300,16 +303,27 @@ export class WikidataLeadProvider implements LeadProvider {
           ?country rdfs:label ?countryLabel .
           ?city rdfs:label ?cityLabel .
           ?employer rdfs:label ?employerLabel .
+          ?occ rdfs:label ?occLabel .
           ?item rdfs:label ?itemLabel .
         }
       }
-      LIMIT ${limit}
+      LIMIT ${limit * 2}
     `;
     console.log(`[Diagnostic] Final SPARQL Query: ${query}`);
     return query;
   }
 
-  private toLead(binding: any, requestedTitle: string, filters: LeadFilter): RawLead | null {
+  private formatOccupationLabel(rawOcc?: string): string {
+    if (!rawOcc) return '';
+    const trimmed = rawOcc.trim();
+    if (!trimmed || /^Q\d+$/i.test(trimmed)) return '';
+    return trimmed
+      .split(/\s+/)
+      .map((word) => (word.length > 0 ? word[0].toUpperCase() + word.slice(1) : ''))
+      .join(' ');
+  }
+
+  private toLead(binding: any, _requestedTitle: string, filters: LeadFilter): RawLead | null {
     if (!binding.item || !binding.item.value) {
         return null;
     }
@@ -335,7 +349,8 @@ export class WikidataLeadProvider implements LeadProvider {
         return null;
     }
 
-    const description = binding.itemDescription?.value || '';
+    const description = binding.itemDescription?.value ? binding.itemDescription.value.trim() : '';
+    const documentedOccupation = this.formatOccupationLabel(binding.occLabel?.value);
     const rawWebsite = binding.website?.value ? binding.website.value.trim() : undefined;
     const website = rawWebsite && /^https?:\/\//i.test(rawWebsite)
       ? rawWebsite.replace(/^https?:\/\//i, (m: string) => m.toLowerCase())
@@ -348,7 +363,9 @@ export class WikidataLeadProvider implements LeadProvider {
     const phone = rawPhone && rawPhone.length >= 5 ? rawPhone : undefined;
 
     const rawLinkedin = binding.linkedin?.value ? binding.linkedin.value.trim() : undefined;
-    const linkedInProfileUrl = rawLinkedin ? (rawLinkedin.startsWith('http') ? rawLinkedin : `https://www.linkedin.com/in/${rawLinkedin}`) : undefined;
+    const linkedInProfileUrl = rawLinkedin
+      ? (rawLinkedin.startsWith('http') ? rawLinkedin : `https://www.linkedin.com/in/${rawLinkedin}`)
+      : undefined;
     
     const rawInstagram = binding.instagram?.value ? binding.instagram.value.trim().replace(/^@/, '') : undefined;
     const instagramUsername = rawInstagram && /^[a-zA-Z0-9._]{1,30}$/.test(rawInstagram) ? rawInstagram : undefined;
@@ -358,32 +375,35 @@ export class WikidataLeadProvider implements LeadProvider {
     const instagramVerificationEvidence = instagramUsername ? `Official Wikidata statement (P2003) verified for ${label}` : undefined;
     const instagramLastCheckedAt = instagramUsername ? new Date().toISOString() : undefined;
 
-    const country = binding.countryLabel?.value ? binding.countryLabel.value.trim() : 'N/A';
-    const city = binding.cityLabel?.value ? binding.cityLabel.value.trim() : undefined;
-    const employer = binding.employerLabel?.value ? binding.employerLabel.value.trim() : undefined;
+    const rawCountry = binding.countryLabel?.value ? binding.countryLabel.value.trim() : '';
+    const country = rawCountry && !/^Q\d+$/i.test(rawCountry) ? rawCountry : '';
+    const rawCity = binding.cityLabel?.value ? binding.cityLabel.value.trim() : undefined;
+    const city = rawCity && !/^Q\d+$/i.test(rawCity) ? rawCity : undefined;
+    const rawEmployer = binding.employerLabel?.value ? binding.employerLabel.value.trim() : undefined;
+    const employer = rawEmployer && !/^Q\d+$/i.test(rawEmployer) ? rawEmployer : '';
     const dateOfBirth = binding.dateOfBirth?.value;
 
     const hasContact = Boolean(website || email || phone || linkedInProfileUrl || instagramUsername);
     const contactVerificationStatus = hasContact ? 'Available' : 'Not listed';
 
-    // Infer Seniority from filters or keywords if possible
-    let inferredSeniority: SeniorityLevel = 'Entry';
-    const titleLower = (employer || description || requestedTitle).toLowerCase();
-    if (titleLower.includes('ceo') || titleLower.includes('chief') || titleLower.includes('founder')) inferredSeniority = 'C-Level';
-    else if (titleLower.includes('vp') || titleLower.includes('vice president')) inferredSeniority = 'VP';
-    else if (titleLower.includes('director')) inferredSeniority = 'Director';
-    else if (titleLower.includes('senior')) inferredSeniority = 'Senior';
-    else if (titleLower.includes('manager')) inferredSeniority = 'Manager';
+    // Infer seniority ONLY from documented occupation, employer, or Wikidata description
+    let inferredSeniority: SeniorityLevel | undefined;
+    const titleLower = `${employer} ${description} ${documentedOccupation}`.toLowerCase();
+    if (/\b(ceo|chief executive|founder|co-founder)\b/.test(titleLower)) inferredSeniority = 'C-Level';
+    else if (/\b(vp|vice president)\b/.test(titleLower)) inferredSeniority = 'VP';
+    else if (/\bdirector\b/.test(titleLower)) inferredSeniority = 'Director';
+    else if (/\bsenior\b/.test(titleLower)) inferredSeniority = 'Senior';
+    else if (/\bmanager\b/.test(titleLower)) inferredSeniority = 'Manager';
 
     const baseLead: RawLead = {
       fullName: label,
-      headline: description || `Professional ${requestedTitle}`,
-      currentJobTitle: requestedTitle,
+      headline: description,
+      currentJobTitle: documentedOccupation,
       seniority: inferredSeniority,
-      companyName: employer || (description.toLowerCase().includes('founder') ? 'Founder / Self-Employed' : 'Independent / Public Entity'),
+      companyName: employer,
       location: country,
       businessCity: city,
-      businessCountry: country,
+      businessCountry: country || undefined,
       profileUrl: itemUri,
       connectionsOrFollowers: 'N/A',
       lastActivityDate: 'N/A',
@@ -391,7 +411,7 @@ export class WikidataLeadProvider implements LeadProvider {
       businessWebsite: website,
       businessEmail: email,
       businessPhone: phone,
-      linkedInProfileUrl: linkedInProfileUrl,
+      linkedInProfileUrl,
       contactSource: SOURCE_NAME,
       contactVerificationStatus,
       instagramUsername,

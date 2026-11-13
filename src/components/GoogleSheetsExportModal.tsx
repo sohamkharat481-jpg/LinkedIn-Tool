@@ -39,6 +39,8 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
   const [exportResult, setExportResult] = useState<{
     addedCount: number;
     skippedDuplicatesCount: number;
+    skippedInvalidCount?: number;
+    validationWarnings?: string[];
     spreadsheetUrl: string;
     message: string;
   } | null>(null);
@@ -103,6 +105,8 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
       setExportResult({
         addedCount: res.addedCount,
         skippedDuplicatesCount: res.skippedDuplicatesCount,
+        skippedInvalidCount: res.skippedInvalidCount,
+        validationWarnings: res.validationWarnings,
         spreadsheetUrl: res.spreadsheetUrl,
         message: res.message
       });
@@ -188,9 +192,16 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                 <div className="grid grid-cols-2 gap-3">
                    <button
                     type="button"
-                    onClick={() => {
-                       import('../services/sheetsExport').then(m => m.exportLeadsToCsv(clientName, leadsToExport));
-                       onClose();
+                    onClick={async () => {
+                      setExportError(null);
+                      const m = await import('../services/sheetsExport');
+                      const check = m.validateLeadsForExport(leadsToExport);
+                      if (check.validLeads.length === 0) {
+                        setExportError(`Cannot download CSV: No valid leads with mandatory fields found for "${clientName}".`);
+                        return;
+                      }
+                      m.exportLeadsToCsv(clientName, check.validLeads);
+                      onClose();
                     }}
                     className="flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold py-2.5 rounded-xl transition-all"
                   >
@@ -198,9 +209,16 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                       import('../services/sheetsExport').then(m => m.exportLeadsToXlsx(clientName, leadsToExport));
-                       onClose();
+                    onClick={async () => {
+                      setExportError(null);
+                      const m = await import('../services/sheetsExport');
+                      const check = m.validateLeadsForExport(leadsToExport);
+                      if (check.validLeads.length === 0) {
+                        setExportError(`Cannot download XLSX: No valid leads with mandatory fields found for "${clientName}".`);
+                        return;
+                      }
+                      await m.exportLeadsToXlsx(clientName, check.validLeads);
+                      onClose();
                     }}
                     className="flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold py-2.5 rounded-xl transition-all"
                   >
@@ -250,6 +268,15 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                   <span className="font-bold text-amber-600 text-base">{exportResult.skippedDuplicatesCount}</span>
                 </div>
               </div>
+
+              {exportResult.validationWarnings && exportResult.validationWarnings.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-800 text-[11px] rounded-xl p-3 text-left space-y-1">
+                  <p className="font-bold">Data Validation Notes:</p>
+                  {exportResult.validationWarnings.map((w, idx) => (
+                    <p key={idx}>• {w}</p>
+                  ))}
+                </div>
+              )}
 
               <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <a

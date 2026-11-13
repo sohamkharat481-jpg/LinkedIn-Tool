@@ -211,6 +211,11 @@ CREATE POLICY "Tenant isolation for workspaces" ON public.workspaces
     owner_id = auth.uid()::text
     OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
     OR organization_id IN (SELECT organization_id FROM public.users WHERE id = auth.uid()::text)
+  )
+  WITH CHECK (
+    owner_id = auth.uid()::text
+    OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    OR organization_id IN (SELECT organization_id FROM public.users WHERE id = auth.uid()::text)
   );
 
 -- 2. USERS POLICY
@@ -239,6 +244,13 @@ CREATE POLICY "Tenant isolation for clients" ON public.clients
       WHERE owner_id = auth.uid()::text 
       OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
     )
+  )
+  WITH CHECK (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
   );
 
 -- 4. LEADS POLICY
@@ -246,6 +258,13 @@ DROP POLICY IF EXISTS "Tenant isolation for leads" ON public.leads;
 CREATE POLICY "Tenant isolation for leads" ON public.leads
   FOR ALL
   USING (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
+  )
+  WITH CHECK (
     workspace_id IN (
       SELECT id FROM public.workspaces 
       WHERE owner_id = auth.uid()::text 
@@ -263,6 +282,13 @@ CREATE POLICY "Tenant isolation for client_leads" ON public.client_leads
       WHERE owner_id = auth.uid()::text 
       OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
     )
+  )
+  WITH CHECK (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
   );
 
 -- 6. LEAD SEARCHES POLICY
@@ -270,6 +296,13 @@ DROP POLICY IF EXISTS "Tenant isolation for lead_searches" ON public.lead_search
 CREATE POLICY "Tenant isolation for lead_searches" ON public.lead_searches
   FOR ALL
   USING (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
+  )
+  WITH CHECK (
     workspace_id IN (
       SELECT id FROM public.workspaces 
       WHERE owner_id = auth.uid()::text 
@@ -287,6 +320,13 @@ CREATE POLICY "Tenant isolation for google_integrations" ON public.google_integr
       WHERE owner_id = auth.uid()::text 
       OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
     )
+  )
+  WITH CHECK (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
   );
 
 -- 8. EXPORT HISTORY POLICY
@@ -299,6 +339,13 @@ CREATE POLICY "Tenant isolation for export_history" ON public.export_history
       WHERE owner_id = auth.uid()::text 
       OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
     )
+  )
+  WITH CHECK (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
   );
 
 -- 9. INSTAGRAM INTEGRATIONS POLICY
@@ -306,6 +353,13 @@ DROP POLICY IF EXISTS "Tenant isolation for instagram_integrations" ON public.in
 CREATE POLICY "Tenant isolation for instagram_integrations" ON public.instagram_integrations
   FOR ALL
   USING (
+    workspace_id IN (
+      SELECT id FROM public.workspaces 
+      WHERE owner_id = auth.uid()::text 
+      OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
+    )
+  )
+  WITH CHECK (
     workspace_id IN (
       SELECT id FROM public.workspaces 
       WHERE owner_id = auth.uid()::text 
