@@ -145,6 +145,7 @@ export async function exportLeadsToGoogleSheet(
   try {
     let spreadsheetId = existingSpreadsheetId;
     let sheetId = 0;
+    let sheetTitle = 'Leads';
     let isNewSheet = false;
 
     // Step 1: Resolve Spreadsheet
@@ -175,10 +176,11 @@ export async function exportLeadsToGoogleSheet(
         const createData = await createRes.json();
         spreadsheetId = createData.spreadsheetId;
         sheetId = createData.sheets[0].properties.sheetId;
+        sheetTitle = createData.sheets[0].properties.title || 'Leads';
         isNewSheet = true;
 
         // Write Headers
-        const headerRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A1?valueInputOption=RAW`, {
+        const headerRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetTitle)}!A1?valueInputOption=RAW`, {
           method: 'PUT',
           headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ values: [HEADERS] })
@@ -187,8 +189,8 @@ export async function exportLeadsToGoogleSheet(
       }
     }
 
-    // Get Sheet ID for formatting if not new
-    if (!isNewSheet && spreadsheetId) {
+    // Get Sheet ID and Title if not new
+    if (spreadsheetId) {
       const getRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`, {
         headers: { Authorization: `Bearer ${accessToken}` }
       });
@@ -196,6 +198,7 @@ export async function exportLeadsToGoogleSheet(
         const getData = await getRes.json();
         const sheet = getData.sheets.find((s: any) => s.properties.title === 'Leads') || getData.sheets[0];
         sheetId = sheet.properties.sheetId;
+        sheetTitle = sheet.properties.title || 'Leads';
       }
     }
 
@@ -204,7 +207,7 @@ export async function exportLeadsToGoogleSheet(
     // Step 2: Fetch existing rows to avoid duplicates
     let existingProfileUrls = new Set<string>();
     if (!isNewSheet) {
-      const readRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A:B`, {
+      const readRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetTitle)}!A:B`, {
         headers: { Authorization: `Bearer ${accessToken}` }
       });
       if (readRes.ok) {
@@ -259,13 +262,14 @@ export async function exportLeadsToGoogleSheet(
         escapeValue(l.notes)                                // 24: Notes
       ]);
 
-      console.log(`[Export Diagnostic] Submitting ${valueRows.length} rows to spreadsheet ${spreadsheetId}`);
+      const encodedSheet = encodeURIComponent(sheetTitle);
+      console.log(`[Export Diagnostic] Submitting ${valueRows.length} rows to spreadsheet ${spreadsheetId} on sheet '${sheetTitle}'`);
       const appendRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A1:append?valueInputOption=USER_ENTERED`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodedSheet}!A1:append?valueInputOption=USER_ENTERED`,
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ range: 'Leads!A1', majorDimension: 'ROWS', values: valueRows })
+          body: JSON.stringify({ range: `${sheetTitle}!A1`, majorDimension: 'ROWS', values: valueRows })
         }
       );
       if (!appendRes.ok) throw new Error(`Failed to write rows: ${await appendRes.text()}`);
@@ -277,15 +281,15 @@ export async function exportLeadsToGoogleSheet(
         throw new Error('Google Sheets API reported 0 updated rows despite having data to append.');
       }
 
-      // Read-back verification (Phase 6)
+      // Read-back verification (Phase 6): Read A:Y covering all 25 columns
       const readBackRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Leads!A:B`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodedSheet}!A:Y`,
         { headers: { Authorization: `Bearer ${accessToken}` } }
       );
       if (readBackRes.ok) {
         const readBackData = await readBackRes.json();
         const readRows = readBackData.values || [];
-        console.log(`[Export Diagnostic] Read-back verification: found ${readRows.length} total rows in sheet (expected at least ${leadsToAdd.length + 1}).`);
+        console.log(`[Export Diagnostic] Read-back verification (A:Y): found ${readRows.length} total rows in sheet (expected at least ${leadsToAdd.length + 1}).`);
         if (readRows.length <= 1 && leadsToAdd.length > 0) {
           throw new Error('Read-back verification failed: Sheet data rows are blank after append.');
         }
