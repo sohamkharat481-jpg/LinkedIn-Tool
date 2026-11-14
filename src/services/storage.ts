@@ -262,7 +262,35 @@ class StorageService {
     const allLeads = this.getAllLeads(workspaceId);
     const index = allLeads.findIndex((l) => l.id === leadId);
     if (index !== -1) {
-      allLeads[index] = { ...allLeads[index], ...instagramData };
+      const current = allLeads[index];
+      const src = instagramData || {};
+      const next: LeadRecord = {
+        ...current,
+        ...src,
+        businessEmail: src.businessEmail ?? src.discoveredEmail ?? current.businessEmail,
+        businessPhone: src.businessPhone ?? src.discoveredPhone ?? current.businessPhone,
+        businessWebsite: src.businessWebsite ?? current.businessWebsite,
+        businessAddress: src.businessAddress ?? src.discoveredAddress ?? current.businessAddress,
+        businessCity: src.businessCity ?? src.discoveredCity ?? current.businessCity,
+        businessCountry: src.businessCountry ?? src.discoveredCountry ?? current.businessCountry,
+        contactPerson: src.contactPerson ?? current.contactPerson,
+        contactPageUrl: src.contactPageUrl ?? src.sourcePageUrl ?? current.contactPageUrl,
+        linkedInProfileUrl: src.linkedInProfileUrl ?? src.discoveredLinkedInUrl ?? current.linkedInProfileUrl,
+        otherSocialUrls: src.otherSocialUrls ?? current.otherSocialUrls,
+        enrichmentSource: src.enrichmentSource ?? current.enrichmentSource,
+        enrichedAt: src.enrichedAt ?? current.enrichedAt,
+        contactVerificationStatus: src.contactVerificationStatus ?? current.contactVerificationStatus,
+        instagramUsername: src.instagramUsername !== undefined ? src.instagramUsername : current.instagramUsername,
+        instagramProfileUrl: src.instagramProfileUrl !== undefined ? src.instagramProfileUrl : current.instagramProfileUrl,
+        instagramVerificationStatus: src.instagramVerificationStatus ?? current.instagramVerificationStatus,
+        instagramSourceStatus: src.instagramSourceStatus ?? current.instagramSourceStatus,
+        instagramPlatformStatus: src.instagramPlatformStatus ?? current.instagramPlatformStatus,
+        instagramPlatformCheckedAt: src.instagramPlatformCheckedAt ?? current.instagramPlatformCheckedAt,
+        instagramVerificationEvidence: src.instagramVerificationEvidence ?? current.instagramVerificationEvidence,
+        instagramDiscoverySource: src.instagramDiscoverySource ?? current.instagramDiscoverySource,
+        instagramLastCheckedAt: src.instagramLastCheckedAt ?? current.instagramLastCheckedAt
+      };
+      allLeads[index] = next;
       this.setItem(key, allLeads);
       return allLeads[index];
     }

@@ -1,0 +1,201 @@
+/**
+ * Unified Lead Data Enrichment Service
+ *
+ * Orchestrates automatic and on-demand enrichment of discovered leads:
+ * - Preserves all verified source values (never replaces valid fields with empty strings)
+ * - Runs bounded website & Wikidata contact/Instagram enrichment with strict timeout budgets
+ * - Populates Instagram username/URL/verification, Email, Phone, Contact Person,
+ *   Company Website, Contact Page URL, Address, City, Country, and Other Social URLs
+ */
+
+import { LeadRecord, RawLead } from '../types';
+import {
+  InstagramDiscoveryResult,
+  InstagramDiscoveryService
+} from './instagramDiscoveryService';
+import { isGenuineLinkedInProfileUrl, isValidHttpUrl } from '../services/leadNormalizer';
+
+export interface EnrichmentBatchOptions {
+  maxLeadsToEnrich?: number;
+  concurrency?: number;
+  totalBudgetMs?: number;
+}
+
+/**
+ * Merges an InstagramDiscoveryResult into a RawLead or LeadRecord without
+ * fabricating missing values or overwriting previously verified fields on lookup failure.
+ */
+export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
+  lead: T,
+  enrichment: InstagramDiscoveryResult
+): T {
+  const isLookupFailed = enrichment.instagramVerificationStatus === 'Lookup Failed';
+
+  const nextWebsite =
+    lead.businessWebsite ||
+    (isValidHttpUrl(enrichment.businessWebsite) ? enrichment.businessWebsite : undefined);
+  const nextEmail = lead.businessEmail || enrichment.discoveredEmail;
+  const nextPhone = lead.businessPhone || enrichment.discoveredPhone;
+  const nextContactPerson = lead.contactPerson || enrichment.contactPerson;
+  const nextContactPageUrl = lead.contactPageUrl || enrichment.contactPageUrl || enrichment.sourcePageUrl;
+  const nextAddress = lead.businessAddress || enrichment.discoveredAddress;
+  const nextCity = lead.businessCity || enrichment.discoveredCity;
+  const nextCountry = lead.businessCountry || enrichment.discoveredCountry;
+  const nextLinkedIn =
+    lead.linkedInProfileUrl ||
+    (isGenuineLinkedInProfileUrl(enrichment.discoveredLinkedInUrl)
+      ? enrichment.discoveredLinkedInUrl
+      : undefined);
+
+  const mergedSocials = Array.from(
+    new Set([...(lead.otherSocialUrls || []), ...(enrichment.otherSocialUrls || [])].filter(isValidHttpUrl))
+  );
+
+  // Preserve previously verified Instagram handle if a re-check fails or finds nothing
+  const shouldKeepExistingInstagram =
+    Boolean(lead.instagramUsername) &&
+    (isLookupFailed || !enrichment.instagramUsername);
+
+  const nextInstagramUsername = shouldKeepExistingInstagram
+    ? lead.instagramUsername
+    : enrichment.instagramUsername || lead.instagramUsername;
+  const nextInstagramProfileUrl = shouldKeepExistingInstagram
+    ? lead.instagramProfileUrl
+    : enrichment.instagramProfileUrl || lead.instagramProfileUrl;
+  const nextInstagramStatus = shouldKeepExistingInstagram && !isLookupFailed
+    ? lead.instagramVerificationStatus
+    : enrichment.instagramVerificationStatus || lead.instagramVerificationStatus;
+  const nextInstagramEvidence = enrichment.instagramVerificationEvidence || lead.instagramVerificationEvidence;
+  const nextInstagramSource =
+    shouldKeepExistingInstagram && !isLookupFailed
+      ? lead.instagramDiscoverySource
+      : enrichment.instagramDiscoverySource || lead.instagramDiscoverySource;
+
+  const hasAnyContact = Boolean(
+    nextWebsite ||
+      nextEmail ||
+      nextPhone ||
+      nextContactPerson ||
+      nextContactPageUrl ||
+      nextAddress ||
+      nextLinkedIn ||
+      nextInstagramUsername
+  );
+
+  return {
+    ...lead,
+    businessWebsite: nextWebsite,
+    businessEmail: nextEmail,
+    businessPhone: nextPhone,
+    contactPerson: nextContactPerson,
+    contactPageUrl: nextContactPageUrl,
+    businessAddress: nextAddress,
+    businessCity: nextCity,
+    businessCountry: nextCountry,
+    linkedInProfileUrl: nextLinkedIn,
+    otherSocialUrls: mergedSocials.length > 0 ? mergedSocials : undefined,
+    contactSource: nextContactPageUrl || lead.contactSource || enrichment.enrichmentSource,
+    contactVerificationStatus: hasAnyContact
+      ? 'Available'
+      : lead.contactVerificationStatus || enrichment.contactVerificationStatus || 'Not listed',
+    enrichmentSource: enrichment.enrichmentSource || lead.enrichmentSource,
+    enrichedAt: enrichment.enrichedAt || lead.enrichedAt,
+    instagramUsername: nextInstagramUsername,
+    instagramProfileUrl: nextInstagramProfileUrl,
+    instagramVerificationStatus: nextInstagramStatus,
+    instagramSourceStatus:
+      shouldKeepExistingInstagram && !isLookupFailed
+        ? lead.instagramSourceStatus
+        : enrichment.instagramSourceStatus || lead.instagramSourceStatus,
+    instagramPlatformStatus:
+      shouldKeepExistingInstagram && !isLookupFailed
+        ? lead.instagramPlatformStatus
+        : enrichment.instagramPlatformStatus || lead.instagramPlatformStatus,
+    instagramPlatformCheckedAt: enrichment.instagramPlatformCheckedAt || lead.instagramPlatformCheckedAt,
+    instagramVerificationEvidence: nextInstagramEvidence,
+    instagramDiscoverySource: nextInstagramSource,
+    instagramLastCheckedAt: enrichment.instagramLastCheckedAt || lead.instagramLastCheckedAt
+  };
+}
+
+export class LeadEnrichmentService {
+  /**
+   * Automatically enriches leads that have an official website (or missing contact/Instagram info)
+   * using bounded concurrency and an overall deadline so lead discovery remains responsive.
+   */
+  static async enrichLeadsBatch<T extends RawLead | LeadRecord>(
+    leads: T[],
+    options: EnrichmentBatchOptions = {}
+  ): Promise<T[]> {
+    if (!Array.isArray(leads) || leads.length === 0) return [];
+
+    const maxLeads = options.maxLeadsToEnrich ?? 12;
+    const concurrency = options.concurrency ?? 4;
+    const totalBudgetMs = options.totalBudgetMs ?? 7000;
+    const deadline = Date.now() + totalBudgetMs;
+
+    const output = [...leads];
+
+    // Identify candidates missing key fields: prioritize leads with websites, then Wikidata QID leads
+    const websiteIndices: number[] = [];
+    const wikidataIndices: number[] = [];
+    for (let i = 0; i < output.length; i++) {
+      const l = output[i];
+      const hasWebsite = Boolean(l.businessWebsite && isValidHttpUrl(l.businessWebsite));
+      const hasWikidataId = Boolean(l.profileUrl && /Q\d+/i.test(l.profileUrl));
+      const needsEnrichment =
+        !l.businessWebsite ||
+        !l.instagramUsername ||
+        !l.businessEmail ||
+        !l.businessPhone ||
+        !l.contactPerson ||
+        !l.contactPageUrl;
+      if (!needsEnrichment) continue;
+      if (hasWebsite) {
+        websiteIndices.push(i);
+      } else if (hasWikidataId) {
+        wikidataIndices.push(i);
+      }
+    }
+    const candidateIndices = [...websiteIndices, ...wikidataIndices].slice(0, maxLeads);
+
+    for (let i = 0; i < candidateIndices.length; i += concurrency) {
+      if (Date.now() >= deadline) {
+        console.warn('[Enrichment] Global search-time enrichment budget reached; returning partial enrichments.');
+        break;
+      }
+
+      const chunk = candidateIndices.slice(i, i + concurrency);
+      await Promise.all(
+        chunk.map(async (leadIdx) => {
+          const lead = output[leadIdx];
+          try {
+            const remainingMs = Math.max(1000, deadline - Date.now());
+            const result = await Promise.race<InstagramDiscoveryResult | null>([
+              InstagramDiscoveryService.discoverForLead({
+                fullName: lead.fullName,
+                companyName: lead.companyName,
+                businessWebsite: lead.businessWebsite,
+                profileUrl: lead.profileUrl,
+                location: lead.location,
+                city: lead.businessCity,
+                country: lead.businessCountry,
+                businessCategory: lead.businessCategory,
+                currentUsername: lead.instagramUsername
+              }),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 5500)))
+            ]);
+
+            if (result) {
+              output[leadIdx] = mergeEnrichmentIntoLead(lead, result);
+            }
+          } catch (err: any) {
+            console.warn(`[Enrichment] Warning for "${lead.fullName}":`, err?.message || err);
+          }
+        })
+      );
+    }
+
+    return output;
+  }
+}

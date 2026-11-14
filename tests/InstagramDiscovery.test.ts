@@ -113,7 +113,9 @@ test('WikidataLeadProvider parses P2003 Instagram username into Verified profile
   assert.ok(lead !== null);
   assert.equal(lead.instagramUsername, 'alexmorgan_official');
   assert.equal(lead.instagramProfileUrl, 'https://www.instagram.com/alexmorgan_official/');
-  assert.equal(lead.instagramVerificationStatus, 'Verified');
+  assert.equal(lead.instagramVerificationStatus, 'Source Confirmed');
+  assert.equal(lead.instagramSourceStatus, 'Source Confirmed');
+  assert.equal(lead.instagramPlatformStatus, 'Not Checked');
   assert.equal(lead.instagramDiscoverySource, 'Wikidata (P2003)');
   assert.match(lead.instagramVerificationEvidence, /Official Wikidata statement \(P2003\)/);
   assert.equal(lead.contactVerificationStatus, 'Available');

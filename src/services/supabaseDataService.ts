@@ -239,18 +239,60 @@ export class SupabaseDataService {
   }
 
   /**
-   * Update lead Instagram information.
+   * Update lead Instagram and contact enrichment information (returns persisted LeadRecord from DB).
    */
   static async updateLeadInstagram(
     workspaceId: string,
     leadId: string,
     instagramData: any
-  ): Promise<void> {
-    const apiRes = await callDataApi(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/${encodeURIComponent(leadId)}/instagram`,
-      { method: 'PATCH', body: JSON.stringify({ instagramData }) }
+  ): Promise<LeadRecord | undefined> {
+    const apiRes = await callDataApi<{ success: boolean; lead?: LeadRecord }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/${encodeURIComponent(leadId)}/enrichment`,
+      { method: 'PATCH', body: JSON.stringify({ enrichmentData: instagramData }) }
     );
-    if (!apiRes.success) throw new Error(apiRes.error || 'Failed to update Instagram data.');
+    if (!apiRes.success) throw new Error(apiRes.error || 'Failed to update lead enrichment data.');
+    return apiRes.data?.lead ? normalizeLeadRecord(apiRes.data.lead, { workspaceId }) : undefined;
+  }
+
+  static async updateLeadEnrichment(
+    workspaceId: string,
+    leadId: string,
+    enrichmentData: any
+  ): Promise<LeadRecord | undefined> {
+    return this.updateLeadInstagram(workspaceId, leadId, enrichmentData);
+  }
+
+  /**
+   * Enriches selected workspace leads (contact info + Instagram + Wikidata) and persists to Supabase.
+   */
+  static async enrichWorkspaceLeads(
+    workspaceId: string,
+    leadIds?: string[]
+  ): Promise<{
+    processed: number;
+    updatedCount: number;
+    leads: LeadRecord[];
+    failures: Array<{ leadId: string; error: string }>;
+  }> {
+    const apiRes = await callDataApi<{
+      success: boolean;
+      processed: number;
+      updatedCount: number;
+      leads: LeadRecord[];
+      failures: Array<{ leadId: string; error: string }>;
+    }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leads/enrich`, {
+      method: 'POST',
+      body: JSON.stringify({ leadIds })
+    });
+    if (!apiRes.success || !apiRes.data) {
+      throw new Error(apiRes.error || 'Failed to enrich workspace leads.');
+    }
+    return {
+      processed: apiRes.data.processed || 0,
+      updatedCount: apiRes.data.updatedCount || 0,
+      leads: (apiRes.data.leads || []).map((l) => normalizeLeadRecord(l, { workspaceId })),
+      failures: apiRes.data.failures || []
+    };
   }
 
   /**

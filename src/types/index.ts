@@ -56,12 +56,20 @@ export interface RawLead {
   longitude?: number;
   businessEmail?: string;
   linkedInProfileUrl?: string;
+  contactPerson?: string;
+  contactPageUrl?: string;
   contactSource?: string;
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed' | 'Not checked' | 'Verification failed';
-  // Business Instagram Discovery
+  enrichmentSource?: string;
+  enrichedAt?: string;
+  otherSocialUrls?: string[];
+  // Business Instagram Discovery (Source Association vs Platform Verification separated)
   instagramUsername?: string;
   instagramProfileUrl?: string;
   instagramVerificationStatus?: InstagramVerificationStatus;
+  instagramSourceStatus?: InstagramSourceStatus;
+  instagramPlatformStatus?: InstagramPlatformStatus;
+  instagramPlatformCheckedAt?: string;
   instagramVerificationEvidence?: string;
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;
@@ -77,7 +85,30 @@ export interface RawLead {
   activeEvidence?: string;
 }
 
-export type InstagramVerificationStatus = 'Verified' | 'Needs Review' | 'Unverified' | 'Not Found' | 'Lookup Failed' | 'Not Checked';
+export type InstagramSourceStatus =
+  | 'Source Confirmed'
+  | 'Needs Review'
+  | 'Unconfirmed'
+  | 'Not Found'
+  | 'Lookup Failed'
+  | 'Not Checked';
+
+export type InstagramPlatformStatus =
+  | 'Platform Verified'
+  | 'Unverified (Login Wall / SPA)'
+  | 'Unverified (Rate Limited)'
+  | 'Not Found (404)'
+  | 'Platform Check Failed'
+  | 'Not Checked';
+
+export type InstagramVerificationStatus =
+  | 'Source Confirmed'
+  | 'Verified'
+  | 'Needs Review'
+  | 'Unverified'
+  | 'Not Found'
+  | 'Lookup Failed'
+  | 'Not Checked';
 
 export interface LeadRecord {
   id: string;
@@ -109,12 +140,20 @@ export interface LeadRecord {
   longitude?: number;
   businessEmail?: string;
   linkedInProfileUrl?: string;
+  contactPerson?: string;
+  contactPageUrl?: string;
   contactSource?: string;
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed' | 'Not checked' | 'Verification failed';
-  // Business Instagram Discovery
+  enrichmentSource?: string;
+  enrichedAt?: string;
+  otherSocialUrls?: string[];
+  // Business Instagram Discovery (Source Association vs Platform Verification separated)
   instagramUsername?: string;
   instagramProfileUrl?: string;
   instagramVerificationStatus?: InstagramVerificationStatus;
+  instagramSourceStatus?: InstagramSourceStatus;
+  instagramPlatformStatus?: InstagramPlatformStatus;
+  instagramPlatformCheckedAt?: string;
   instagramVerificationEvidence?: string;
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;

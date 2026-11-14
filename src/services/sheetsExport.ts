@@ -168,7 +168,6 @@ export function buildLeadExportRow(
   mode: 'sheets' | 'csv' | 'xlsx' = 'sheets'
 ): any[] {
   const l = normalizeLeadRecord(rawLead as any);
-  const missingPlaceholder = mode === 'csv' ? '' : '';
 
   const genuineLinkedInUrl = isGenuineLinkedInProfileUrl(l.linkedInProfileUrl)
     ? l.linkedInProfileUrl
@@ -180,36 +179,62 @@ export function buildLeadExportRow(
     ? l.profileUrl
     : genuineLinkedInUrl;
 
+  const contactSourceUrl = isValidHttpUrl(l.contactPageUrl)
+    ? l.contactPageUrl
+    : isValidHttpUrl(l.contactSource)
+    ? l.contactSource
+    : sourceOrProfileUrl;
+
+  const additionalContactParts: string[] = [];
+  if (l.contactPerson) additionalContactParts.push(`Contact: ${l.contactPerson}`);
+  if (l.businessAddress) additionalContactParts.push(l.businessAddress);
+  const additionalBusinessContact = additionalContactParts.join(' | ');
+
   const instagramHandle = l.instagramUsername
     ? `@${l.instagramUsername.replace(/^@/, '')}`
-    : missingPlaceholder;
+    : '';
+
+  const otherSocialsValue =
+    Array.isArray(l.otherSocialUrls) && l.otherSocialUrls.length > 0
+      ? l.otherSocialUrls.filter((u) => isValidHttpUrl(u)).join(', ')
+      : '';
+
+  const instagramStatusCell =
+    l.instagramSourceStatus || l.instagramPlatformStatus
+      ? [
+          l.instagramSourceStatus || l.instagramVerificationStatus || '',
+          l.instagramPlatformStatus ? `Platform: ${l.instagramPlatformStatus}` : ''
+        ]
+          .filter(Boolean)
+          .join(' | ')
+      : l.instagramVerificationStatus || '';
 
   const row = [
-    l.fullName,                                                                   // 0: Full Name
-    genuineLinkedInUrl,                                                           // 1: LinkedIn Profile URL (LinkedIn URLs only)
-    l.currentJobTitle || '',                                                      // 2: Job Title
-    l.seniority || '',                                                            // 3: Seniority
-    l.companyName || '',                                                          // 4: Company Name
-    l.businessCategory || '',                                                     // 5: Industry
-    l.headline || '',                                                             // 6: Company Description
-    l.businessWebsite || missingPlaceholder,                                      // 7: Company Website
-    l.businessCountry || l.location || '',                                        // 8: Country
-    l.businessCity || missingPlaceholder,                                         // 9: City / Region
-    l.businessEmail || missingPlaceholder,                                        // 10: Business Email
-    l.businessPhone || missingPlaceholder,                                        // 11: Business Phone
-    l.businessAddress || '',                                                      // 12: Additional Business Contact
-    sourceOrProfileUrl,                                                           // 13: Contact Source URL
-    instagramHandle,                                                              // 14: Instagram ID / Username
-    l.instagramProfileUrl || missingPlaceholder,                                  // 15: Instagram Profile URL
-    l.instagramVerificationStatus || '',                                          // 16: Instagram Verification Status
-    '',                                                                           // 17: Other Public Social Profile URLs
-    l.relevanceScore ?? '',                                                       // 18: Relevance Score
-    l.relevanceExplanation || '',                                                 // 19: Relevance Reason
-    l.contactVerificationStatus || '',                                            // 20: Verification Status
-    sourceOrProfileUrl,                                                           // 21: Source URL
-    l.dateAdded || '',                                                            // 22: Date Added
-    l.status || '',                                                               // 23: Outreach Status
-    l.notes || ''                                                                 // 24: Notes
+    l.fullName,                                                                   // 0 (A): Full Name
+    genuineLinkedInUrl,                                                           // 1 (B): LinkedIn Profile URL (LinkedIn URLs only)
+    l.currentJobTitle || '',                                                      // 2 (C): Job Title
+    l.seniority || '',                                                            // 3 (D): Seniority
+    l.companyName || '',                                                          // 4 (E): Company Name
+    l.businessCategory || '',                                                     // 5 (F): Industry
+    l.headline || '',                                                             // 6 (G): Company Description
+    l.businessWebsite || '',                                                      // 7 (H): Company Website
+    l.businessCountry || l.location || '',                                        // 8 (I): Country
+    l.businessCity || '',                                                         // 9 (J): City / Region
+    l.businessEmail || '',                                                        // 10 (K): Business Email
+    l.businessPhone || '',                                                        // 11 (L): Business Phone
+    additionalBusinessContact,                                                    // 12 (M): Additional Business Contact
+    contactSourceUrl,                                                             // 13 (N): Contact Source URL
+    instagramHandle,                                                              // 14 (O): Instagram ID / Username
+    l.instagramProfileUrl || '',                                                  // 15 (P): Instagram Profile URL
+    instagramStatusCell,                                                          // 16 (Q): Instagram Verification Status
+    otherSocialsValue,                                                            // 17 (R): Other Public Social Profile URLs
+    l.relevanceScore ?? '',                                                       // 18 (S): Relevance Score
+    l.relevanceExplanation || '',                                                 // 19 (T): Relevance Reason
+    l.contactVerificationStatus || '',                                            // 20 (U): Verification Status
+    sourceOrProfileUrl,                                                           // 21 (V): Source URL
+    l.dateAdded || '',                                                            // 22 (W): Date Added
+    l.status || '',                                                               // 23 (X): Outreach Status
+    l.notes || ''                                                                 // 24 (Y): Notes
   ];
 
   return mode === 'sheets' ? row.map(escapeValue) : row;
@@ -530,6 +555,22 @@ export async function exportLeadsToGoogleSheet(
               throw new Error(
                 `Read-back verification failed: Row ${i + 1} in A:Y lost Company Name during export.`
               );
+            }
+            const enrichedColumnChecks: [number, string][] = [
+              [7, 'Company Website'],
+              [10, 'Business Email'],
+              [11, 'Business Phone'],
+              [12, 'Additional Business Contact'],
+              [13, 'Contact Source URL'],
+              [14, 'Instagram ID / Username'],
+              [15, 'Instagram Profile URL']
+            ];
+            for (const [colIdx, colName] of enrichedColumnChecks) {
+              if (expectedRow[colIdx] && !String(actualRow[colIdx] ?? '').trim()) {
+                throw new Error(
+                  `Read-back verification failed: Row ${i + 1} in A:Y lost ${colName} during export.`
+                );
+              }
             }
           }
         }

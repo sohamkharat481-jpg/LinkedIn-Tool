@@ -55,6 +55,70 @@ export function isGenuineLinkedInProfileUrl(url: unknown): url is string {
   }
 }
 
+const RESERVED_INSTAGRAM_SLUGS = new Set([
+  'p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'developer', 'legal',
+  'about', 'directory', 'channel', 'tv', 'tags', 'login', 'share', 'help',
+  'privacy', 'terms', 'api', 'graphql', 'create', 'direct', 'static', 'v1', 'v2'
+]);
+
+export function sanitizeInstagramUsername(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/^@/, '');
+  if (!trimmed) return undefined;
+  if (/^[a-zA-Z0-9._]{2,30}$/.test(trimmed) && !RESERVED_INSTAGRAM_SLUGS.has(trimmed.toLowerCase())) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export function normalizeInstagramProfileUrl(rawUrl: unknown, usernameHint?: string): string | undefined {
+  if (typeof rawUrl === 'string' && isValidHttpUrl(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+        const seg = parsed.pathname.split('/').filter(Boolean)[0];
+        const cleanSeg = sanitizeInstagramUsername(seg);
+        if (cleanSeg) {
+          return `https://www.instagram.com/${cleanSeg}/`;
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const cleanHint = sanitizeInstagramUsername(usernameHint);
+  return cleanHint ? `https://www.instagram.com/${cleanHint}/` : undefined;
+}
+
+function pickUrlArray(...candidates: unknown[]): string[] | undefined {
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate)) {
+      const urls = candidate.filter((u): u is string => isValidHttpUrl(u)).map((u) => u.trim());
+      if (urls.length > 0) return Array.from(new Set(urls));
+    } else if (typeof candidate === 'string' && candidate.trim()) {
+      const trimmed = candidate.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            const urls = parsed.filter((u): u is string => isValidHttpUrl(u)).map((u) => u.trim());
+            if (urls.length > 0) return Array.from(new Set(urls));
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+      }
+      const urls = trimmed
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter((u) => isValidHttpUrl(u));
+      if (urls.length > 0) return Array.from(new Set(urls));
+    }
+  }
+  return undefined;
+}
+
 /**
  * Normalizes a lead object from any source (WikidataLeadProvider camelCase,
  * Supabase `public.leads` + `client_leads` snake_case, or mixed API payloads)
@@ -77,7 +141,8 @@ export function normalizeLeadRecord(
     source.linkedin_profile_url,
     source.linkedinProfileUrl,
     source.linkedinUrl,
-    source.linkedin_url
+    source.linkedin_url,
+    source.discoveredLinkedInUrl
   ];
 
   const rawProfileUrl = pickNonEmpty(overrides.profileUrl, source.profileUrl, source.profile_url);
@@ -129,6 +194,7 @@ export function normalizeLeadRecord(
     overrides.businessCountry,
     source.businessCountry,
     source.business_country,
+    source.discoveredCountry,
     source.country
   );
 
@@ -154,6 +220,100 @@ export function normalizeLeadRecord(
       : typeof source.notes === 'string'
       ? source.notes
       : '');
+
+  const rawInstagramUsername = pickNonEmpty(
+    overrides.instagramUsername,
+    source.instagramUsername,
+    source.instagram_username
+  );
+  const instagramUsername = sanitizeInstagramUsername(rawInstagramUsername);
+  const rawInstagramProfileUrl = pickNonEmpty(
+    overrides.instagramProfileUrl,
+    source.instagramProfileUrl,
+    source.instagram_profile_url
+  );
+  const instagramProfileUrl = normalizeInstagramProfileUrl(rawInstagramProfileUrl, instagramUsername);
+
+  const businessWebsite = pickNonEmpty(
+    overrides.businessWebsite,
+    source.businessWebsite,
+    source.business_website
+  );
+  const businessPhone = pickNonEmpty(
+    overrides.businessPhone,
+    source.businessPhone,
+    source.business_phone,
+    source.discoveredPhone
+  );
+  const businessAddress = pickNonEmpty(
+    overrides.businessAddress,
+    source.businessAddress,
+    source.business_address,
+    source.discoveredAddress
+  );
+  const businessCity = pickNonEmpty(
+    overrides.businessCity,
+    source.businessCity,
+    source.business_city,
+    source.discoveredCity
+  );
+  const businessEmail = pickNonEmpty(
+    overrides.businessEmail,
+    source.businessEmail,
+    source.business_email,
+    source.discoveredEmail,
+    source.email
+  );
+  const contactPerson = pickNonEmpty(
+    overrides.contactPerson,
+    source.contactPerson,
+    source.contact_person
+  );
+  const contactPageUrl = pickNonEmpty(
+    overrides.contactPageUrl,
+    source.contactPageUrl,
+    source.contact_page_url,
+    source.sourcePageUrl
+  );
+  const contactSource = pickNonEmpty(
+    overrides.contactSource,
+    source.contactSource,
+    source.contact_source
+  );
+  const otherSocialUrls = pickUrlArray(
+    overrides.otherSocialUrls,
+    source.otherSocialUrls,
+    source.other_social_urls
+  );
+  const enrichmentSource = pickNonEmpty(
+    overrides.enrichmentSource,
+    source.enrichmentSource,
+    source.enrichment_source
+  );
+  const enrichedAt = pickNonEmpty(
+    overrides.enrichedAt,
+    source.enrichedAt,
+    source.enriched_at
+  );
+
+  const rawContactStatus = pickNonEmpty(
+    overrides.contactVerificationStatus,
+    source.contactVerificationStatus,
+    source.contact_verification_status
+  );
+  const hasAnyContact = Boolean(
+    businessWebsite ||
+      businessEmail ||
+      businessPhone ||
+      businessAddress ||
+      contactPerson ||
+      contactPageUrl ||
+      linkedInProfileUrl ||
+      instagramUsername
+  );
+  const contactVerificationStatus = (rawContactStatus === 'Available' || hasAnyContact
+    ? 'Available'
+    : rawContactStatus || undefined) as any;
 
   const normalized: LeadRecord = {
     id: pickNonEmpty(overrides.id, source.id) || '',
@@ -196,61 +356,44 @@ export function normalizeLeadRecord(
       source.industry_name,
       typeof source.industry === 'string' ? source.industry : undefined
     ),
-    businessWebsite: pickNonEmpty(
-      overrides.businessWebsite,
-      source.businessWebsite,
-      source.business_website
-    ),
-    businessPhone: pickNonEmpty(
-      overrides.businessPhone,
-      source.businessPhone,
-      source.business_phone
-    ),
-    businessAddress: pickNonEmpty(
-      overrides.businessAddress,
-      source.businessAddress,
-      source.business_address
-    ),
-    businessCity: pickNonEmpty(
-      overrides.businessCity,
-      source.businessCity,
-      source.business_city
-    ),
+    businessWebsite,
+    businessPhone,
+    businessAddress,
+    businessCity,
     businessCountry,
     latitude: pickNumber(overrides.latitude, source.latitude),
     longitude: pickNumber(overrides.longitude, source.longitude),
-    businessEmail: pickNonEmpty(
-      overrides.businessEmail,
-      source.businessEmail,
-      source.business_email,
-      source.email
-    ),
+    businessEmail,
     linkedInProfileUrl,
-    contactSource: pickNonEmpty(
-      overrides.contactSource,
-      source.contactSource,
-      source.contact_source
-    ),
-    contactVerificationStatus: pickNonEmpty(
-      overrides.contactVerificationStatus,
-      source.contactVerificationStatus,
-      source.contact_verification_status
-    ) as any,
-    instagramUsername: pickNonEmpty(
-      overrides.instagramUsername,
-      source.instagramUsername,
-      source.instagram_username
-    ),
-    instagramProfileUrl: pickNonEmpty(
-      overrides.instagramProfileUrl,
-      source.instagramProfileUrl,
-      source.instagram_profile_url
-    ),
+    contactPerson,
+    contactPageUrl,
+    contactSource,
+    contactVerificationStatus,
+    enrichmentSource,
+    enrichedAt,
+    otherSocialUrls,
+    instagramUsername,
+    instagramProfileUrl,
     instagramVerificationStatus: pickNonEmpty(
       overrides.instagramVerificationStatus,
       source.instagramVerificationStatus,
       source.instagram_verification_status
     ) as any,
+    instagramSourceStatus: pickNonEmpty(
+      overrides.instagramSourceStatus,
+      source.instagramSourceStatus,
+      source.instagram_source_status
+    ) as any,
+    instagramPlatformStatus: pickNonEmpty(
+      overrides.instagramPlatformStatus,
+      source.instagramPlatformStatus,
+      source.instagram_platform_status
+    ) as any,
+    instagramPlatformCheckedAt: pickNonEmpty(
+      overrides.instagramPlatformCheckedAt,
+      source.instagramPlatformCheckedAt,
+      source.instagram_platform_checked_at
+    ),
     instagramVerificationEvidence: pickNonEmpty(
       overrides.instagramVerificationEvidence,
       source.instagramVerificationEvidence,

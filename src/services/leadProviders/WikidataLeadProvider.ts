@@ -162,11 +162,14 @@ export class WikidataLeadProvider implements LeadProvider {
         return [];
       }
 
+      const bindings = data?.results?.bindings || [];
+      await this.enrichBindingsWithEmployers(bindings);
+
       const seenUrls = new Set<string>();
       const leads: RawLead[] = [];
 
       const maxLeads = Math.min(Math.max(Number(filters.maxLeads) || 20, 1), 100);
-      for (const binding of data.results.bindings) {
+      for (const binding of bindings) {
         if (leads.length >= maxLeads) break;
         const lead = this.toLead(binding, primaryTitle, filters);
         if (lead && !seenUrls.has(lead.profileUrl)) {
@@ -274,7 +277,7 @@ export class WikidataLeadProvider implements LeadProvider {
     const query = `
       SELECT DISTINCT 
         ?item ?itemLabel ?itemDescription ?occLabel ?website ?countryLabel ?cityLabel 
-        ?employerLabel ?dateOfBirth ?email ?phone ?linkedin ?instagram 
+        ?employer ?employerLabel ?dateOfBirth ?email ?phone ?linkedin ?instagram ?twitterHandle
       WHERE {
         {
           SELECT DISTINCT ?item ?occ WHERE {
@@ -298,6 +301,7 @@ export class WikidataLeadProvider implements LeadProvider {
         OPTIONAL { ?item wdt:P1329 ?phone . }
         OPTIONAL { ?item wdt:P6634 ?linkedin . }
         OPTIONAL { ?item wdt:P2003 ?instagram . }
+        OPTIONAL { ?item wdt:P2002 ?twitterHandle . }
         SERVICE wikibase:label { 
           bd:serviceParam wikibase:language "en,en-US,en-GB". 
           ?country rdfs:label ?countryLabel .
@@ -311,6 +315,83 @@ export class WikidataLeadProvider implements LeadProvider {
     `;
     console.log(`[Diagnostic] Final SPARQL Query: ${query}`);
     return query;
+  }
+
+  private async enrichBindingsWithEmployers(bindings: any[]): Promise<void> {
+    const employerQids = Array.from(
+      new Set(
+        bindings
+          .map((b) => b?.employer?.value)
+          .filter((v): v is string => typeof v === 'string' && /\/entity\/Q\d+$/i.test(v))
+          .map((v) => `wd:${v.split('/').pop()}`)
+      )
+    ).slice(0, 25);
+
+    if (employerQids.length === 0) return;
+
+    const sparql = `
+      SELECT ?employer ?employerWebsite ?employerEmail ?employerPhone ?employerInstagram ?employerLinkedin ?employerAddress ?employerHqLabel ?employerTwitter WHERE {
+        VALUES ?employer { ${employerQids.join(' ')} }
+        OPTIONAL { ?employer wdt:P856 ?employerWebsite . }
+        OPTIONAL { ?employer wdt:P968 ?employerEmail . }
+        OPTIONAL { ?employer wdt:P1329 ?employerPhone . }
+        OPTIONAL { ?employer wdt:P2003 ?employerInstagram . }
+        OPTIONAL { ?employer wdt:P4264 ?employerLinkedin . }
+        OPTIONAL { ?employer wdt:P6375 ?employerAddress . }
+        OPTIONAL { ?employer wdt:P159 ?employerHq . }
+        OPTIONAL { ?employer wdt:P2002 ?employerTwitter . }
+        SERVICE wikibase:label {
+          bd:serviceParam wikibase:language "en,en-US,en-GB".
+          ?employerHq rdfs:label ?employerHqLabel .
+        }
+      }
+    `;
+    const sparqlUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparql)}&format=json`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const res = await fetch(sparqlUrl, {
+        headers: {
+          'Accept': 'application/sparql-results+json',
+          'User-Agent': USER_AGENT
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) return;
+
+      const data = await res.json();
+      const empMap = new Map<string, any>();
+      for (const row of data?.results?.bindings || []) {
+        const uri = row?.employer?.value;
+        if (uri && !empMap.has(uri)) {
+          empMap.set(uri, row);
+        }
+      }
+
+      for (const b of bindings) {
+        const uri = b?.employer?.value;
+        const emp = uri ? empMap.get(uri) : undefined;
+        if (!emp) continue;
+        for (const field of [
+          'employerWebsite',
+          'employerEmail',
+          'employerPhone',
+          'employerInstagram',
+          'employerLinkedin',
+          'employerAddress',
+          'employerHqLabel',
+          'employerTwitter'
+        ]) {
+          if (!b[field] && emp[field]) {
+            b[field] = emp[field];
+          }
+        }
+      }
+    } catch {
+      clearTimeout(timeoutId);
+    }
   }
 
   private formatOccupationLabel(rawOcc?: string): string {
@@ -351,40 +432,92 @@ export class WikidataLeadProvider implements LeadProvider {
 
     const description = binding.itemDescription?.value ? binding.itemDescription.value.trim() : '';
     const documentedOccupation = this.formatOccupationLabel(binding.occLabel?.value);
+
+    const rawEmployer = binding.employerLabel?.value ? binding.employerLabel.value.trim() : undefined;
+    const employer = rawEmployer && !/^Q\d+$/i.test(rawEmployer) ? rawEmployer : '';
+
     const rawWebsite = binding.website?.value ? binding.website.value.trim() : undefined;
-    const website = rawWebsite && /^https?:\/\//i.test(rawWebsite)
-      ? rawWebsite.replace(/^https?:\/\//i, (m: string) => m.toLowerCase())
+    const rawEmployerWebsite = binding.employerWebsite?.value ? binding.employerWebsite.value.trim() : undefined;
+    const chosenWebsite = rawWebsite || rawEmployerWebsite;
+    const website = chosenWebsite && /^https?:\/\//i.test(chosenWebsite)
+      ? chosenWebsite.replace(/^https?:\/\//i, (m: string) => m.toLowerCase())
       : undefined;
     
     const rawEmail = binding.email?.value ? binding.email.value.replace(/^mailto:/i, '').trim() : undefined;
-    const email = rawEmail && rawEmail.includes('@') ? rawEmail : undefined;
+    const rawEmployerEmail = binding.employerEmail?.value ? binding.employerEmail.value.replace(/^mailto:/i, '').trim() : undefined;
+    const chosenEmail = rawEmail || rawEmployerEmail;
+    const email = chosenEmail && chosenEmail.includes('@') ? chosenEmail : undefined;
 
     const rawPhone = binding.phone?.value ? binding.phone.value.trim() : undefined;
-    const phone = rawPhone && rawPhone.length >= 5 ? rawPhone : undefined;
+    const rawEmployerPhone = binding.employerPhone?.value ? binding.employerPhone.value.trim() : undefined;
+    const chosenPhone = rawPhone || rawEmployerPhone;
+    const phone = chosenPhone && chosenPhone.length >= 5 ? chosenPhone : undefined;
 
     const rawLinkedin = binding.linkedin?.value ? binding.linkedin.value.trim() : undefined;
     const linkedInProfileUrl = rawLinkedin
       ? (rawLinkedin.startsWith('http') ? rawLinkedin : `https://www.linkedin.com/in/${rawLinkedin}`)
       : undefined;
+
+    const otherSocialUrls: string[] = [];
+    const rawEmployerLinkedin = binding.employerLinkedin?.value ? binding.employerLinkedin.value.trim() : undefined;
+    if (rawEmployerLinkedin) {
+      otherSocialUrls.push(
+        rawEmployerLinkedin.startsWith('http')
+          ? rawEmployerLinkedin
+          : `https://www.linkedin.com/company/${rawEmployerLinkedin}`
+      );
+    }
+    const rawTwitter = binding.twitterHandle?.value ? binding.twitterHandle.value.trim().replace(/^@/, '') : undefined;
+    if (rawTwitter && /^[a-zA-Z0-9_]{1,20}$/.test(rawTwitter)) {
+      otherSocialUrls.push(`https://x.com/${rawTwitter}`);
+    }
+    const rawEmployerTwitter = binding.employerTwitter?.value ? binding.employerTwitter.value.trim().replace(/^@/, '') : undefined;
+    if (rawEmployerTwitter && /^[a-zA-Z0-9_]{1,20}$/.test(rawEmployerTwitter)) {
+      const url = `https://x.com/${rawEmployerTwitter}`;
+      if (!otherSocialUrls.includes(url)) otherSocialUrls.push(url);
+    }
     
-    const rawInstagram = binding.instagram?.value ? binding.instagram.value.trim().replace(/^@/, '') : undefined;
-    const instagramUsername = rawInstagram && /^[a-zA-Z0-9._]{1,30}$/.test(rawInstagram) ? rawInstagram : undefined;
+    const rawPersonInstagram = binding.instagram?.value ? binding.instagram.value.trim().replace(/^@/, '') : undefined;
+    const rawEmployerInstagram = binding.employerInstagram?.value ? binding.employerInstagram.value.trim().replace(/^@/, '') : undefined;
+    const isPersonInsta = Boolean(rawPersonInstagram && /^[a-zA-Z0-9._]{2,30}$/.test(rawPersonInstagram));
+    const isEmployerInsta = !isPersonInsta && Boolean(rawEmployerInstagram && /^[a-zA-Z0-9._]{2,30}$/.test(rawEmployerInstagram));
+
+    const instagramUsername = isPersonInsta
+      ? rawPersonInstagram
+      : isEmployerInsta
+      ? rawEmployerInstagram
+      : undefined;
     const instagramProfileUrl = instagramUsername ? `https://www.instagram.com/${instagramUsername}/` : undefined;
-    const instagramDiscoverySource = instagramUsername ? 'Wikidata (P2003)' : undefined;
-    const instagramVerificationStatus = instagramUsername ? 'Verified' : undefined;
-    const instagramVerificationEvidence = instagramUsername ? `Official Wikidata statement (P2003) verified for ${label}` : undefined;
+    const instagramDiscoverySource = isPersonInsta
+      ? 'Wikidata (P2003)'
+      : isEmployerInsta
+      ? 'Wikidata Employer (P108/P2003)'
+      : undefined;
+    const instagramSourceStatus = instagramUsername ? 'Source Confirmed' : undefined;
+    const instagramPlatformStatus = instagramUsername ? 'Not Checked' : undefined;
+    const instagramVerificationStatus = instagramUsername ? 'Source Confirmed' : undefined;
+    const instagramVerificationEvidence = isPersonInsta
+      ? `Source: Official Wikidata statement (P2003) confirmed for ${label}. Platform: Not checked on Instagram.com.`
+      : isEmployerInsta
+      ? `Source: Official Wikidata employer statement (P108 -> P2003) confirmed for ${employer || label}. Platform: Not checked on Instagram.com.`
+      : undefined;
     const instagramLastCheckedAt = instagramUsername ? new Date().toISOString() : undefined;
 
     const rawCountry = binding.countryLabel?.value ? binding.countryLabel.value.trim() : '';
     const country = rawCountry && !/^Q\d+$/i.test(rawCountry) ? rawCountry : '';
     const rawCity = binding.cityLabel?.value ? binding.cityLabel.value.trim() : undefined;
-    const city = rawCity && !/^Q\d+$/i.test(rawCity) ? rawCity : undefined;
-    const rawEmployer = binding.employerLabel?.value ? binding.employerLabel.value.trim() : undefined;
-    const employer = rawEmployer && !/^Q\d+$/i.test(rawEmployer) ? rawEmployer : '';
+    const rawEmployerHq = binding.employerHqLabel?.value ? binding.employerHqLabel.value.trim() : undefined;
+    const city = rawCity && !/^Q\d+$/i.test(rawCity)
+      ? rawCity
+      : rawEmployerHq && !/^Q\d+$/i.test(rawEmployerHq)
+      ? rawEmployerHq
+      : undefined;
+    const businessAddress = binding.employerAddress?.value ? binding.employerAddress.value.trim() : undefined;
     const dateOfBirth = binding.dateOfBirth?.value;
 
-    const hasContact = Boolean(website || email || phone || linkedInProfileUrl || instagramUsername);
+    const hasContact = Boolean(website || email || phone || linkedInProfileUrl || instagramUsername || businessAddress);
     const contactVerificationStatus = hasContact ? 'Available' : 'Not listed';
+    const nowIso = new Date().toISOString();
 
     // Infer seniority ONLY from documented occupation, employer, or Wikidata description
     let inferredSeniority: SeniorityLevel | undefined;
@@ -402,6 +535,7 @@ export class WikidataLeadProvider implements LeadProvider {
       seniority: inferredSeniority,
       companyName: employer,
       location: country,
+      businessAddress,
       businessCity: city,
       businessCountry: country || undefined,
       profileUrl: itemUri,
@@ -414,9 +548,14 @@ export class WikidataLeadProvider implements LeadProvider {
       linkedInProfileUrl,
       contactSource: SOURCE_NAME,
       contactVerificationStatus,
+      enrichmentSource: hasContact ? 'Wikidata SPARQL' : undefined,
+      enrichedAt: hasContact ? nowIso : undefined,
+      otherSocialUrls: otherSocialUrls.length > 0 ? otherSocialUrls : undefined,
       instagramUsername,
       instagramProfileUrl,
       instagramVerificationStatus,
+      instagramSourceStatus,
+      instagramPlatformStatus,
       instagramVerificationEvidence,
       instagramDiscoverySource,
       instagramLastCheckedAt

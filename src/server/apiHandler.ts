@@ -135,8 +135,16 @@ const executeLeadSearch = async (
     const rawCandidates: RawLead[] = await ServerLeadProviderService.fetchCandidateLeads(filters);
     const dedupeResult = filterAndDeduplicateLeads(rawCandidates);
 
+    // Enrich discovered leads that have official websites with contact & Instagram data (bounded time/concurrency)
+    const { LeadEnrichmentService } = await import('./leadEnrichmentService');
+    const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(dedupeResult.finalUniqueLeads, {
+      maxLeadsToEnrich: 12,
+      concurrency: 4,
+      totalBudgetMs: 6500
+    });
+
     console.log(
-      `[Diagnostic] Deduplication Pipeline: Raw Candidates: ${dedupeResult.rawCandidatesCount}, Valid Records: ${dedupeResult.validRecordsCount}, Duplicates Removed: ${dedupeResult.totalDuplicatesRemoved}, Final Unique Leads: ${dedupeResult.finalUniqueLeads.length}`
+      `[Diagnostic] Deduplication Pipeline: Raw Candidates: ${dedupeResult.rawCandidatesCount}, Valid Records: ${dedupeResult.validRecordsCount}, Duplicates Removed: ${dedupeResult.totalDuplicatesRemoved}, Final Unique Leads: ${enrichedLeads.length}`
     );
 
     return {
@@ -155,9 +163,9 @@ const executeLeadSearch = async (
           duplicatePeopleRemoved: dedupeResult.duplicatePeopleRemoved,
           duplicateBusinessesRemoved: dedupeResult.duplicateBusinessesRemoved,
           totalDuplicatesRemoved: dedupeResult.totalDuplicatesRemoved,
-          finalLeadCount: dedupeResult.finalUniqueLeads.length
+          finalLeadCount: enrichedLeads.length
         },
-        leads: dedupeResult.finalUniqueLeads
+        leads: enrichedLeads
       }
     };
   } catch (error: any) {
@@ -240,7 +248,7 @@ apiRouter.post('/analyze-profile', async (req: Request, res: Response) => {
   }
 });
 
-// Single Lead Instagram Profile Discovery & Verification
+// Single Lead Instagram & Contact Enrichment Discovery
 apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
   try {
     const lead = req.body.lead || req.body;
@@ -260,7 +268,7 @@ apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
       city: lead.businessCity,
       country: lead.businessCountry,
       businessCategory: lead.businessCategory,
-      currentUsername: req.body.currentUsername
+      currentUsername: req.body.currentUsername || lead.instagramUsername
     });
 
     res.json({
@@ -274,7 +282,7 @@ apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
   }
 });
 
-// Batch Leads Instagram Discovery
+// Batch Leads Instagram & Contact Enrichment Discovery
 apiRouter.post('/batch-discover-instagram', async (req: Request, res: Response) => {
   try {
     const leads = req.body.leads;
@@ -293,7 +301,8 @@ apiRouter.post('/batch-discover-instagram', async (req: Request, res: Response) 
       location: l.location,
       city: l.businessCity,
       country: l.businessCountry,
-      businessCategory: l.businessCategory
+      businessCategory: l.businessCategory,
+      currentUsername: l.instagramUsername
     }));
 
     const results = await InstagramDiscoveryService.discoverBatch(targets);
@@ -305,6 +314,33 @@ apiRouter.post('/batch-discover-instagram', async (req: Request, res: Response) 
   } catch (error: any) {
     res.status(500).json({
       error: error.message || 'Failed to execute batch Instagram discovery.'
+    });
+  }
+});
+
+// Full Lead Contact & Social Enrichment Endpoint
+apiRouter.post('/enrich-leads', async (req: Request, res: Response) => {
+  try {
+    const leads = req.body.leads;
+    if (!Array.isArray(leads) || leads.length === 0) {
+      res.status(400).json({ error: 'Array of leads is required for enrichment.' });
+      return;
+    }
+
+    const { LeadEnrichmentService } = await import('./leadEnrichmentService');
+    const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(leads, {
+      maxLeadsToEnrich: Math.min(leads.length, 25),
+      concurrency: 4,
+      totalBudgetMs: 12000
+    });
+
+    res.json({
+      success: true,
+      leads: enrichedLeads
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      error: error.message || 'Failed to enrich leads.'
     });
   }
 });

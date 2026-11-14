@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import express, { Request, Response } from 'express';
-import { supabase as rawSupabaseServerClient, getSupabaseAdminClient } from '../services/supabase';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+    supabase as rawSupabaseServerClient,
+    getSupabaseAdminClient,
+    getSupabaseClientForRequest
+} from '../services/supabase';
 const getSupabaseServerClient = process.env.NODE_ENV === 'test' ? null : rawSupabaseServerClient;
 import { 
     verifyServerAuthToken, 
@@ -12,9 +17,28 @@ import {
 import { Organization, Workspace, Client, LeadRecord, SearchHistoryRecord, GoogleIntegration, ExportHistoryRecord } from '../types';
 import { logger } from '../services/loggerService';
 import { dbService } from '../services/storage';
-import { normalizeLeadRecord, isGenuineLinkedInProfileUrl, isValidHttpUrl } from '../services/leadNormalizer';
+import {
+    normalizeLeadRecord,
+    isGenuineLinkedInProfileUrl,
+    isValidHttpUrl,
+    sanitizeInstagramUsername,
+    normalizeInstagramProfileUrl
+} from '../services/leadNormalizer';
 
 export const dataRouter = express.Router();
+
+export function extractBearerToken(req: Request): string | undefined {
+    const raw = (req?.headers?.['authorization'] || req?.headers?.['Authorization']) as string | undefined;
+    if (!raw || typeof raw !== 'string') return undefined;
+    const match = raw.match(/^Bearer\s+(.+)$/i);
+    return match?.[1]?.trim() || undefined;
+}
+
+export function getRequestDbClient(req: Request): SupabaseClient | null {
+    if (process.env.NODE_ENV === 'test') return null;
+    const token = extractBearerToken(req);
+    return getSupabaseClientForRequest(token) || getSupabaseServerClient;
+}
 
 const normalizeClientRow = (c: any) => {
     if (!c) return c;
@@ -37,8 +61,12 @@ const ALL_LEAD_COLUMNS = '*'; // Default to *, but we handle downgrades
 /**
  * Shared helper to handle lead fetching with multi-tenant isolation and automatic schema fallback.
  */
-const fetchLeadsWithSchemaFallback = async (wsId: string, leadIds: string[], selectCols: string): Promise<any[]> => {
-    const supabase = getSupabaseServerClient;
+const fetchLeadsWithSchemaFallback = async (
+    supabase: SupabaseClient | null,
+    wsId: string,
+    leadIds: string[],
+    selectCols: string
+): Promise<any[]> => {
     if (!supabase) return [];
     
     const query = supabase
@@ -60,7 +88,7 @@ const fetchLeadsWithSchemaFallback = async (wsId: string, leadIds: string[], sel
         // Automatically downgrade to CORE columns if the schema is out of sync
         if (selectCols === ALL_LEAD_COLUMNS && isSchemaError) {
             console.warn(`[Schema Fallback] Downgrading to CORE_LEAD_COLUMNS for workspace ${wsId} due to: ${error.message}`);
-            return fetchLeadsWithSchemaFallback(wsId, leadIds, CORE_LEAD_COLUMNS);
+            return fetchLeadsWithSchemaFallback(supabase, wsId, leadIds, CORE_LEAD_COLUMNS);
         }
         throw error;
     }
@@ -95,7 +123,7 @@ dataRouter.post('/onboard', async (req: Request, res: Response) => {
         description: 'Your primary lead research workspace.'
     };
 
-    const supabase = getSupabaseServerClient;
+    const supabase = getRequestDbClient(req);
     if (!supabase) {
         return res.json({
             onboarded: true,
@@ -367,8 +395,9 @@ dataRouter.get('/workspaces', async (req: Request, res: Response) => {
     };
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('workspaces')
                 .select('*')
                 .or(`owner_id.eq.${userId},organization_id.eq.${userOrgId}`);
@@ -417,8 +446,9 @@ dataRouter.post('/workspaces', async (req: Request, res: Response) => {
     const userOrgId = auth.user.organizationId || getDeterministicOrganizationId(userId);
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('workspaces')
                 .insert({
                     organization_id: userOrgId,
@@ -466,8 +496,9 @@ dataRouter.get('/workspaces/:workspaceId/clients', async (req: Request, res: Res
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('clients')
                 .select('*')
                 .eq('workspace_id', workspaceId)
@@ -496,8 +527,9 @@ dataRouter.post('/workspaces/:workspaceId/clients', async (req: Request, res: Re
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('clients')
                 .insert({
                     workspace_id: workspaceId,
@@ -535,8 +567,9 @@ dataRouter.put('/workspaces/:workspaceId/clients/:clientId', async (req: Request
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('clients')
                 .update(validUpdates)
                 .eq('id', clientId)
@@ -572,8 +605,9 @@ dataRouter.delete('/workspaces/:workspaceId/clients/:clientId', async (req: Requ
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { error } = await dbClient
                 .from('clients')
                 .delete()
                 .eq('id', clientId)
@@ -606,10 +640,11 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
             if (clientId && typeof clientId === 'string' && clientId.trim()) {
                 // Fetch leads for a specific client
-                const { data: clData, error: clError } = await getSupabaseServerClient
+                const { data: clData, error: clError } = await dbClient
                     .from('client_leads')
                     .select('lead_id, status, notes')
                     .eq('workspace_id', workspaceId)
@@ -622,7 +657,7 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
                     return res.json({ leads: [] });
                 }
 
-                const leadsData = await fetchLeadsWithSchemaFallback(workspaceId, leadIds, ALL_LEAD_COLUMNS);
+                const leadsData = await fetchLeadsWithSchemaFallback(dbClient, workspaceId, leadIds, ALL_LEAD_COLUMNS);
                 
                 // Normalize snake_case DB rows into canonical camelCase LeadRecord objects
                 const leadsWithClientId = (leadsData || []).map((l: any) => {
@@ -639,7 +674,7 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
                 return res.json({ leads: leadsWithClientId });
             } else {
                 // Fetch all leads for the workspace with their client associations
-                const { data: clData, error: clError } = await getSupabaseServerClient
+                const { data: clData, error: clError } = await dbClient
                     .from('client_leads')
                     .select('lead_id, client_id, status, notes')
                     .eq('workspace_id', workspaceId);
@@ -659,7 +694,7 @@ dataRouter.get('/workspaces/:workspaceId/leads', async (req: Request, res: Respo
                     return res.json({ leads: [] });
                 }
 
-                const data = await fetchLeadsWithSchemaFallback(workspaceId, leadIds, ALL_LEAD_COLUMNS);
+                const data = await fetchLeadsWithSchemaFallback(dbClient, workspaceId, leadIds, ALL_LEAD_COLUMNS);
 
                 // Normalize snake_case DB rows and attach client association
                 const leadsWithClientId = (data || []).map((l: any) => {
@@ -699,8 +734,9 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data: clData, error: clError } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data: clData, error: clError } = await dbClient
                 .from('client_leads')
                 .select('lead_id, status, notes')
                 .eq('workspace_id', workspaceId)
@@ -718,7 +754,7 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
                 });
             }
 
-            const leadsData = await fetchLeadsWithSchemaFallback(workspaceId, leadIds, ALL_LEAD_COLUMNS);
+            const leadsData = await fetchLeadsWithSchemaFallback(dbClient, workspaceId, leadIds, ALL_LEAD_COLUMNS);
 
             if (leadsData) {
                 const leadsWithMeta = leadsData.map((l: any) => {
@@ -780,7 +816,8 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
             const badNames = new Set(['anonymous lead', 'unknown', 'n/a', 'unavailable']);
             return candidateName.length >= 2 && !badNames.has(candidateName.toLowerCase()) && !/^q\d+$/i.test(candidateName) && isValidHttpUrl(candidateUrl);
         });
-        if (getSupabaseServerClient) {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
             if (leadList.length === 0) {
                 return res.status(200).json({
                     success: true,
@@ -791,118 +828,214 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                 });
             }
             const leadIdSeedMap = new Map<any, string>();
-            // 1. Resolve existing IDs to prevent changing them during upsert
-            const profileUrls = leadList
+            // 1. Resolve existing rows (including previously persisted enrichment data)
+            const canonicalUrlKey = (u?: string) => (u || '').trim().replace(/^http:\/\//i, 'https://').replace(/\/+$/, '');
+            const rawUrls = leadList
                 .map((l: any) => (l.profile_url || l.profileUrl || l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedin_url || l.linkedinUrl))
                 .filter(Boolean);
+            const profileUrls = Array.from(new Set(rawUrls.flatMap((u: string) => [u, u.replace(/^http:\/\//i, 'https://'), u.replace(/^https:\/\//i, 'http://')])));
             
             const existingIdMap = new Map<string, string>();
+            const existingRowByUrl = new Map<string, any>();
             if (profileUrls.length > 0) {
-                const { data: existingLeads } = await getSupabaseServerClient
+                let { data: existingLeads, error: existingErr } = await dbClient
                     .from('leads')
-                    .select('id, profile_url')
+                    .select('*')
                     .eq('workspace_id', workspaceId)
                     .in('profile_url', profileUrls);
+
+                if (existingErr) {
+                    const fallback = await dbClient
+                        .from('leads')
+                        .select('id, profile_url')
+                        .eq('workspace_id', workspaceId)
+                        .in('profile_url', profileUrls);
+                    existingLeads = fallback.data;
+                }
                 
-                (existingLeads || []).forEach(row => {
+                (existingLeads || []).forEach((row: any) => {
                     existingIdMap.set(row.profile_url, row.id);
+                    existingIdMap.set(canonicalUrlKey(row.profile_url), row.id);
+                    existingRowByUrl.set(row.profile_url, row);
+                    existingRowByUrl.set(canonicalUrlKey(row.profile_url), row);
                 });
             }
 
-            // 2. Prepare leads with valid IDs and full field mapping (never fabricate fields)
-            const prepareLeadPayload = (l: any, minimal = false) => {
-                const rawLinkedin = l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedinProfileUrl || l.linkedin_url || l.linkedinUrl;
+            const firstNonEmpty = (...vals: any[]): any => {
+                for (const v of vals) {
+                    if (v !== undefined && v !== null) {
+                        if (typeof v !== 'string' || v.trim() !== '') {
+                            return typeof v === 'string' ? v.trim() : v;
+                        }
+                    }
+                }
+                return null;
+            };
+
+            // 2. Prepare leads with valid IDs and full field mapping (never fabricate fields or wipe existing enrichment)
+            const prepareLeadPayload = (
+                l: any,
+                tier: boolean | 'minimal' | 'legacy' | 'full' = 'full'
+            ) => {
+                const minimal = tier === true || tier === 'minimal';
+                const includeExtended = tier === 'full' || tier === false;
+
+                const rawLinkedin = l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedinProfileUrl || l.linkedin_url || l.linkedinUrl || l.discoveredLinkedInUrl;
+                const candidateRawProfile = (isValidHttpUrl(l.profile_url) ? l.profile_url.trim() : null) ||
+                    (isValidHttpUrl(l.profileUrl) ? l.profileUrl.trim() : null) ||
+                    (isGenuineLinkedInProfileUrl(rawLinkedin) ? String(rawLinkedin).trim() : null) ||
+                    (isValidHttpUrl(rawLinkedin) ? String(rawLinkedin).trim() : '');
+                const existingRow = existingRowByUrl.get(candidateRawProfile) || existingRowByUrl.get(canonicalUrlKey(candidateRawProfile)) || {};
+
                 const explicitLinkedinUrl = isGenuineLinkedInProfileUrl(rawLinkedin)
                     ? rawLinkedin.trim()
                     : isGenuineLinkedInProfileUrl(l.profile_url || l.profileUrl)
                     ? String(l.profile_url || l.profileUrl).trim()
+                    : isGenuineLinkedInProfileUrl(existingRow.linkedin_profile_url)
+                    ? String(existingRow.linkedin_profile_url).trim()
                     : null;
-                const profileUrl = (isValidHttpUrl(l.profile_url) ? l.profile_url.trim() : null) ||
-                    (isValidHttpUrl(l.profileUrl) ? l.profileUrl.trim() : null) ||
-                    explicitLinkedinUrl ||
-                    (isValidHttpUrl(rawLinkedin) ? String(rawLinkedin).trim() : '');
-                const resolvedId = l.id || existingIdMap.get(profileUrl) || leadIdSeedMap.get(l) || crypto.randomUUID();
+                const profileUrl = existingRow.profile_url || candidateRawProfile;
+                const resolvedId = l.id || existingRow.id || existingIdMap.get(profileUrl) || existingIdMap.get(canonicalUrlKey(profileUrl)) || leadIdSeedMap.get(l) || crypto.randomUUID();
                 leadIdSeedMap.set(l, resolvedId);
                 
                 const coreBase = {
                     id: resolvedId,
                     workspace_id: workspaceId,
-                    full_name: String(l.full_name || l.fullName || l.name || '').trim(),
-                    headline: l.headline || l.company_description || l.companyDescription || l.description || '',
-                    current_job_title: l.current_job_title || l.currentJobTitle || l.jobTitle || l.job_title || l.title || '',
-                    company_name: l.company_name || l.companyName || l.company || '',
-                    location: l.location || l.business_country || l.businessCountry || l.country || '',
+                    full_name: String(l.full_name || l.fullName || l.name || existingRow.full_name || '').trim(),
+                    headline: l.headline || l.company_description || l.companyDescription || l.description || existingRow.headline || '',
+                    current_job_title: l.current_job_title || l.currentJobTitle || l.jobTitle || l.job_title || l.title || existingRow.current_job_title || '',
+                    company_name: l.company_name || l.companyName || l.company || existingRow.company_name || '',
+                    location: l.location || l.business_country || l.businessCountry || l.country || existingRow.location || '',
                     profile_url: profileUrl,
-                    source: l.source || 'Wikidata'
+                    source: l.source || existingRow.source || 'Wikidata'
                 };
 
                 if (minimal) return coreBase;
 
-                return {
+                const resolvedWebsite = firstNonEmpty(l.business_website, l.businessWebsite, l.website, existingRow.business_website);
+                const resolvedEmail = firstNonEmpty(l.business_email, l.businessEmail, l.discoveredEmail, l.email, existingRow.business_email);
+                const resolvedPhone = firstNonEmpty(l.business_phone, l.businessPhone, l.discoveredPhone, l.phone, existingRow.business_phone);
+                const resolvedAddress = firstNonEmpty(l.business_address, l.businessAddress, l.discoveredAddress, existingRow.business_address);
+                const resolvedContactPerson = firstNonEmpty(l.contact_person, l.contactPerson, existingRow.contact_person);
+                const resolvedContactPage = firstNonEmpty(l.contact_page_url, l.contactPageUrl, l.sourcePageUrl, existingRow.contact_page_url);
+                const resolvedInstagramUsername = sanitizeInstagramUsername(
+                    firstNonEmpty(l.instagram_username, l.instagramUsername, existingRow.instagram_username)
+                ) ?? null;
+                const resolvedInstagramProfileUrl = normalizeInstagramProfileUrl(
+                    firstNonEmpty(l.instagram_profile_url, l.instagramProfileUrl, existingRow.instagram_profile_url),
+                    resolvedInstagramUsername || undefined
+                ) ?? null;
+
+                const hasAnyContact = Boolean(
+                    resolvedWebsite ||
+                    resolvedEmail ||
+                    resolvedPhone ||
+                    resolvedAddress ||
+                    resolvedContactPerson ||
+                    resolvedContactPage ||
+                    explicitLinkedinUrl ||
+                    resolvedInstagramUsername
+                );
+
+                const baseEnriched = {
                     ...coreBase,
-                    seniority: l.seniority || null,
-                    // Expanded professional fields
-                    lead_type: l.lead_type || l.leadType || 'business',
-                    business_category: l.business_category || l.businessCategory || l.industryName || l.industry_name || (typeof l.industry === 'string' ? l.industry : undefined),
-                    business_website: l.business_website || l.businessWebsite,
-                    business_phone: l.business_phone || l.businessPhone,
-                    business_address: l.business_address || l.businessAddress,
-                    business_city: l.business_city || l.businessCity,
-                    business_country: l.business_country || l.businessCountry || l.country,
-                    latitude: l.latitude,
-                    longitude: l.longitude,
-                    business_email: l.business_email || l.businessEmail || l.email,
+                    seniority: firstNonEmpty(l.seniority, existingRow.seniority),
+                    // Expanded professional fields (uniform keys across bulk upsert)
+                    lead_type: firstNonEmpty(l.lead_type, l.leadType, existingRow.lead_type) || 'business',
+                    business_category: firstNonEmpty(l.business_category, l.businessCategory, l.industryName, l.industry_name, typeof l.industry === 'string' ? l.industry : null, existingRow.business_category),
+                    business_website: resolvedWebsite,
+                    business_phone: resolvedPhone,
+                    business_address: resolvedAddress,
+                    business_city: firstNonEmpty(l.business_city, l.businessCity, l.discoveredCity, existingRow.business_city),
+                    business_country: firstNonEmpty(l.business_country, l.businessCountry, l.discoveredCountry, l.country, existingRow.business_country),
+                    latitude: l.latitude ?? existingRow.latitude ?? null,
+                    longitude: l.longitude ?? existingRow.longitude ?? null,
+                    business_email: resolvedEmail,
                     linkedin_profile_url: explicitLinkedinUrl,
-                    contact_source: l.contact_source || l.contactSource || l.source || 'Wikidata',
-                    contact_verification_status: l.contact_verification_status || l.contactVerificationStatus || 'Not checked',
+                    contact_source: firstNonEmpty(l.contact_source, l.contactSource, resolvedContactPage, existingRow.contact_source, l.source) || 'Wikidata',
+                    contact_verification_status: hasAnyContact
+                        ? 'Available'
+                        : firstNonEmpty(l.contact_verification_status, l.contactVerificationStatus, existingRow.contact_verification_status) || 'Not checked',
                     
                     // Instagram Discovery fields
-                    instagram_username: l.instagram_username || l.instagramUsername,
-                    instagram_profile_url: l.instagram_profile_url || l.instagramProfileUrl,
-                    instagram_verification_status: l.instagram_verification_status || l.instagramVerificationStatus,
-                    instagram_verification_evidence: l.instagram_verification_evidence || l.instagramVerificationEvidence,
-                    instagram_discovery_source: l.instagram_discovery_source || l.instagramDiscoverySource,
-                    instagram_last_checked_at: l.instagram_last_checked_at || l.instagramLastCheckedAt,
+                    instagram_username: resolvedInstagramUsername,
+                    instagram_profile_url: resolvedInstagramProfileUrl,
+                    instagram_verification_status: firstNonEmpty(l.instagram_verification_status, l.instagramVerificationStatus, existingRow.instagram_verification_status),
+                    instagram_verification_evidence: firstNonEmpty(l.instagram_verification_evidence, l.instagramVerificationEvidence, existingRow.instagram_verification_evidence),
+                    instagram_discovery_source: firstNonEmpty(l.instagram_discovery_source, l.instagramDiscoverySource, existingRow.instagram_discovery_source),
+                    instagram_last_checked_at: firstNonEmpty(l.instagram_last_checked_at, l.instagramLastCheckedAt, existingRow.instagram_last_checked_at),
                     
                     // B2B Relevance & Intelligence fields
-                    relevance_score: l.relevance_score ?? l.relevanceScore,
-                    relevance_explanation: l.relevance_explanation || l.relevanceExplanation,
-                    relevance_breakdown: l.relevance_breakdown || l.relevanceBreakdown,
-                    b2b_classification: l.b2b_classification || l.b2bClassification || 'Discovered',
-                    is_deceased: l.is_deceased ?? l.isDeceased,
-                    date_of_death: l.date_of_death || l.dateOfDeath,
-                    date_of_birth: l.date_of_birth || l.dateOfBirth,
-                    entity_period: l.entity_period || l.entityPeriod,
-                    active_evidence: l.active_evidence || l.activeEvidence
+                    relevance_score: l.relevance_score ?? l.relevanceScore ?? existingRow.relevance_score ?? null,
+                    relevance_explanation: firstNonEmpty(l.relevance_explanation, l.relevanceExplanation, existingRow.relevance_explanation),
+                    relevance_breakdown: l.relevance_breakdown ?? l.relevanceBreakdown ?? existingRow.relevance_breakdown ?? null,
+                    b2b_classification: firstNonEmpty(l.b2b_classification, l.b2bClassification, existingRow.b2b_classification) || 'Discovered',
+                    is_deceased: l.is_deceased ?? l.isDeceased ?? existingRow.is_deceased ?? null,
+                    date_of_death: firstNonEmpty(l.date_of_death, l.dateOfDeath, existingRow.date_of_death),
+                    date_of_birth: firstNonEmpty(l.date_of_birth, l.dateOfBirth, existingRow.date_of_birth),
+                    entity_period: firstNonEmpty(l.entity_period, l.entityPeriod, existingRow.entity_period),
+                    active_evidence: firstNonEmpty(l.active_evidence, l.activeEvidence, existingRow.active_evidence)
+                };
+
+                if (!includeExtended) return baseEnriched;
+
+                const resolvedEnrichmentSource = firstNonEmpty(l.enrichment_source, l.enrichmentSource, existingRow.enrichment_source);
+                const resolvedEnrichedAt = firstNonEmpty(
+                    l.enriched_at,
+                    l.enrichedAt,
+                    existingRow.enriched_at,
+                    (resolvedEmail || resolvedPhone || resolvedContactPerson || resolvedContactPage || resolvedInstagramUsername) ? new Date().toISOString() : null
+                );
+
+                return {
+                    ...baseEnriched,
+                    contact_person: resolvedContactPerson,
+                    contact_page_url: resolvedContactPage,
+                    enrichment_source: resolvedEnrichmentSource,
+                    enriched_at: resolvedEnrichedAt,
+                    other_social_urls: (Array.isArray(l.other_social_urls || l.otherSocialUrls) && (l.other_social_urls || l.otherSocialUrls).length > 0)
+                        ? (l.other_social_urls || l.otherSocialUrls)
+                        : (existingRow.other_social_urls ?? null),
+                    instagram_source_status: firstNonEmpty(l.instagram_source_status, l.instagramSourceStatus, existingRow.instagram_source_status),
+                    instagram_platform_status: firstNonEmpty(l.instagram_platform_status, l.instagramPlatformStatus, existingRow.instagram_platform_status),
+                    instagram_platform_checked_at: firstNonEmpty(l.instagram_platform_checked_at, l.instagramPlatformCheckedAt, existingRow.instagram_platform_checked_at)
                 };
             };
 
-            let leadsToUpsert = leadList.map(l => prepareLeadPayload(l));
+            let leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'full'));
             let persistenceResult: any;
 
             try {
-                // Try full payload first
-                persistenceResult = await getSupabaseServerClient
+                // Try full payload first (including newest enrichment columns)
+                persistenceResult = await dbClient
                     .from('leads')
                     .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
                     .select(ALL_LEAD_COLUMNS);
                 
                 if (persistenceResult.error) throw persistenceResult.error;
             } catch (upsertErr: any) {
-                // Handle various forms of 'column not found' errors
                 const isSchemaError = upsertErr.message?.includes('column') || 
                                      upsertErr.message?.includes('cache') || 
                                      upsertErr.message?.includes('not found');
 
                 if (isSchemaError) {
-                    console.warn('[Persistence Warning] Production schema mismatch detected. Retrying with minimal core columns...', upsertErr.message);
-                    leadsToUpsert = leadList.map(l => prepareLeadPayload(l, true));
-                    persistenceResult = await getSupabaseServerClient
-                        .from('leads')
-                        .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
-                        .select(CORE_LEAD_COLUMNS);
-                    
-                    if (persistenceResult.error) throw persistenceResult.error;
+                    console.warn('[Persistence Warning] Extended schema mismatch detected. Retrying with legacy enrichment columns...', upsertErr.message);
+                    try {
+                        leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'legacy'));
+                        persistenceResult = await dbClient
+                            .from('leads')
+                            .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
+                            .select(ALL_LEAD_COLUMNS);
+                        if (persistenceResult.error) throw persistenceResult.error;
+                    } catch (legacyErr: any) {
+                        console.warn('[Persistence Warning] Legacy enrichment schema mismatch detected. Retrying with minimal core columns...', legacyErr.message);
+                        leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'minimal'));
+                        persistenceResult = await dbClient
+                            .from('leads')
+                            .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
+                            .select(CORE_LEAD_COLUMNS);
+                        if (persistenceResult.error) throw persistenceResult.error;
+                    }
                 } else {
                     throw upsertErr;
                 }
@@ -912,7 +1045,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
 
             if (clientId && savedLeads && savedLeads.length > 0) {
                 // 3. Resolve existing client_leads IDs to prevent changing them
-                const { data: existingCl } = await getSupabaseServerClient
+                const { data: existingCl } = await dbClient
                     .from('client_leads')
                     .select('id, lead_id')
                     .eq('client_id', clientId)
@@ -930,7 +1063,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                     workspace_id: workspaceId
                 }));
 
-                const { error: clError } = await getSupabaseServerClient
+                const { error: clError } = await dbClient
                     .from('client_leads')
                     .upsert(clientLeadsToUpsert, { onConflict: 'client_id, lead_id' });
 
@@ -949,6 +1082,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
             return res.status(200).json({
                 success: true,
                 added: savedLeads?.length || 0,
+                leads: (savedLeads || []).map((row: any) => normalizeLeadRecord(row, { workspaceId, clientId })),
                 persistenceStatus: 'confirmed',
                 persistenceMessage: `Successfully persisted ${savedLeads?.length || 0} leads.`
             });
@@ -987,10 +1121,11 @@ dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/status', async (req: Re
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
             if (clientId) {
                 // Update the status in the junction table for this specific client
-                const { error } = await getSupabaseServerClient
+                const { error } = await dbClient
                     .from('client_leads')
                     .update({ status, updated_at: new Date().toISOString() })
                     .eq('lead_id', leadId)
@@ -999,15 +1134,12 @@ dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/status', async (req: Re
                 
                 if (error) throw error;
             } else {
-                // Fallback or global update (if the leads table ever gets these columns, 
-                // but the schema says they are in client_leads)
-                const { error } = await getSupabaseServerClient
+                const { error } = await dbClient
                     .from('leads')
                     .update({ status, updated_at: new Date().toISOString() })
                     .eq('id', leadId)
                     .eq('workspace_id', workspaceId);
                 
-                // If it fails because column doesn't exist, we don't throw if we updated at least one client_lead
                 if (error && !error.message.includes('column')) throw error;
             }
             return res.status(200).json({ success: true });
@@ -1031,16 +1163,17 @@ dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/notes', async (req: Req
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
             if (clientId) {
-                await getSupabaseServerClient
+                await dbClient
                     .from('client_leads')
                     .update({ notes, updated_at: new Date().toISOString() })
                     .eq('lead_id', leadId)
                     .eq('client_id', clientId)
                     .eq('workspace_id', workspaceId);
             } else {
-                await getSupabaseServerClient
+                await dbClient
                     .from('leads')
                     .update({ notes, updated_at: new Date().toISOString() })
                     .eq('id', leadId)
@@ -1061,31 +1194,382 @@ dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/notes', async (req: Req
     }
 });
 
-dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/instagram', async (req: Request, res: Response) => {
+export const buildEnrichmentUpdatePayload = (
+    raw: Record<string, any>,
+    includeExtended = true,
+    existingRow?: Record<string, any> | null
+) => {
+    const src = raw || {};
+    const prev = existingRow || {};
+    const update: Record<string, any> = {
+        updated_at: new Date().toISOString()
+    };
+
+    const pickNonEmptyVal = (...vals: any[]): any => {
+        for (const val of vals) {
+            if (val !== undefined && val !== null && (typeof val !== 'string' || val.trim() !== '')) {
+                return typeof val === 'string' ? val.trim() : val;
+            }
+        }
+        return undefined;
+    };
+
+    const assignMerged = (col: string, ...incoming: any[]) => {
+        const val = pickNonEmptyVal(...incoming, prev[col]);
+        if (val !== undefined) {
+            update[col] = val;
+        }
+    };
+
+    const isLookupFailed = (src.instagram_verification_status ?? src.instagramVerificationStatus) === 'Lookup Failed';
+    const isManualEdit = (src.instagram_discovery_source ?? src.instagramDiscoverySource) === 'Manual Verification';
+
+    // Instagram username/URL: preserve existing verified handle if lookup failed or returned nothing (unless manual edit cleared it)
+    const incomingIgUser = sanitizeInstagramUsername(src.instagram_username ?? src.instagramUsername);
+    const prevIgUser = sanitizeInstagramUsername(prev.instagram_username);
+    const keepPrevIg = Boolean(prevIgUser) && !isManualEdit && (isLookupFailed || !incomingIgUser);
+    const finalIgUser = keepPrevIg ? prevIgUser : (incomingIgUser ?? (isManualEdit ? undefined : prevIgUser));
+    if (finalIgUser) {
+        update.instagram_username = finalIgUser;
+        const rawIgUrl = src.instagram_profile_url ?? src.instagramProfileUrl ?? prev.instagram_profile_url;
+        const normalizedIgUrl = normalizeInstagramProfileUrl(rawIgUrl, finalIgUser);
+        if (normalizedIgUrl) {
+            update.instagram_profile_url = normalizedIgUrl;
+        }
+    } else if (!isLookupFailed) {
+        const rawIgUrl = pickNonEmptyVal(src.instagram_profile_url, src.instagramProfileUrl, prev.instagram_profile_url);
+        const normalizedIgUrl = normalizeInstagramProfileUrl(rawIgUrl);
+        if (normalizedIgUrl) update.instagram_profile_url = normalizedIgUrl;
+    }
+
+    if (keepPrevIg && !isLookupFailed) {
+        assignMerged('instagram_verification_status', prev.instagram_verification_status);
+        assignMerged('instagram_discovery_source', prev.instagram_discovery_source);
+    } else {
+        assignMerged('instagram_verification_status', src.instagram_verification_status, src.instagramVerificationStatus);
+        assignMerged('instagram_discovery_source', src.instagram_discovery_source, src.instagramDiscoverySource);
+    }
+    assignMerged('instagram_verification_evidence', src.instagram_verification_evidence, src.instagramVerificationEvidence);
+    assignMerged('instagram_last_checked_at', src.instagram_last_checked_at, src.instagramLastCheckedAt);
+
+    // Contact & website fields (exact snake_case DB columns, preserving existing non-empty values)
+    assignMerged('business_email', src.business_email, src.businessEmail, src.discoveredEmail, src.email);
+    assignMerged('business_phone', src.business_phone, src.businessPhone, src.discoveredPhone, src.phone);
+    const candidateWebsite = pickNonEmptyVal(src.business_website, src.businessWebsite, src.website, prev.business_website);
+    if (isValidHttpUrl(candidateWebsite)) {
+        update.business_website = String(candidateWebsite).trim();
+    }
+    assignMerged('business_address', src.business_address, src.businessAddress, src.discoveredAddress);
+    assignMerged('business_city', src.business_city, src.businessCity, src.discoveredCity);
+    assignMerged('business_country', src.business_country, src.businessCountry, src.discoveredCountry);
+    assignMerged('contact_source', src.contact_source, src.contactSource, src.contactPageUrl, src.contact_page_url, src.sourcePageUrl);
+
+    const candidateLinkedIn = pickNonEmptyVal(
+        src.linkedin_profile_url,
+        src.linkedInProfileUrl,
+        src.discoveredLinkedInUrl,
+        prev.linkedin_profile_url
+    );
+    if (isGenuineLinkedInProfileUrl(candidateLinkedIn)) {
+        update.linkedin_profile_url = String(candidateLinkedIn).trim();
+    }
+
+    if (includeExtended) {
+        assignMerged('contact_person', src.contact_person, src.contactPerson);
+        assignMerged('contact_page_url', src.contact_page_url, src.contactPageUrl, src.sourcePageUrl);
+        assignMerged('enrichment_source', src.enrichment_source, src.enrichmentSource);
+
+        if (keepPrevIg && !isLookupFailed) {
+            assignMerged('instagram_source_status', prev.instagram_source_status);
+            assignMerged('instagram_platform_status', prev.instagram_platform_status);
+        } else {
+            assignMerged('instagram_source_status', src.instagram_source_status, src.instagramSourceStatus);
+            assignMerged('instagram_platform_status', src.instagram_platform_status, src.instagramPlatformStatus);
+        }
+        assignMerged('instagram_platform_checked_at', src.instagram_platform_checked_at, src.instagramPlatformCheckedAt);
+
+        const incomingSocials = Array.isArray(src.other_social_urls ?? src.otherSocialUrls)
+            ? (src.other_social_urls ?? src.otherSocialUrls)
+            : [];
+        const prevSocials = Array.isArray(prev.other_social_urls) ? prev.other_social_urls : [];
+        const mergedSocials = Array.from(new Set([...prevSocials, ...incomingSocials].filter(isValidHttpUrl)));
+        if (mergedSocials.length > 0) {
+            update.other_social_urls = mergedSocials;
+        }
+
+        const hasEnrichmentAttempt = Boolean(
+            update.business_email ||
+            update.business_phone ||
+            update.business_website ||
+            update.business_address ||
+            update.contact_person ||
+            update.contact_page_url ||
+            update.instagram_username ||
+            src.enriched_at ||
+            src.enrichedAt ||
+            src.instagram_last_checked_at ||
+            src.instagramLastCheckedAt
+        );
+        assignMerged(
+            'enriched_at',
+            src.enriched_at,
+            src.enrichedAt,
+            prev.enriched_at,
+            hasEnrichmentAttempt ? new Date().toISOString() : undefined
+        );
+    }
+
+    const hasAnyContact = Boolean(
+        update.business_email ||
+        update.business_phone ||
+        update.business_website ||
+        update.business_address ||
+        update.contact_person ||
+        update.contact_page_url ||
+        update.linkedin_profile_url ||
+        update.instagram_username
+    );
+    update.contact_verification_status = hasAnyContact
+        ? 'Available'
+        : pickNonEmptyVal(src.contact_verification_status, src.contactVerificationStatus, prev.contact_verification_status) || 'Not listed';
+
+    return update;
+};
+
+export const persistEnrichmentPatchToDb = async (
+    dbClient: SupabaseClient,
+    workspaceId: string,
+    leadId: string,
+    rawPayload: Record<string, any>
+): Promise<{ ok: true; row: any; dbUpdate: Record<string, any> } | { ok: false; status: number; error: string }> => {
+    // 1. Fetch existing row to verify existence/RLS visibility and preserve prior verified values
+    let { data: existingRow, error: fetchErr } = await dbClient
+        .from('leads')
+        .select('*')
+        .eq('id', leadId)
+        .eq('workspace_id', workspaceId)
+        .maybeSingle();
+
+    if (fetchErr) {
+        const isSchemaError = fetchErr.message?.includes('column') || fetchErr.message?.includes('cache');
+        if (isSchemaError) {
+            const fallbackFetch = await dbClient
+                .from('leads')
+                .select(CORE_LEAD_COLUMNS)
+                .eq('id', leadId)
+                .eq('workspace_id', workspaceId)
+                .maybeSingle();
+            existingRow = fallbackFetch.data;
+            fetchErr = fallbackFetch.error;
+        }
+    }
+
+    if (fetchErr) {
+        return { ok: false, status: 500, error: fetchErr.message || 'Failed to read existing lead before enrichment update.' };
+    }
+
+    if (!existingRow) {
+        return {
+            ok: false,
+            status: 404,
+            error: `Lead ${leadId} not found in workspace ${workspaceId} (or access denied by Postgres RLS). Ensure SUPABASE_SERVICE_ROLE_KEY is configured or you are authenticated as the workspace owner.`
+        };
+    }
+
+    // 2. Apply full update with select('*') read-back verification
+    let dbUpdate = buildEnrichmentUpdatePayload(rawPayload, true, existingRow);
+    let { data: updatedRow, error } = await dbClient
+        .from('leads')
+        .update(dbUpdate)
+        .eq('id', leadId)
+        .eq('workspace_id', workspaceId)
+        .select('*')
+        .maybeSingle();
+
+    if (error) {
+        const isSchemaError = error.message?.includes('column') ||
+            error.message?.includes('cache') ||
+            error.message?.includes('not found');
+        if (isSchemaError) {
+            dbUpdate = buildEnrichmentUpdatePayload(rawPayload, false, existingRow);
+            const fallback = await dbClient
+                .from('leads')
+                .update(dbUpdate)
+                .eq('id', leadId)
+                .eq('workspace_id', workspaceId)
+                .select('*')
+                .maybeSingle();
+            updatedRow = fallback.data;
+            error = fallback.error;
+        }
+    }
+
+    if (error) {
+        return { ok: false, status: 500, error: error.message || 'Supabase enrichment UPDATE failed.' };
+    }
+
+    if (!updatedRow) {
+        return {
+            ok: false,
+            status: 403,
+            error: `Supabase UPDATE affected 0 rows for lead ${leadId} in workspace ${workspaceId} (RLS update policy denied write).`
+        };
+    }
+
+    return { ok: true, row: updatedRow, dbUpdate };
+};
+
+const handleLeadEnrichmentPatch = async (req: Request, res: Response) => {
     const { workspaceId, leadId } = req.params;
-    const { instagramData } = req.body;
+    const rawPayload = req.body.enrichmentData || req.body.instagramData || req.body;
     const auth = await verifyWorkspaceAccess(req, workspaceId);
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { error } = await getSupabaseServerClient
-                .from('leads')
-                .update(instagramData)
-                .eq('id', leadId)
-                .eq('workspace_id', workspaceId);
-            if (error) throw error;
-            return res.status(200).json({ success: true });
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const result = await persistEnrichmentPatchToDb(dbClient, workspaceId, leadId, rawPayload);
+            if (!result.ok) {
+                return res.status(result.status).json({ error: result.error });
+            }
+            return res.status(200).json({
+                success: true,
+                lead: normalizeLeadRecord(result.row, { workspaceId }),
+                updatedFields: Object.keys(result.dbUpdate)
+            });
         }
         
         if (process.env.NODE_ENV === 'test') {
-            dbService.updateLeadInstagram(workspaceId, leadId, instagramData);
-            return res.status(200).json({ success: true });
+            const updated = dbService.updateLeadInstagram(workspaceId, leadId, rawPayload);
+            return res.status(200).json({
+                success: true,
+                lead: updated ? normalizeLeadRecord(updated, { workspaceId }) : undefined
+            });
         }
         return res.status(503).json({ error: 'Database service unavailable' });
     } catch (err: any) {
-        logger.error('Lead Instagram update failed', { workspaceId, leadId, error: err.message });
-        res.status(500).json({ error: 'Failed to update Instagram data' });
+        if (process.env.NODE_ENV === 'test') {
+            const updated = dbService.updateLeadInstagram(workspaceId, leadId, rawPayload);
+            return res.status(200).json({
+                success: true,
+                lead: updated ? normalizeLeadRecord(updated, { workspaceId }) : undefined
+            });
+        }
+        logger.error('Lead Instagram/enrichment update failed', { workspaceId, leadId, error: err.message });
+        res.status(500).json({ error: err.message || 'Failed to update lead enrichment data' });
+    }
+};
+
+dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/instagram', handleLeadEnrichmentPatch);
+dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/enrichment', handleLeadEnrichmentPatch);
+
+/**
+ * Atomic Batch Enrichment + Supabase Persistence Endpoint
+ * Enriches selected workspace leads (contact info + Instagram + Wikidata website resolution)
+ * and persists verified updates to public.leads with mandatory read-back verification.
+ */
+dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const { leadIds, limit } = req.body || {};
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    try {
+        const dbClient = getRequestDbClient(req);
+        const { LeadEnrichmentService } = await import('./leadEnrichmentService');
+
+        if (dbClient) {
+            let query = dbClient
+                .from('leads')
+                .select(ALL_LEAD_COLUMNS)
+                .eq('workspace_id', workspaceId)
+                .order('created_at', { ascending: false });
+
+            if (Array.isArray(leadIds) && leadIds.length > 0) {
+                query = query.in('id', leadIds);
+            } else {
+                query = query.is('enriched_at', null).limit(Math.min(Math.max(Number(limit) || 15, 1), 25));
+            }
+
+            const { data: rows, error: fetchErr } = await query;
+            if (fetchErr) throw fetchErr;
+
+            const normalizedTargets = (rows || []).map((r: any) => normalizeLeadRecord(r, { workspaceId }));
+            if (normalizedTargets.length === 0) {
+                return res.status(200).json({
+                    success: true,
+                    processed: 0,
+                    updatedCount: 0,
+                    leads: [],
+                    failures: []
+                });
+            }
+
+            const enriched = await LeadEnrichmentService.enrichLeadsBatch(normalizedTargets, {
+                maxLeadsToEnrich: normalizedTargets.length,
+                concurrency: 4,
+                totalBudgetMs: 12000
+            });
+
+            const updatedLeads: LeadRecord[] = [];
+            const failures: Array<{ leadId: string; error: string }> = [];
+
+            for (const enrichedLead of enriched) {
+                const rawRow = (rows || []).find((r: any) => r.id === enrichedLead.id);
+                const dbUpdate = buildEnrichmentUpdatePayload(enrichedLead, true, rawRow);
+                const { data: savedRow, error: updErr } = await dbClient
+                    .from('leads')
+                    .update(dbUpdate)
+                    .eq('id', enrichedLead.id)
+                    .eq('workspace_id', workspaceId)
+                    .select('*')
+                    .maybeSingle();
+
+                if (updErr) {
+                    failures.push({ leadId: enrichedLead.id, error: updErr.message });
+                } else if (!savedRow) {
+                    failures.push({ leadId: enrichedLead.id, error: '0 rows updated (RLS or missing row).' });
+                } else {
+                    updatedLeads.push(normalizeLeadRecord(savedRow, { workspaceId }));
+                }
+            }
+
+            return res.status(updatedLeads.length === 0 && failures.length > 0 ? 403 : 200).json({
+                success: updatedLeads.length > 0 || failures.length === 0,
+                processed: normalizedTargets.length,
+                updatedCount: updatedLeads.length,
+                leads: updatedLeads,
+                failures
+            });
+        }
+
+        if (process.env.NODE_ENV === 'test') {
+            const allLeads = dbService.getAllLeads(workspaceId);
+            const targetSet = Array.isArray(leadIds) && leadIds.length > 0 ? new Set(leadIds) : null;
+            const targets = targetSet ? allLeads.filter((l) => targetSet.has(l.id)) : allLeads.slice(0, 15);
+            const enriched = await LeadEnrichmentService.enrichLeadsBatch(targets, {
+                maxLeadsToEnrich: targets.length,
+                concurrency: 4,
+                totalBudgetMs: 10000
+            });
+            const updatedLeads: LeadRecord[] = [];
+            for (const l of enriched) {
+                const saved = dbService.updateLeadInstagram(workspaceId, l.id, l);
+                if (saved) updatedLeads.push(normalizeLeadRecord(saved, { workspaceId }));
+            }
+            return res.status(200).json({
+                success: true,
+                processed: targets.length,
+                updatedCount: updatedLeads.length,
+                leads: updatedLeads,
+                failures: []
+            });
+        }
+
+        return res.status(503).json({ error: 'Database service unavailable' });
+    } catch (err: any) {
+        logger.error('Batch enrichment persistence failed', { workspaceId, error: err.message });
+        res.status(500).json({ error: err.message || 'Failed to enrich and persist leads' });
     }
 });
 
@@ -1096,8 +1580,9 @@ dataRouter.post('/workspaces/:workspaceId/leads/delete-selected', async (req: Re
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            await dbClient
                 .from('leads')
                 .delete()
                 .in('id', leadIds)
@@ -1125,15 +1610,16 @@ dataRouter.get('/workspaces/:workspaceId/searches', async (req: Request, res: Re
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            let { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            let { data, error } = await dbClient
                 .from('lead_searches')
                 .select('*')
                 .eq('workspace_id', workspaceId)
                 .order('created_at', { ascending: false });
 
             if (error) {
-                const fallback = await getSupabaseServerClient
+                const fallback = await dbClient
                     .from('search_history')
                     .select('*')
                     .eq('workspace_id', workspaceId)
@@ -1167,7 +1653,8 @@ dataRouter.post('/workspaces/:workspaceId/searches', async (req: Request, res: R
     const searchId = payload.searchId || payload.id;
 
     try {
-        if (getSupabaseServerClient) {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
             const cleanSearchRecord = {
                 id: searchId || undefined,
                 workspace_id: workspaceId,
@@ -1175,14 +1662,14 @@ dataRouter.post('/workspaces/:workspaceId/searches', async (req: Request, res: R
                 filters: payload.filters || {}
             };
 
-            let { data, error } = await getSupabaseServerClient
+            let { data, error } = await dbClient
                 .from('lead_searches')
                 .insert(cleanSearchRecord)
                 .select()
                 .maybeSingle();
 
             if (error) {
-                const fallback = await getSupabaseServerClient
+                const fallback = await dbClient
                     .from('search_history')
                     .insert({
                         ...payload,
@@ -1247,8 +1734,9 @@ dataRouter.get('/workspaces/:workspaceId/google-integrations', async (req: Reque
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('google_integrations')
                 .select('*')
                 .eq('workspace_id', workspaceId)
@@ -1291,8 +1779,9 @@ dataRouter.post('/workspaces/:workspaceId/google-integrations', async (req: Requ
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('google_integrations')
                 .upsert({
                     ...integration,
@@ -1329,8 +1818,9 @@ dataRouter.get('/workspaces/:workspaceId/export-history', async (req: Request, r
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            let query = getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            let query = dbClient
                 .from('export_history')
                 .select('*')
                 .eq('workspace_id', workspaceId);
@@ -1362,8 +1852,9 @@ dataRouter.post('/workspaces/:workspaceId/export-history', async (req: Request, 
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('export_history')
                 .insert({
                     ...record,
@@ -1412,8 +1903,9 @@ dataRouter.get('/organizations/:orgId/members', async (req: Request, res: Respon
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('team_members')
                 .select('*')
                 .eq('organization_id', orgId)
@@ -1433,8 +1925,9 @@ dataRouter.get('/organizations/:orgId/invitations', async (req: Request, res: Re
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('team_invitations')
                 .select('*')
                 .eq('organization_id', orgId)
@@ -1461,8 +1954,9 @@ dataRouter.post('/organizations/:orgId/invitations', async (req: Request, res: R
         const token = crypto.randomUUID();
         const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(); // 7 days
 
-        if (getSupabaseServerClient) {
-            const { data, error } = await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const { data, error } = await dbClient
                 .from('team_invitations')
                 .insert({
                     organization_id: orgId,
@@ -1511,8 +2005,9 @@ dataRouter.delete('/organizations/:orgId/invitations/:invId', async (req: Reques
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
-        if (getSupabaseServerClient) {
-            await getSupabaseServerClient
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            await dbClient
                 .from('team_invitations')
                 .delete()
                 .eq('id', invId)
@@ -1526,19 +2021,42 @@ dataRouter.delete('/organizations/:orgId/invitations/:invId', async (req: Reques
 
 dataRouter.get('/production-audit', async (req: Request, res: Response) => {
     const auth = await verifyServerAuthToken(req);
-    if (auth.status !== 200 || !auth.user?.organizationId) return res.status(auth.status).json({ error: 'Unauthorized' });
+    if (auth.status !== 200 || !auth.user) return res.status(auth.status).json({ error: 'Unauthorized' });
 
     try {
-        const supabase = getSupabaseServerClient;
+        const supabase = getRequestDbClient(req);
         if (!supabase) return res.status(503).json({ error: 'Database unavailable' });
 
-        const { count: orgLeads } = await supabase.from('leads').select('*', { count: 'exact', head: true });
-        const { count: globalLeads } = await supabase.from('leads').select('*', { count: 'exact', head: true });
+        const [
+            { count: orgLeads },
+            { count: emailPopulated },
+            { count: phonePopulated },
+            { count: websitePopulated },
+            { count: igPopulated },
+            { count: contactPersonPopulated },
+            { count: enrichedAtPopulated }
+        ] = await Promise.all([
+            supabase.from('leads').select('*', { count: 'exact', head: true }),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('business_email', 'is', null),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('business_phone', 'is', null),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('business_website', 'is', null),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('instagram_username', 'is', null),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('contact_person', 'is', null),
+            supabase.from('leads').select('*', { count: 'exact', head: true }).not('enriched_at', 'is', null)
+        ]);
         
         res.json({
-            organizationId: auth.user.organizationId,
+            organizationId: auth.user.organizationId || null,
             orgLeadCount: orgLeads || 0,
-            globalLeads
+            globalLeads: orgLeads || 0,
+            populatedCounts: {
+                business_email: emailPopulated || 0,
+                business_phone: phonePopulated || 0,
+                business_website: websitePopulated || 0,
+                instagram_username: igPopulated || 0,
+                contact_person: contactPersonPopulated || 0,
+                enriched_at: enrichedAtPopulated || 0
+            }
         });
     } catch (err: any) {
         res.status(500).json({ error: err.message });

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { supabase } from '../services/supabase';
+import { supabase, getSupabaseClientForRequest } from '../services/supabase';
 
 export interface VerifiedUser {
   userId: string;
@@ -60,8 +60,9 @@ export async function verifyServerAuthToken(
         const userId = data.user.id;
         const email = data.user.email;
         
-        // Resolve Organization Membership
-        const { data: memberData } = await supabase
+        // Resolve Organization Membership using caller's authenticated client
+        const scopedClient = getSupabaseClientForRequest(token) || supabase;
+        const { data: memberData } = await scopedClient
           .from('team_members')
           .select('organization_id, role')
           .eq('user_id', userId)
@@ -244,9 +245,13 @@ export async function verifyWorkspaceAccess(req: any, workspaceId: string): Prom
         };
     }
 
-    if (supabase) {
+    const rawAuthHeader = (req?.headers?.['authorization'] || req?.headers?.['Authorization'] || '') as string;
+    const reqToken = rawAuthHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+    const scopedClient = getSupabaseClientForRequest(reqToken) || supabase;
+
+    if (scopedClient) {
         try {
-            const { data: ws, error: wsErr } = await supabase
+            const { data: ws, error: wsErr } = await scopedClient
                 .from('workspaces')
                 .select('organization_id, owner_id')
                 .eq('id', workspaceId)

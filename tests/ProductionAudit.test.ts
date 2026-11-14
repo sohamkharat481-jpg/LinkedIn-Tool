@@ -138,6 +138,8 @@ test('4. WikidataLeadProvider parses P856, P968, P1329, P2003 correctly without 
   assert.equal(lead.businessEmail, 'contact@janesmithadvisory.com');
   assert.equal(lead.businessPhone, '+1-555-9988');
   assert.equal(lead.instagramUsername, 'janesmith_advisory');
-  assert.equal(lead.instagramVerificationStatus, 'Verified');
+  assert.equal(lead.instagramVerificationStatus, 'Source Confirmed');
+  assert.equal(lead.instagramSourceStatus, 'Source Confirmed');
+  assert.equal(lead.instagramPlatformStatus, 'Not Checked');
   assert.equal(lead.contactVerificationStatus, 'Available');
 });

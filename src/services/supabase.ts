@@ -218,6 +218,44 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
   return null;
 }
 
+/**
+ * Returns a server-side Supabase client with the highest available privilege for the request:
+ * 1. service_role admin client if SUPABASE_SERVICE_ROLE_KEY is configured (bypasses RLS after server auth check)
+ * 2. Caller's authenticated Supabase Bearer JWT client (satisfies Postgres RLS auth.uid() checks)
+ * 3. Anonymous server client fallback (when neither service key nor user JWT is present)
+ */
+export function getSupabaseClientForRequest(accessToken?: string | null): SupabaseClient | null {
+  const adminClient = getSupabaseAdminClient();
+  if (adminClient) return adminClient;
+
+  const url = getSupabaseUrl();
+  const anonKey = getSupabaseAnonKey();
+  if (!url || isPlaceholderUrl(url) || !anonKey || isPlaceholderKey(anonKey)) {
+    return null;
+  }
+
+  const trimmedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  // Use caller's JWT when it looks like a real 3-part JWT (and not a synthetic test token)
+  const isJwtToken = trimmedToken.split('.').length === 3 && trimmedToken.length > 50;
+  if (isJwtToken) {
+    return createClient(url, anonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      },
+      global: {
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${trimmedToken}`
+        }
+      }
+    });
+  }
+
+  return getSupabaseServerClient();
+}
+
 let cachedClient: SupabaseClient | null = null;
 let cachedKeyUsed: string = '';
 

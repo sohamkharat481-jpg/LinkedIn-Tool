@@ -367,8 +367,24 @@ export default function App() {
                 }}
                 onUpdateLeadInstagram={async (leadId, data) => {
                     if (!activeWorkspace) return;
-                    await SupabaseDataService.updateLeadInstagram(activeWorkspace.id, leadId, data);
-                    await loadWorkspaceData(activeWorkspace.id);
+                    const updatedLead = await SupabaseDataService.updateLeadInstagram(activeWorkspace.id, leadId, data);
+                    if (updatedLead) {
+                      setAllLeads(prev => prev.map(l => (l.id === leadId ? { ...l, ...updatedLead, clientId: l.clientId || updatedLead.clientId } : l)));
+                    } else {
+                      await loadWorkspaceData(activeWorkspace.id);
+                    }
+                }}
+                onBatchEnrichLeads={async (leadIds) => {
+                    if (!activeWorkspace) throw new Error('No active workspace selected.');
+                    const res = await SupabaseDataService.enrichWorkspaceLeads(activeWorkspace.id, leadIds);
+                    if (res.leads.length > 0) {
+                      const byId = new Map(res.leads.map(l => [l.id, l]));
+                      setAllLeads(prev => prev.map(l => {
+                        const updated = byId.get(l.id);
+                        return updated ? { ...l, ...updated, clientId: l.clientId || updated.clientId } : l;
+                      }));
+                    }
+                    return res;
                 }}
                 onDeleteLeads={async (leadIds) => {
                     if (!activeWorkspace) return;

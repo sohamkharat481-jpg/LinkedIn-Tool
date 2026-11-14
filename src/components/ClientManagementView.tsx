@@ -18,7 +18,7 @@ interface ClientManagementViewProps {
   onUpdateLeadNotes: (leadId: string, notes: string) => void;
   onUpdateLeadInstagram?: (
     leadId: string,
-    instagramData: {
+    instagramData: Record<string, any> & {
       instagramUsername?: string;
       instagramProfileUrl?: string;
       instagramVerificationStatus?: InstagramVerificationStatus;
@@ -26,7 +26,13 @@ interface ClientManagementViewProps {
       instagramDiscoverySource?: string;
       instagramLastCheckedAt?: string;
     }
-  ) => void;
+  ) => Promise<void> | void;
+  onBatchEnrichLeads?: (leadIds: string[]) => Promise<{
+    processed: number;
+    updatedCount: number;
+    leads: LeadRecord[];
+    failures: Array<{ leadId: string; error: string }>;
+  }>;
   onDeleteLeads: (leadIds: string[]) => void;
   onExportToSheets: (leadsToExport: LeadRecord[], clientName: string, clientId?: string) => void;
   isGoogleConnected: boolean;
@@ -48,6 +54,7 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
   onUpdateLeadStatus,
   onUpdateLeadNotes,
   onUpdateLeadInstagram,
+  onBatchEnrichLeads,
   onDeleteLeads,
   onExportToSheets,
   isGoogleConnected,
@@ -409,6 +416,7 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
                 onUpdateStatus={onUpdateLeadStatus}
                 onUpdateNotes={onUpdateLeadNotes}
                 onUpdateInstagram={onUpdateLeadInstagram}
+                onBatchEnrichLeads={onBatchEnrichLeads}
                 onDeleteLeads={onDeleteLeads}
                 onExportToSheets={(selected) => onExportToSheets(selected, activeOrSelectedClient.name, activeOrSelectedClient.id)}
                 isGoogleConnected={isGoogleConnected}
