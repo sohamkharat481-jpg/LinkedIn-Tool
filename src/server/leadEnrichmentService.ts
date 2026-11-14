@@ -13,7 +13,13 @@ import {
   InstagramDiscoveryResult,
   InstagramDiscoveryService
 } from './instagramDiscoveryService';
-import { isGenuineLinkedInProfileUrl, isValidHttpUrl } from '../services/leadNormalizer';
+import {
+  hasVerifiedContactEvidence,
+  isGenuineContactPageUrl,
+  isGenuineLinkedInProfileUrl,
+  isOfficialBusinessWebsiteUrl,
+  isValidHttpUrl
+} from '../services/leadNormalizer';
 
 export interface EnrichmentBatchOptions {
   maxLeadsToEnrich?: number;
@@ -32,12 +38,16 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
   const isLookupFailed = enrichment.instagramVerificationStatus === 'Lookup Failed';
 
   const nextWebsite =
-    lead.businessWebsite ||
-    (isValidHttpUrl(enrichment.businessWebsite) ? enrichment.businessWebsite : undefined);
+    (isOfficialBusinessWebsiteUrl(lead.businessWebsite) ? lead.businessWebsite : undefined) ||
+    (isOfficialBusinessWebsiteUrl(enrichment.businessWebsite) ? enrichment.businessWebsite : undefined);
   const nextEmail = lead.businessEmail || enrichment.discoveredEmail;
   const nextPhone = lead.businessPhone || enrichment.discoveredPhone;
   const nextContactPerson = lead.contactPerson || enrichment.contactPerson;
-  const nextContactPageUrl = lead.contactPageUrl || enrichment.contactPageUrl || enrichment.sourcePageUrl;
+  const candidateContactPage =
+    (isGenuineContactPageUrl(lead.contactPageUrl) ? lead.contactPageUrl : undefined) ||
+    (isGenuineContactPageUrl(enrichment.contactPageUrl) ? enrichment.contactPageUrl : undefined) ||
+    (isGenuineContactPageUrl(enrichment.sourcePageUrl) ? enrichment.sourcePageUrl : undefined);
+  const nextContactPageUrl = candidateContactPage;
   const nextAddress = lead.businessAddress || enrichment.discoveredAddress;
   const nextCity = lead.businessCity || enrichment.discoveredCity;
   const nextCountry = lead.businessCountry || enrichment.discoveredCountry;
@@ -47,8 +57,13 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
       ? enrichment.discoveredLinkedInUrl
       : undefined);
 
+  const rejectedPreExistingSocial =
+    lead.businessWebsite && !isOfficialBusinessWebsiteUrl(lead.businessWebsite) && isValidHttpUrl(lead.businessWebsite)
+      ? [lead.businessWebsite]
+      : [];
+
   const mergedSocials = Array.from(
-    new Set([...(lead.otherSocialUrls || []), ...(enrichment.otherSocialUrls || [])].filter(isValidHttpUrl))
+    new Set([...(lead.otherSocialUrls || []), ...(enrichment.otherSocialUrls || []), ...rejectedPreExistingSocial].filter(isValidHttpUrl))
   );
 
   // Preserve previously verified Instagram handle if a re-check fails or finds nothing
@@ -71,16 +86,22 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
       ? lead.instagramDiscoverySource
       : enrichment.instagramDiscoverySource || lead.instagramDiscoverySource;
 
-  const hasAnyContact = Boolean(
-    nextWebsite ||
-      nextEmail ||
-      nextPhone ||
-      nextContactPerson ||
-      nextContactPageUrl ||
-      nextAddress ||
-      nextLinkedIn ||
-      nextInstagramUsername
-  );
+  const hasVerifiedContact = hasVerifiedContactEvidence({
+    businessEmail: nextEmail,
+    businessPhone: nextPhone,
+    contactPerson: nextContactPerson,
+    contactPageUrl: nextContactPageUrl
+  });
+
+  const resolvedContactStatus = hasVerifiedContact
+    ? 'Available'
+    : enrichment.contactVerificationStatus && enrichment.contactVerificationStatus !== 'Available'
+    ? enrichment.contactVerificationStatus
+    : lead.contactVerificationStatus && lead.contactVerificationStatus !== 'Available'
+    ? lead.contactVerificationStatus
+    : nextWebsite
+    ? 'Not found'
+    : 'Not listed';
 
   return {
     ...lead,
@@ -95,9 +116,7 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     linkedInProfileUrl: nextLinkedIn,
     otherSocialUrls: mergedSocials.length > 0 ? mergedSocials : undefined,
     contactSource: nextContactPageUrl || lead.contactSource || enrichment.enrichmentSource,
-    contactVerificationStatus: hasAnyContact
-      ? 'Available'
-      : lead.contactVerificationStatus || enrichment.contactVerificationStatus || 'Not listed',
+    contactVerificationStatus: resolvedContactStatus,
     enrichmentSource: enrichment.enrichmentSource || lead.enrichmentSource,
     enrichedAt: enrichment.enrichedAt || lead.enrichedAt,
     instagramUsername: nextInstagramUsername,
@@ -136,13 +155,15 @@ export class LeadEnrichmentService {
 
     const output = [...leads];
 
-    // Identify candidates missing key fields: prioritize leads with websites, then Wikidata QID leads
+    // Identify candidates missing key fields: prioritize leads with websites, then Wikidata/company leads
     const websiteIndices: number[] = [];
-    const wikidataIndices: number[] = [];
+    const resolutionIndices: number[] = [];
     for (let i = 0; i < output.length; i++) {
       const l = output[i];
-      const hasWebsite = Boolean(l.businessWebsite && isValidHttpUrl(l.businessWebsite));
-      const hasWikidataId = Boolean(l.profileUrl && /Q\d+/i.test(l.profileUrl));
+      const hasWebsite = Boolean(l.businessWebsite && isOfficialBusinessWebsiteUrl(l.businessWebsite));
+      const hasResolvableIdentity =
+        Boolean(l.profileUrl && /Q\d+/i.test(l.profileUrl)) ||
+        Boolean(l.companyName && l.companyName.trim().length >= 2);
       const needsEnrichment =
         !l.businessWebsite ||
         !l.instagramUsername ||
@@ -153,11 +174,11 @@ export class LeadEnrichmentService {
       if (!needsEnrichment) continue;
       if (hasWebsite) {
         websiteIndices.push(i);
-      } else if (hasWikidataId) {
-        wikidataIndices.push(i);
+      } else if (hasResolvableIdentity) {
+        resolutionIndices.push(i);
       }
     }
-    const candidateIndices = [...websiteIndices, ...wikidataIndices].slice(0, maxLeads);
+    const candidateIndices = [...websiteIndices, ...resolutionIndices].slice(0, maxLeads);
 
     for (let i = 0; i < candidateIndices.length; i += concurrency) {
       if (Date.now() >= deadline) {

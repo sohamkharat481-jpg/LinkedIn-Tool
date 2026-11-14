@@ -118,7 +118,7 @@ test('WikidataLeadProvider parses P2003 Instagram username into Verified profile
   assert.equal(lead.instagramPlatformStatus, 'Not Checked');
   assert.equal(lead.instagramDiscoverySource, 'Wikidata (P2003)');
   assert.match(lead.instagramVerificationEvidence, /Official Wikidata statement \(P2003\)/);
-  assert.equal(lead.contactVerificationStatus, 'Available');
+  assert.equal(lead.contactVerificationStatus, 'Not listed');
 });
 
 test('storage and SupabaseDataService persist Instagram profile updates and survive retrieval', async () => {

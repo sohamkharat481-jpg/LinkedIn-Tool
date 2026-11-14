@@ -8,6 +8,11 @@ import {
   ExportHistoryRecord,
   LeadFilter
 } from '../types';
+import {
+  hasVerifiedContactEvidence,
+  isGenuineContactPageUrl,
+  isOfficialBusinessWebsiteUrl
+} from './leadNormalizer';
 
 const BASE_STORAGE_KEYS = {
   WORKSPACES: 'llf_workspaces_v1',
@@ -264,22 +269,47 @@ class StorageService {
     if (index !== -1) {
       const current = allLeads[index];
       const src = instagramData || {};
+      const nextWebsite =
+        (isOfficialBusinessWebsiteUrl(src.businessWebsite) ? src.businessWebsite : undefined) ??
+        (isOfficialBusinessWebsiteUrl(current.businessWebsite) ? current.businessWebsite : undefined);
+      const nextEmail = src.businessEmail ?? src.discoveredEmail ?? current.businessEmail;
+      const nextPhone = src.businessPhone ?? src.discoveredPhone ?? current.businessPhone;
+      const nextContactPerson = src.contactPerson ?? current.contactPerson;
+      const candidateContactPage = src.contactPageUrl ?? src.sourcePageUrl ?? current.contactPageUrl;
+      const nextContactPageUrl = isGenuineContactPageUrl(candidateContactPage)
+        ? candidateContactPage
+        : undefined;
+      const hasContact = hasVerifiedContactEvidence({
+        businessEmail: nextEmail,
+        businessPhone: nextPhone,
+        contactPerson: nextContactPerson,
+        contactPageUrl: nextContactPageUrl
+      });
+      const rawStatus = src.contactVerificationStatus ?? current.contactVerificationStatus;
+      const nextContactStatus = hasContact
+        ? 'Available'
+        : rawStatus && rawStatus !== 'Available'
+        ? rawStatus
+        : nextWebsite
+        ? 'Not found'
+        : 'Not listed';
+
       const next: LeadRecord = {
         ...current,
         ...src,
-        businessEmail: src.businessEmail ?? src.discoveredEmail ?? current.businessEmail,
-        businessPhone: src.businessPhone ?? src.discoveredPhone ?? current.businessPhone,
-        businessWebsite: src.businessWebsite ?? current.businessWebsite,
+        businessEmail: nextEmail,
+        businessPhone: nextPhone,
+        businessWebsite: nextWebsite,
         businessAddress: src.businessAddress ?? src.discoveredAddress ?? current.businessAddress,
         businessCity: src.businessCity ?? src.discoveredCity ?? current.businessCity,
         businessCountry: src.businessCountry ?? src.discoveredCountry ?? current.businessCountry,
-        contactPerson: src.contactPerson ?? current.contactPerson,
-        contactPageUrl: src.contactPageUrl ?? src.sourcePageUrl ?? current.contactPageUrl,
+        contactPerson: nextContactPerson,
+        contactPageUrl: nextContactPageUrl,
         linkedInProfileUrl: src.linkedInProfileUrl ?? src.discoveredLinkedInUrl ?? current.linkedInProfileUrl,
         otherSocialUrls: src.otherSocialUrls ?? current.otherSocialUrls,
         enrichmentSource: src.enrichmentSource ?? current.enrichmentSource,
         enrichedAt: src.enrichedAt ?? current.enrichedAt,
-        contactVerificationStatus: src.contactVerificationStatus ?? current.contactVerificationStatus,
+        contactVerificationStatus: nextContactStatus,
         instagramUsername: src.instagramUsername !== undefined ? src.instagramUsername : current.instagramUsername,
         instagramProfileUrl: src.instagramProfileUrl !== undefined ? src.instagramProfileUrl : current.instagramProfileUrl,
         instagramVerificationStatus: src.instagramVerificationStatus ?? current.instagramVerificationStatus,

@@ -1,6 +1,7 @@
 import { LeadFilter, RawLead, SeniorityLevel } from '../../types';
 import { LeadProvider } from './LeadProvider';
 import { enrichRawLead } from '../b2bRelevanceService';
+import { hasVerifiedContactEvidence, isOfficialBusinessWebsiteUrl } from '../leadNormalizer';
 
 const SOURCE_NAME = 'Wikidata SPARQL Query Service';
 const PRIMARY_TIMEOUT_MS = 15000;
@@ -438,10 +439,11 @@ export class WikidataLeadProvider implements LeadProvider {
 
     const rawWebsite = binding.website?.value ? binding.website.value.trim() : undefined;
     const rawEmployerWebsite = binding.employerWebsite?.value ? binding.employerWebsite.value.trim() : undefined;
-    const chosenWebsite = rawWebsite || rawEmployerWebsite;
-    const website = chosenWebsite && /^https?:\/\//i.test(chosenWebsite)
-      ? chosenWebsite.replace(/^https?:\/\//i, (m: string) => m.toLowerCase())
-      : undefined;
+    const rawCandidates = [rawWebsite, rawEmployerWebsite]
+      .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)))
+      .map((u) => u.replace(/^https?:\/\//i, (m: string) => m.toLowerCase()));
+    const website = rawCandidates.find((u) => isOfficialBusinessWebsiteUrl(u));
+    const nonWebsiteSocials = rawCandidates.filter((u) => !isOfficialBusinessWebsiteUrl(u));
     
     const rawEmail = binding.email?.value ? binding.email.value.replace(/^mailto:/i, '').trim() : undefined;
     const rawEmployerEmail = binding.employerEmail?.value ? binding.employerEmail.value.replace(/^mailto:/i, '').trim() : undefined;
@@ -458,7 +460,7 @@ export class WikidataLeadProvider implements LeadProvider {
       ? (rawLinkedin.startsWith('http') ? rawLinkedin : `https://www.linkedin.com/in/${rawLinkedin}`)
       : undefined;
 
-    const otherSocialUrls: string[] = [];
+    const otherSocialUrls: string[] = [...nonWebsiteSocials];
     const rawEmployerLinkedin = binding.employerLinkedin?.value ? binding.employerLinkedin.value.trim() : undefined;
     if (rawEmployerLinkedin) {
       otherSocialUrls.push(
@@ -515,8 +517,12 @@ export class WikidataLeadProvider implements LeadProvider {
     const businessAddress = binding.employerAddress?.value ? binding.employerAddress.value.trim() : undefined;
     const dateOfBirth = binding.dateOfBirth?.value;
 
-    const hasContact = Boolean(website || email || phone || linkedInProfileUrl || instagramUsername || businessAddress);
+    const hasContact = hasVerifiedContactEvidence({
+      businessEmail: email,
+      businessPhone: phone
+    });
     const contactVerificationStatus = hasContact ? 'Available' : 'Not listed';
+    const hasWikidataEnrichment = Boolean(hasContact || website || instagramUsername || businessAddress);
     const nowIso = new Date().toISOString();
 
     // Infer seniority ONLY from documented occupation, employer, or Wikidata description
@@ -548,8 +554,8 @@ export class WikidataLeadProvider implements LeadProvider {
       linkedInProfileUrl,
       contactSource: SOURCE_NAME,
       contactVerificationStatus,
-      enrichmentSource: hasContact ? 'Wikidata SPARQL' : undefined,
-      enrichedAt: hasContact ? nowIso : undefined,
+      enrichmentSource: hasWikidataEnrichment ? 'Wikidata SPARQL' : undefined,
+      enrichedAt: hasWikidataEnrichment ? nowIso : undefined,
       otherSocialUrls: otherSocialUrls.length > 0 ? otherSocialUrls : undefined,
       instagramUsername,
       instagramProfileUrl,

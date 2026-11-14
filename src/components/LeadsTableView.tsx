@@ -22,6 +22,11 @@ import {
   Sparkles
 } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
+import {
+  hasVerifiedContactEvidence,
+  isGenuineContactPageUrl,
+  isOfficialBusinessWebsiteUrl
+} from '../services/leadNormalizer';
 
 interface LeadsTableViewProps {
   leads: LeadRecord[];
@@ -220,9 +225,14 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
     const businessEmail = lead.businessEmail || result?.discoveredEmail || result?.businessEmail;
     const businessPhone = lead.businessPhone || result?.discoveredPhone || result?.businessPhone;
-    const businessWebsite = lead.businessWebsite || result?.businessWebsite;
+    const candidateWebsite = lead.businessWebsite || result?.businessWebsite;
+    const businessWebsite = isOfficialBusinessWebsiteUrl(candidateWebsite) ? candidateWebsite : undefined;
     const contactPerson = lead.contactPerson || result?.contactPerson;
-    const contactPageUrl = lead.contactPageUrl || result?.contactPageUrl || result?.sourcePageUrl;
+    const candidateContactPage =
+      (isGenuineContactPageUrl(lead.contactPageUrl) ? lead.contactPageUrl : undefined) ||
+      (isGenuineContactPageUrl(result?.contactPageUrl) ? result?.contactPageUrl : undefined) ||
+      (isGenuineContactPageUrl(result?.sourcePageUrl) ? result?.sourcePageUrl : undefined);
+    const contactPageUrl = candidateContactPage;
     const businessAddress = lead.businessAddress || result?.discoveredAddress || result?.businessAddress;
     const businessCity = lead.businessCity || result?.discoveredCity || result?.businessCity;
     const businessCountry = lead.businessCountry || result?.discoveredCountry || result?.businessCountry;
@@ -231,17 +241,22 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       new Set([...(lead.otherSocialUrls || []), ...(result?.otherSocialUrls || [])].filter(Boolean))
     );
 
-    const hasAnyContact = Boolean(
-      businessWebsite ||
-        businessEmail ||
-        businessPhone ||
-        contactPerson ||
-        contactPageUrl ||
-        businessAddress ||
-        linkedInProfileUrl ||
-        result?.instagramUsername ||
-        lead.instagramUsername
-    );
+    const hasAnyContact = hasVerifiedContactEvidence({
+      businessEmail,
+      businessPhone,
+      contactPerson,
+      contactPageUrl
+    });
+
+    const resolvedContactStatus = hasAnyContact
+      ? 'Available'
+      : result?.contactVerificationStatus && result.contactVerificationStatus !== 'Available'
+      ? result.contactVerificationStatus
+      : lead.contactVerificationStatus && lead.contactVerificationStatus !== 'Available'
+      ? lead.contactVerificationStatus
+      : businessWebsite
+      ? 'Not found'
+      : 'Not listed';
 
     return {
       instagramUsername: keepExistingInstagram ? lead.instagramUsername : result?.instagramUsername,
@@ -276,7 +291,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       linkedInProfileUrl,
       otherSocialUrls: otherSocialUrls.length > 0 ? otherSocialUrls : undefined,
       contactSource: contactPageUrl || lead.contactSource || result?.enrichmentSource,
-      contactVerificationStatus: hasAnyContact ? 'Available' : result?.contactVerificationStatus || lead.contactVerificationStatus,
+      contactVerificationStatus: resolvedContactStatus,
       enrichmentSource: result?.enrichmentSource || lead.enrichmentSource,
       enrichedAt: result?.enrichedAt || lead.enrichedAt
     };
@@ -926,13 +941,24 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
                     {/* Contact Verification Status */}
                     <td className="py-3 px-4">
-                      <span className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
-                        lead.contactVerificationStatus === 'Available'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-gray-100 text-gray-600 border-gray-200'
-                      }`}>
-                        {lead.contactVerificationStatus || (lead.businessWebsite || lead.businessEmail || lead.businessPhone ? 'Available' : 'Not listed')}
-                      </span>
+                      {(() => {
+                        const displayStatus = hasVerifiedContactEvidence(lead)
+                          ? 'Available'
+                          : lead.contactVerificationStatus === 'Available'
+                          ? lead.businessWebsite
+                            ? 'Not found'
+                            : 'Not listed'
+                          : lead.contactVerificationStatus || 'Not listed';
+                        return (
+                          <span className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                            displayStatus === 'Available'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-gray-100 text-gray-600 border-gray-200'
+                          }`}>
+                            {displayStatus}
+                          </span>
+                        );
+                      })()}
                     </td>
 
                     {/* Wikidata Source Link */}

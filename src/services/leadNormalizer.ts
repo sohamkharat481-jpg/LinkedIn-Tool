@@ -55,6 +55,156 @@ export function isGenuineLinkedInProfileUrl(url: unknown): url is string {
   }
 }
 
+const EXCLUDED_NON_COMPANY_DOMAINS = [
+  'wikidata.org',
+  'wikipedia.org',
+  'wikimedia.org',
+  'linkedin.com',
+  'instagram.com',
+  'instagr.am',
+  'facebook.com',
+  'fb.com',
+  'twitter.com',
+  'x.com',
+  'youtube.com',
+  'youtu.be',
+  'tiktok.com',
+  'pinterest.com',
+  'reddit.com',
+  'crunchbase.com',
+  'bloomberg.com',
+  'forbes.com',
+  'reuters.com',
+  'wsj.com',
+  'nytimes.com',
+  'ft.com',
+  'techcrunch.com',
+  'businessinsider.com',
+  'imdb.com',
+  'britannica.com',
+  'zoominfo.com',
+  'apollo.io',
+  'rocketreach.co',
+  'lusha.com',
+  'pitchbook.com',
+  'dnb.com',
+  'owler.com',
+  'glassdoor.com',
+  'indeed.com',
+  'yelp.com',
+  'bbb.org',
+  'yellowpages.com',
+  'trustpilot.com',
+  'g2.com',
+  'capterra.com',
+  'viaf.org',
+  'orcid.org',
+  'scholar.google.com',
+  'researchgate.net',
+  'archive.org',
+  'web.archive.org',
+  'fandom.com',
+  'apps.apple.com',
+  'play.google.com',
+  'books.google.com',
+  'maps.google.com',
+  'bit.ly',
+  'tinyurl.com',
+  't.co',
+  'linktr.ee',
+  'duckduckgo.com',
+  'google.com',
+  'bing.com'
+];
+
+export function isExcludedNonCompanyHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^www\./, '');
+  if (!host || !host.includes('.')) return true;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.onion') ||
+    host.endsWith('.i2p') ||
+    host.endsWith('.bit') ||
+    host.endsWith('.crypto')
+  ) {
+    return true;
+  }
+  return EXCLUDED_NON_COMPANY_DOMAINS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`)
+  );
+}
+
+/**
+ * Validates that a URL is an official business website (not a social profile,
+ * wiki entry, directory listing, news aggregator, or internal/SSRF target).
+ */
+export function isOfficialBusinessWebsiteUrl(url: unknown): url is string {
+  if (!isValidHttpUrl(url)) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return !isExcludedNonCompanyHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when a URL points to a genuine subpage likely to host contact
+ * or leadership info rather than just a bare domain root homepage or app/blog directory.
+ */
+export function isGenuineContactPageUrl(url: unknown): url is string {
+  if (!isOfficialBusinessWebsiteUrl(url)) return false;
+  try {
+    const parsed = new URL(url.trim());
+    const path = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+    if (!path || path === '') return false;
+    if (
+      /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:apps|categories|integrations|templates|blog|news|articles|docs|marketplace|directory|tag|tags)\b/i.test(
+        path
+      )
+    ) {
+      return false;
+    }
+    return /(contact|impressum|reach|support|office|offices|legal|privacy|about|team|leadership|press|media|connect)/i.test(
+      path
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Canonical rule for contactVerificationStatus = 'Available'.
+ * Never marks 'Available' solely because a homepage website, Instagram handle,
+ * or country exists while direct contact channels and contact page are NULL.
+ */
+export function hasVerifiedContactEvidence(fields: {
+  businessEmail?: unknown;
+  businessPhone?: unknown;
+  contactPerson?: unknown;
+  contactPageUrl?: unknown;
+}): boolean {
+  const hasEmail =
+    typeof fields.businessEmail === 'string' && fields.businessEmail.trim().includes('@');
+  const hasPhone =
+    typeof fields.businessPhone === 'string' &&
+    fields.businessPhone.replace(/\D/g, '').length >= 7;
+  const hasPersonAndPage =
+    typeof fields.contactPerson === 'string' &&
+    fields.contactPerson.trim().length >= 3 &&
+    isValidHttpUrl(fields.contactPageUrl);
+  const hasGenuineContactPage = isGenuineContactPageUrl(fields.contactPageUrl);
+
+  return Boolean(hasEmail || hasPhone || hasPersonAndPage || hasGenuineContactPage);
+}
+
 const RESERVED_INSTAGRAM_SLUGS = new Set([
   'p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'developer', 'legal',
   'about', 'directory', 'channel', 'tv', 'tags', 'login', 'share', 'help',
@@ -269,12 +419,16 @@ export function normalizeLeadRecord(
     source.contactPerson,
     source.contact_person
   );
-  const contactPageUrl = pickNonEmpty(
+  const rawContactPageUrl = pickNonEmpty(
     overrides.contactPageUrl,
     source.contactPageUrl,
     source.contact_page_url,
-    source.sourcePageUrl
+    isGenuineContactPageUrl(source.sourcePageUrl) ? source.sourcePageUrl : undefined
   );
+  const contactPageUrl =
+    rawContactPageUrl && isGenuineContactPageUrl(rawContactPageUrl)
+      ? rawContactPageUrl
+      : undefined;
   const contactSource = pickNonEmpty(
     overrides.contactSource,
     source.contactSource,
@@ -301,18 +455,18 @@ export function normalizeLeadRecord(
     source.contactVerificationStatus,
     source.contact_verification_status
   );
-  const hasAnyContact = Boolean(
-    businessWebsite ||
-      businessEmail ||
-      businessPhone ||
-      businessAddress ||
-      contactPerson ||
-      contactPageUrl ||
-      linkedInProfileUrl ||
-      instagramUsername
-  );
-  const contactVerificationStatus = (rawContactStatus === 'Available' || hasAnyContact
+  const hasAnyContact = hasVerifiedContactEvidence({
+    businessEmail,
+    businessPhone,
+    contactPerson,
+    contactPageUrl
+  });
+  const contactVerificationStatus = (hasAnyContact
     ? 'Available'
+    : rawContactStatus === 'Available'
+    ? enrichedAt
+      ? 'Not found'
+      : 'Not listed'
     : rawContactStatus || undefined) as any;
 
   const normalized: LeadRecord = {

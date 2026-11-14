@@ -20,6 +20,9 @@ import { dbService } from '../services/storage';
 import {
     normalizeLeadRecord,
     isGenuineLinkedInProfileUrl,
+    isGenuineContactPageUrl,
+    isOfficialBusinessWebsiteUrl,
+    hasVerifiedContactEvidence,
     isValidHttpUrl,
     sanitizeInstagramUsername,
     normalizeInstagramProfileUrl
@@ -912,12 +915,19 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
 
                 if (minimal) return coreBase;
 
-                const resolvedWebsite = firstNonEmpty(l.business_website, l.businessWebsite, l.website, existingRow.business_website);
+                const rawCandidateWebsite = firstNonEmpty(l.business_website, l.businessWebsite, l.website, existingRow.business_website);
+                const resolvedWebsite = isOfficialBusinessWebsiteUrl(rawCandidateWebsite) ? String(rawCandidateWebsite).trim() : null;
                 const resolvedEmail = firstNonEmpty(l.business_email, l.businessEmail, l.discoveredEmail, l.email, existingRow.business_email);
                 const resolvedPhone = firstNonEmpty(l.business_phone, l.businessPhone, l.discoveredPhone, l.phone, existingRow.business_phone);
                 const resolvedAddress = firstNonEmpty(l.business_address, l.businessAddress, l.discoveredAddress, existingRow.business_address);
                 const resolvedContactPerson = firstNonEmpty(l.contact_person, l.contactPerson, existingRow.contact_person);
-                const resolvedContactPage = firstNonEmpty(l.contact_page_url, l.contactPageUrl, l.sourcePageUrl, existingRow.contact_page_url);
+                const rawCandidateContactPage = firstNonEmpty(
+                    l.contact_page_url,
+                    l.contactPageUrl,
+                    isGenuineContactPageUrl(l.sourcePageUrl) ? l.sourcePageUrl : null,
+                    existingRow.contact_page_url
+                );
+                const resolvedContactPage = isGenuineContactPageUrl(rawCandidateContactPage) ? String(rawCandidateContactPage).trim() : null;
                 const resolvedInstagramUsername = sanitizeInstagramUsername(
                     firstNonEmpty(l.instagram_username, l.instagramUsername, existingRow.instagram_username)
                 ) ?? null;
@@ -926,16 +936,25 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                     resolvedInstagramUsername || undefined
                 ) ?? null;
 
-                const hasAnyContact = Boolean(
-                    resolvedWebsite ||
-                    resolvedEmail ||
-                    resolvedPhone ||
-                    resolvedAddress ||
-                    resolvedContactPerson ||
-                    resolvedContactPage ||
-                    explicitLinkedinUrl ||
-                    resolvedInstagramUsername
+                const hasAnyContact = hasVerifiedContactEvidence({
+                    businessEmail: resolvedEmail,
+                    businessPhone: resolvedPhone,
+                    contactPerson: resolvedContactPerson,
+                    contactPageUrl: resolvedContactPage
+                });
+
+                const rawIncomingContactStatus = firstNonEmpty(
+                    l.contact_verification_status,
+                    l.contactVerificationStatus,
+                    existingRow.contact_verification_status
                 );
+                const resolvedContactStatus = hasAnyContact
+                    ? 'Available'
+                    : rawIncomingContactStatus && rawIncomingContactStatus !== 'Available'
+                    ? rawIncomingContactStatus
+                    : resolvedWebsite
+                    ? 'Not found'
+                    : 'Not listed';
 
                 const baseEnriched = {
                     ...coreBase,
@@ -953,9 +972,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                     business_email: resolvedEmail,
                     linkedin_profile_url: explicitLinkedinUrl,
                     contact_source: firstNonEmpty(l.contact_source, l.contactSource, resolvedContactPage, existingRow.contact_source, l.source) || 'Wikidata',
-                    contact_verification_status: hasAnyContact
-                        ? 'Available'
-                        : firstNonEmpty(l.contact_verification_status, l.contactVerificationStatus, existingRow.contact_verification_status) || 'Not checked',
+                    contact_verification_status: resolvedContactStatus,
                     
                     // Instagram Discovery fields
                     instagram_username: resolvedInstagramUsername,
@@ -1256,13 +1273,20 @@ export const buildEnrichmentUpdatePayload = (
     assignMerged('business_email', src.business_email, src.businessEmail, src.discoveredEmail, src.email);
     assignMerged('business_phone', src.business_phone, src.businessPhone, src.discoveredPhone, src.phone);
     const candidateWebsite = pickNonEmptyVal(src.business_website, src.businessWebsite, src.website, prev.business_website);
-    if (isValidHttpUrl(candidateWebsite)) {
+    if (isOfficialBusinessWebsiteUrl(candidateWebsite)) {
         update.business_website = String(candidateWebsite).trim();
     }
     assignMerged('business_address', src.business_address, src.businessAddress, src.discoveredAddress);
     assignMerged('business_city', src.business_city, src.businessCity, src.discoveredCity);
     assignMerged('business_country', src.business_country, src.businessCountry, src.discoveredCountry);
-    assignMerged('contact_source', src.contact_source, src.contactSource, src.contactPageUrl, src.contact_page_url, src.sourcePageUrl);
+    assignMerged(
+        'contact_source',
+        src.contact_source,
+        src.contactSource,
+        isGenuineContactPageUrl(src.contactPageUrl) ? src.contactPageUrl : undefined,
+        isGenuineContactPageUrl(src.contact_page_url) ? src.contact_page_url : undefined,
+        isGenuineContactPageUrl(src.sourcePageUrl) ? src.sourcePageUrl : undefined
+    );
 
     const candidateLinkedIn = pickNonEmptyVal(
         src.linkedin_profile_url,
@@ -1276,7 +1300,15 @@ export const buildEnrichmentUpdatePayload = (
 
     if (includeExtended) {
         assignMerged('contact_person', src.contact_person, src.contactPerson);
-        assignMerged('contact_page_url', src.contact_page_url, src.contactPageUrl, src.sourcePageUrl);
+        const candidateContactPage = pickNonEmptyVal(
+            src.contact_page_url,
+            src.contactPageUrl,
+            isGenuineContactPageUrl(src.sourcePageUrl) ? src.sourcePageUrl : undefined,
+            prev.contact_page_url
+        );
+        if (isGenuineContactPageUrl(candidateContactPage)) {
+            update.contact_page_url = String(candidateContactPage).trim();
+        }
         assignMerged('enrichment_source', src.enrichment_source, src.enrichmentSource);
 
         if (keepPrevIg && !isLookupFailed) {
@@ -1319,19 +1351,24 @@ export const buildEnrichmentUpdatePayload = (
         );
     }
 
-    const hasAnyContact = Boolean(
-        update.business_email ||
-        update.business_phone ||
-        update.business_website ||
-        update.business_address ||
-        update.contact_person ||
-        update.contact_page_url ||
-        update.linkedin_profile_url ||
-        update.instagram_username
+    const hasAnyContact = hasVerifiedContactEvidence({
+        businessEmail: update.business_email,
+        businessPhone: update.business_phone,
+        contactPerson: update.contact_person,
+        contactPageUrl: update.contact_page_url
+    });
+    const fallbackStatus = pickNonEmptyVal(
+        src.contact_verification_status,
+        src.contactVerificationStatus,
+        prev.contact_verification_status
     );
     update.contact_verification_status = hasAnyContact
         ? 'Available'
-        : pickNonEmptyVal(src.contact_verification_status, src.contactVerificationStatus, prev.contact_verification_status) || 'Not listed';
+        : fallbackStatus && fallbackStatus !== 'Available'
+        ? fallbackStatus
+        : update.business_website
+        ? 'Not found'
+        : 'Not listed';
 
     return update;
 };
