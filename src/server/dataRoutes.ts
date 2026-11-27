@@ -12,7 +12,8 @@ import {
     verifyWorkspaceAccess,
     verifyOrganizationAccess,
     getDeterministicOrganizationId, 
-    getDeterministicWorkspaceId 
+    getDeterministicWorkspaceId,
+    isAuthorizedAdmin
 } from './serverAuthService';
 import { Organization, Workspace, Client, LeadRecord, SearchHistoryRecord, GoogleIntegration, ExportHistoryRecord } from '../types';
 import { logger } from '../services/loggerService';
@@ -259,21 +260,7 @@ dataRouter.post('/onboard', async (req: Request, res: Response) => {
     }
 });
 
-async function isAuthorizedAdmin(req: Request): Promise<boolean> {
-  const adminHeader = (req.headers['x-admin-secret'] as string) || (req.headers['x-admin-key'] as string) || '';
-  const expectedSecret = process.env.ADMIN_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
-  if (expectedSecret && adminHeader.trim() === expectedSecret.trim()) {
-    return true;
-  }
-
-  const auth = await verifyServerAuthToken(req);
-  if (auth.status === 200 && auth.user && auth.user.role === 'owner') {
-    return true;
-  }
-
-  return false;
-}
 
 /**
  * Admin API: Inspect user status (server-side only via service_role key)

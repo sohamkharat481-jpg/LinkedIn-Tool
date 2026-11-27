@@ -9,6 +9,7 @@
  * - SALESPILOT_MAPS_API_KEY: Optional API key if required by the SalesPilot deployment
  */
 
+import crypto from 'node:crypto';
 import { RawLead } from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import {
@@ -19,6 +20,17 @@ import {
   EnrichmentBatchOptions,
   LeadEnrichmentService
 } from './leadEnrichmentService';
+
+export interface KeyFingerprintDiagnostic {
+  configured: boolean;
+  fingerprint8: string | null;
+}
+
+export interface AuthFingerprintDiagnosticReport {
+  service: 'LinkedIn-Tool';
+  salesPilotMapsApiKey: KeyFingerprintDiagnostic;
+  linkedinToolMapsApiKey: KeyFingerprintDiagnostic;
+}
 
 export interface SalesPilotMapsSearchParams {
   niche: string;
@@ -219,6 +231,34 @@ export class SalesPilotMapsProvider {
       lastBusinessesRetrieved,
       totalBusinessesRetrieved,
       lastSuccessTimestamp
+    };
+  }
+
+  /**
+   * Computes a safe 8-character SHA-256 fingerprint for M2M secret verification
+   * without exposing or logging the secret value.
+   */
+  static computeSha256Fingerprint8(secret?: string): KeyFingerprintDiagnostic {
+    if (!secret || typeof secret !== 'string' || !secret.trim()) {
+      return { configured: false, fingerprint8: null };
+    }
+    const hash = crypto
+      .createHash('sha256')
+      .update(secret.trim(), 'utf8')
+      .digest('hex')
+      .slice(0, 8);
+    return { configured: true, fingerprint8: hash };
+  }
+
+  /**
+   * Returns read-only authentication fingerprint diagnostics for the M2M keys.
+   * Never reveals or logs original secrets.
+   */
+  static getAuthFingerprintDiagnostic(): AuthFingerprintDiagnosticReport {
+    return {
+      service: 'LinkedIn-Tool',
+      salesPilotMapsApiKey: this.computeSha256Fingerprint8(process.env.SALESPILOT_MAPS_API_KEY),
+      linkedinToolMapsApiKey: this.computeSha256Fingerprint8(process.env.LINKEDIN_TOOL_MAPS_API_KEY)
     };
   }
 

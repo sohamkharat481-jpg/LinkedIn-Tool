@@ -3,7 +3,7 @@ import { LeadFilter, RawLead } from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import { ServerLeadProviderService } from './leadProviderService';
 import { testSupabaseHealth } from '../services/supabase';
-import { verifyServerAuthToken } from './serverAuthService';
+import { isAuthorizedAdmin, verifyServerAuthToken } from './serverAuthService';
 import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
@@ -451,3 +451,31 @@ apiRouter.get('/salespilot-maps/diagnostics', (_req: Request, res: Response) => 
     res.status(500).json({ error: err?.message || 'Failed to fetch SalesPilot Maps diagnostics.' });
   }
 });
+
+// SalesPilot Maps M2M Authentication Fingerprint Diagnostic (Restricted to authorized administrators)
+const handleAuthFingerprint = async (req: Request, res: Response) => {
+  try {
+    const authorized = await isAuthorizedAdmin(req);
+    if (!authorized) {
+      res.status(401).json({
+        error: 'Unauthorized admin access. Provide valid x-admin-key, x-admin-secret, or authorized admin bearer token.'
+      });
+      return;
+    }
+
+    const diagnostic = SalesPilotMapsProvider.getAuthFingerprintDiagnostic();
+    res.json({
+      success: true,
+      timestamp: new Date().toISOString(),
+      ...diagnostic
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: err?.message || 'Failed to compute authentication fingerprint diagnostic.'
+    });
+  }
+};
+
+apiRouter.get('/salespilot-maps/auth-fingerprint', handleAuthFingerprint);
+apiRouter.get('/admin/auth-fingerprint', handleAuthFingerprint);
+

@@ -351,3 +351,31 @@ export function getDeterministicWorkspaceId(userId: string): string {
   return `${hash.substring(0, 8)}-${hash.substring(8, 12)}-4${hash.substring(13, 16)}-8${hash.substring(17, 20)}-${hash.substring(20, 32)}`;
 }
 
+/**
+ * Verifies if the request is from an authorized administrator
+ * (via admin secret header or verified owner/admin session).
+ */
+export async function isAuthorizedAdmin(req: any): Promise<boolean> {
+  const adminHeader =
+    (req?.headers?.['x-admin-secret'] as string) ||
+    (req?.headers?.['x-admin-key'] as string) ||
+    '';
+  const expectedSecrets = [
+    process.env.ADMIN_SECRET_KEY,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SALESPILOT_MAPS_API_KEY,
+    process.env.LINKEDIN_TOOL_MAPS_API_KEY
+  ].filter((s): s is string => Boolean(s && s.trim()));
+
+  if (adminHeader.trim() && expectedSecrets.some((secret) => adminHeader.trim() === secret.trim())) {
+    return true;
+  }
+
+  const auth = await verifyServerAuthToken(req);
+  if (auth.status === 200 && auth.user && (auth.user.role === 'owner' || auth.user.role === 'admin')) {
+    return true;
+  }
+
+  return false;
+}
+

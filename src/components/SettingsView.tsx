@@ -81,6 +81,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     totalBusinessesRetrieved: number;
     lastSuccessTimestamp: string | null;
   } | null>(null);
+  const [authFingerprintDiag, setAuthFingerprintDiag] = useState<{
+    salesPilotMapsApiKey: { configured: boolean; fingerprint8: string | null };
+    linkedinToolMapsApiKey: { configured: boolean; fingerprint8: string | null };
+  } | null>(null);
   const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
 
   const fetchSalesPilotDiag = async () => {
@@ -90,6 +94,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (res.ok) {
         const data = await res.json();
         setSalesPilotDiag(data);
+      }
+
+      // Safe read-only fingerprint diagnostic (requires admin authorization)
+      try {
+        const token = getCachedAccessToken();
+        const headers: Record<string, string> = {};
+        if (token) {
+          headers['Authorization'] = `Bearer ${token}`;
+        }
+        const fpRes = await fetch(apiUrl('/api/salespilot-maps/auth-fingerprint'), { headers });
+        if (fpRes.ok) {
+          const fpData = await fpRes.json();
+          setAuthFingerprintDiag(fpData);
+        }
+      } catch {
+        // Restricted endpoint; silently handled if unauthenticated
       }
     } catch {
       // Ignore network fetch error in settings preview
@@ -341,7 +361,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
             <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
             <p
@@ -361,6 +381,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-[10px] uppercase font-bold text-slate-400">Authentication Status</p>
             <p className="text-xs font-semibold text-slate-200 mt-1 truncate">
               {salesPilotDiag?.authStatus || 'Unknown'}
+            </p>
+          </div>
+
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">M2M Key Fingerprint</p>
+            <p className="text-xs font-mono font-bold mt-1 text-emerald-400 truncate">
+              {authFingerprintDiag?.salesPilotMapsApiKey?.configured
+                ? authFingerprintDiag.salesPilotMapsApiKey.fingerprint8
+                : salesPilotDiag?.authStatus === 'API Key Configured'
+                ? 'Protected (Admin Auth)'
+                : 'Not Configured'}
             </p>
           </div>
 
@@ -393,13 +424,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
+        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
           <span className="truncate">
             Endpoint: <span className="font-mono text-white">{salesPilotDiag?.endpointOrigin || 'Not Configured'}</span>
           </span>
-          <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono shrink-0">
-            Requests: {salesPilotDiag?.requestCount ?? 0}
-          </span>
+          <div className="flex items-center gap-2 text-[10px] font-mono">
+            {authFingerprintDiag?.salesPilotMapsApiKey?.configured && (
+              <span className="bg-emerald-950/80 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded">
+                SHA-256: {authFingerprintDiag.salesPilotMapsApiKey.fingerprint8}
+              </span>
+            )}
+            <span className="bg-slate-700 px-2 py-0.5 rounded text-slate-300 shrink-0">
+              Requests: {salesPilotDiag?.requestCount ?? 0}
+            </span>
+          </div>
         </div>
       </div>
 
