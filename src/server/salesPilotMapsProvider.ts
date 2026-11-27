@@ -1,0 +1,502 @@
+/**
+ * SalesPilot Maps API Provider
+ *
+ * Connects LinkedIn-Tool server-side to the external SalesPilot Maps API as the
+ * primary business discovery provider without duplicating Google Maps API client logic.
+ *
+ * Environment variables (server-side only, never exposed to browser):
+ * - SALESPILOT_MAPS_API_URL: Full HTTPS endpoint URL of the SalesPilot Maps search route
+ * - SALESPILOT_MAPS_API_KEY: Optional API key if required by the SalesPilot deployment
+ */
+
+import { RawLead } from '../types';
+import { filterAndDeduplicateLeads } from '../services/deduplication';
+import {
+  isOfficialBusinessWebsiteUrl,
+  isValidHttpUrl
+} from '../services/leadNormalizer';
+import {
+  EnrichmentBatchOptions,
+  LeadEnrichmentService
+} from './leadEnrichmentService';
+
+export interface SalesPilotMapsSearchParams {
+  niche: string;
+  category?: string;
+  country: string;
+  state?: string;
+  city?: string;
+  radiusMeters?: number;
+  maxResults?: number;
+  enrichContacts?: boolean;
+}
+
+export interface SalesPilotBusinessRecord {
+  businessName: string;
+  address?: string;
+  phone?: string;
+  website?: string;
+  category?: string;
+  sourceReference?: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  latitude?: number;
+  longitude?: number;
+  dataSource: 'SalesPilot Maps API';
+  retrievedAt: string;
+}
+
+export interface SalesPilotMapsDiagnostics {
+  providerName: 'SalesPilot Maps API';
+  endpointConfigured: boolean;
+  endpointOrigin: string;
+  connectionStatus: 'Connected' | 'Not Configured' | 'Error';
+  authStatus: 'API Key Configured' | 'Optional / No API Key Configured';
+  requestCount: number;
+  lastResponseTimeMs: number;
+  lastError: string | null;
+  lastBusinessesRetrieved: number;
+  totalBusinessesRetrieved: number;
+  lastSuccessTimestamp: string | null;
+}
+
+export interface SalesPilotDiscoveryPipelineResult {
+  businesses: SalesPilotBusinessRecord[];
+  leads: RawLead[];
+  metrics: {
+    businessesRetrieved: number;
+    validRecordsCount: number;
+    duplicatesRemoved: number;
+    finalLeadCount: number;
+  };
+  diagnostics: SalesPilotMapsDiagnostics;
+}
+
+interface ValidatedEndpoint {
+  valid: boolean;
+  url?: string;
+  sanitizedOrigin: string;
+  error?: string;
+}
+
+const REQUEST_TIMEOUT_MS = 15000;
+
+let requestCount = 0;
+let lastResponseTimeMs = 0;
+let lastError: string | null = null;
+let lastBusinessesRetrieved = 0;
+let totalBusinessesRetrieved = 0;
+let lastSuccessTimestamp: string | null = null;
+
+function isDisallowedPrivateHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '169.254.169.254'
+  ) {
+    return true;
+  }
+
+  // IPv6 private/link-local ranges
+  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+    return true;
+  }
+
+  // IPv4 private/loopback/link-local ranges
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+
+  return false;
+}
+
+function redactSecret(message: string, secret?: string): string {
+  const cleaned = String(message || 'SalesPilot Maps API request failed.');
+  if (!secret || secret.trim().length < 4) return cleaned;
+  return cleaned.replaceAll(secret.trim(), '[REDACTED]');
+}
+
+function cleanOptionalString(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || ['n/a', 'na', 'null', 'undefined', 'unknown'].includes(trimmed.toLowerCase())) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export class SalesPilotMapsProvider {
+  private static getApiUrlRaw(): string | undefined {
+    const raw = process.env.SALESPILOT_MAPS_API_URL;
+    return raw && raw.trim() ? raw.trim() : undefined;
+  }
+
+  private static getApiKey(): string | undefined {
+    const raw = process.env.SALESPILOT_MAPS_API_KEY;
+    return raw && raw.trim() ? raw.trim() : undefined;
+  }
+
+  static validateEndpointUrl(rawUrl?: string): ValidatedEndpoint {
+    const target = (rawUrl ?? this.getApiUrlRaw())?.trim();
+    if (!target) {
+      return {
+        valid: false,
+        sanitizedOrigin: 'Not Configured',
+        error: 'SALESPILOT_MAPS_API_URL is not configured.'
+      };
+    }
+
+    try {
+      const parsed = new URL(target);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return {
+          valid: false,
+          sanitizedOrigin: 'Invalid URL scheme',
+          error: 'SALESPILOT_MAPS_API_URL must use https:// or http://.'
+        };
+      }
+      if (isDisallowedPrivateHost(parsed.hostname)) {
+        return {
+          valid: false,
+          sanitizedOrigin: 'Blocked private host',
+          error: 'SALESPILOT_MAPS_API_URL cannot point to a private, loopback, or metadata address.'
+        };
+      }
+      return {
+        valid: true,
+        url: parsed.toString(),
+        sanitizedOrigin: `${parsed.origin}${parsed.pathname}`
+      };
+    } catch {
+      return {
+        valid: false,
+        sanitizedOrigin: 'Invalid URL',
+        error: 'SALESPILOT_MAPS_API_URL is not a valid URL.'
+      };
+    }
+  }
+
+  static resetDiagnostics(): void {
+    requestCount = 0;
+    lastResponseTimeMs = 0;
+    lastError = null;
+    lastBusinessesRetrieved = 0;
+    totalBusinessesRetrieved = 0;
+    lastSuccessTimestamp = null;
+  }
+
+  static getDiagnostics(): SalesPilotMapsDiagnostics {
+    const endpoint = this.validateEndpointUrl();
+    const hasKey = Boolean(this.getApiKey());
+
+    return {
+      providerName: 'SalesPilot Maps API',
+      endpointConfigured: endpoint.valid,
+      endpointOrigin: endpoint.sanitizedOrigin,
+      connectionStatus: !endpoint.valid
+        ? 'Not Configured'
+        : lastError
+        ? 'Error'
+        : 'Connected',
+      authStatus: hasKey
+        ? 'API Key Configured'
+        : 'Optional / No API Key Configured',
+      requestCount,
+      lastResponseTimeMs,
+      lastError,
+      lastBusinessesRetrieved,
+      totalBusinessesRetrieved,
+      lastSuccessTimestamp
+    };
+  }
+
+  /**
+   * Executes a business discovery query against the configured SalesPilot Maps API.
+   * Never fabricates missing business fields.
+   */
+  static async searchBusinesses(
+    params: SalesPilotMapsSearchParams
+  ): Promise<SalesPilotBusinessRecord[]> {
+    const endpoint = this.validateEndpointUrl();
+    if (!endpoint.valid || !endpoint.url) {
+      throw new Error(
+        endpoint.error ||
+          'SalesPilot Maps API URL is not configured. Set SALESPILOT_MAPS_API_URL in server environment variables.'
+      );
+    }
+
+    const niche = cleanOptionalString(params.niche);
+    const country = cleanOptionalString(params.country);
+    if (!niche || !country) {
+      throw new Error('Business niche and country are required for SalesPilot Maps discovery.');
+    }
+
+    const category = cleanOptionalString(params.category);
+    const state = cleanOptionalString(params.state);
+    const city = cleanOptionalString(params.city);
+    const maxResults = Math.min(Math.max(Number(params.maxResults) || 20, 1), 50);
+    const radiusMeters =
+      params.radiusMeters !== undefined && Number.isFinite(Number(params.radiusMeters))
+        ? Math.min(Math.max(Math.round(Number(params.radiusMeters)), 100), 50000)
+        : undefined;
+
+    const apiKey = this.getApiKey();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    };
+    if (apiKey) {
+      headers['Authorization'] = `Bearer ${apiKey}`;
+      headers['X-API-Key'] = apiKey;
+    }
+
+    const locationParts = [city, state, country].filter(Boolean);
+    const requestPayload = {
+      niche,
+      category,
+      query: [niche, category].filter(Boolean).join(' '),
+      country,
+      state,
+      city,
+      location: locationParts.join(', '),
+      radiusMeters,
+      maxResults,
+      limit: maxResults
+    };
+
+    const startTime = Date.now();
+    requestCount++;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(endpoint.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(requestPayload),
+        signal: controller.signal
+      });
+
+      lastResponseTimeMs = Date.now() - startTime;
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        const detail = errText ? `: ${errText.slice(0, 400)}` : '';
+        throw new Error(`SalesPilot Maps API returned HTTP ${response.status}${detail}`);
+      }
+
+      const payload = await response.json();
+      const rawItems: any[] = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.businesses)
+        ? payload.businesses
+        : Array.isArray(payload?.places)
+        ? payload.places
+        : Array.isArray(payload?.results)
+        ? payload.results
+        : Array.isArray(payload?.leads)
+        ? payload.leads
+        : Array.isArray(payload?.data)
+        ? payload.data
+        : [];
+
+      const nowIso = new Date().toISOString();
+      const businesses: SalesPilotBusinessRecord[] = [];
+
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+
+        const businessName =
+          cleanOptionalString(item.businessName) ||
+          cleanOptionalString(item.name) ||
+          cleanOptionalString(item.companyName) ||
+          cleanOptionalString(item.displayName?.text) ||
+          cleanOptionalString(item.title);
+        if (!businessName) continue;
+
+        const rawWebsite =
+          cleanOptionalString(item.website) ||
+          cleanOptionalString(item.websiteUri) ||
+          cleanOptionalString(item.businessWebsite) ||
+          cleanOptionalString(item.officialWebsite) ||
+          cleanOptionalString(item.url);
+
+        const validatedWebsite =
+          rawWebsite && isValidHttpUrl(rawWebsite) && isOfficialBusinessWebsiteUrl(rawWebsite)
+            ? rawWebsite
+            : undefined;
+
+        const sourceReference =
+          cleanOptionalString(item.sourceReference) ||
+          cleanOptionalString(item.googleMapsUrl) ||
+          cleanOptionalString(item.googleMapsUri) ||
+          cleanOptionalString(item.sourceUrl) ||
+          cleanOptionalString(item.placeId) ||
+          cleanOptionalString(item.place_id) ||
+          cleanOptionalString(item.id);
+
+        const address =
+          cleanOptionalString(item.address) ||
+          cleanOptionalString(item.formattedAddress) ||
+          cleanOptionalString(item.businessAddress);
+
+        const phone =
+          cleanOptionalString(item.phone) ||
+          cleanOptionalString(item.phoneNumber) ||
+          cleanOptionalString(item.nationalPhoneNumber) ||
+          cleanOptionalString(item.internationalPhoneNumber) ||
+          cleanOptionalString(item.businessPhone);
+
+        const itemCategory =
+          cleanOptionalString(item.category) ||
+          cleanOptionalString(item.businessCategory) ||
+          cleanOptionalString(item.primaryType) ||
+          category ||
+          niche;
+
+        const itemCity = cleanOptionalString(item.city) || cleanOptionalString(item.businessCity) || city;
+        const itemState = cleanOptionalString(item.state) || state;
+        const itemCountry =
+          cleanOptionalString(item.country) || cleanOptionalString(item.businessCountry) || country;
+
+        const latitude =
+          typeof item.latitude === 'number'
+            ? item.latitude
+            : typeof item.location?.latitude === 'number'
+            ? item.location.latitude
+            : undefined;
+        const longitude =
+          typeof item.longitude === 'number'
+            ? item.longitude
+            : typeof item.location?.longitude === 'number'
+            ? item.location.longitude
+            : undefined;
+
+        businesses.push({
+          businessName,
+          address,
+          phone,
+          website: validatedWebsite,
+          category: itemCategory,
+          sourceReference,
+          city: itemCity,
+          state: itemState,
+          country: itemCountry,
+          latitude,
+          longitude,
+          dataSource: 'SalesPilot Maps API',
+          retrievedAt: nowIso
+        });
+      }
+
+      const bounded = businesses.slice(0, maxResults);
+      lastBusinessesRetrieved = bounded.length;
+      totalBusinessesRetrieved += bounded.length;
+      lastSuccessTimestamp = nowIso;
+      lastError = null;
+
+      return bounded;
+    } catch (err: any) {
+      lastResponseTimeMs = Date.now() - startTime;
+      lastBusinessesRetrieved = 0;
+      const rawMessage =
+        err?.name === 'AbortError'
+          ? `SalesPilot Maps API request timed out after ${REQUEST_TIMEOUT_MS}ms.`
+          : err?.message || 'SalesPilot Maps API request failed.';
+      const safeError = redactSecret(rawMessage, apiKey);
+      lastError = safeError;
+      throw new Error(safeError);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Maps a SalesPilot business record to LinkedIn-Tool's RawLead shape
+   * while preserving independent contact and Instagram verification statuses.
+   */
+  static mapBusinessToRawLead(
+    biz: SalesPilotBusinessRecord,
+    params: SalesPilotMapsSearchParams
+  ): RawLead {
+    const locationParts = [biz.city || params.city, biz.state || params.state, biz.country || params.country]
+      .filter(Boolean);
+
+    const usableProfileUrl =
+      (biz.sourceReference && isValidHttpUrl(biz.sourceReference) ? biz.sourceReference : undefined) ||
+      (biz.website && isValidHttpUrl(biz.website) ? biz.website : undefined) ||
+      biz.sourceReference ||
+      '';
+
+    return {
+      fullName: biz.businessName,
+      headline: [biz.category || params.niche, ...locationParts].filter(Boolean).join(' · '),
+      currentJobTitle: biz.category || params.category || params.niche,
+      companyName: biz.businessName,
+      location: locationParts.join(', ') || params.country,
+      profileUrl: usableProfileUrl,
+      source: 'SalesPilot Maps API',
+      leadType: 'business',
+      businessCategory: biz.category || params.category || params.niche,
+      businessWebsite: biz.website,
+      businessPhone: biz.phone,
+      businessAddress: biz.address,
+      businessCity: biz.city || params.city,
+      businessCountry: biz.country || params.country,
+      latitude: biz.latitude,
+      longitude: biz.longitude,
+      contactSource: biz.sourceReference,
+      contactVerificationStatus: biz.phone ? 'Available' : 'Not checked',
+      instagramVerificationStatus: 'Not Checked',
+      instagramSourceStatus: 'Not Checked',
+      instagramPlatformStatus: 'Not Checked',
+      enrichmentSource: 'SalesPilot Maps API'
+    };
+  }
+
+  /**
+   * Discovers businesses via SalesPilot Maps API, deduplicates records, and runs
+   * existing LinkedIn-Tool contact/Instagram/LinkedIn enrichment when enabled.
+   */
+  static async discoverAndEnrichBusinesses(
+    params: SalesPilotMapsSearchParams,
+    enrichOptions: EnrichmentBatchOptions = {}
+  ): Promise<SalesPilotDiscoveryPipelineResult> {
+    const businesses = await this.searchBusinesses(params);
+    const rawLeads = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+    const deduped = filterAndDeduplicateLeads(rawLeads);
+
+    const shouldEnrich = params.enrichContacts !== false;
+    const enrichedLeads = shouldEnrich
+      ? await LeadEnrichmentService.enrichLeadsBatch(deduped.finalUniqueLeads, {
+          maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.min(deduped.finalUniqueLeads.length, 15),
+          concurrency: enrichOptions.concurrency ?? 4,
+          totalBudgetMs: enrichOptions.totalBudgetMs ?? 8000
+        })
+      : deduped.finalUniqueLeads;
+
+    return {
+      businesses,
+      leads: enrichedLeads,
+      metrics: {
+        businessesRetrieved: businesses.length,
+        validRecordsCount: deduped.validRecordsCount,
+        duplicatesRemoved: deduped.totalDuplicatesRemoved + deduped.duplicateBusinessesRemoved,
+        finalLeadCount: enrichedLeads.length
+      },
+      diagnostics: this.getDiagnostics()
+    };
+  }
+}

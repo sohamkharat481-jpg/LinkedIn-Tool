@@ -3,6 +3,7 @@ import {
   Client,
   LeadFilter,
   LeadRecord,
+  RawLead,
   SearchHistoryRecord,
   Workspace,
   ProviderStatusInfo
@@ -208,6 +209,55 @@ export default function App() {
     };
   };
 
+  const handleExecuteBusinessSearch = async (
+    params: {
+      niche: string;
+      category?: string;
+      country: string;
+      state?: string;
+      city?: string;
+      radiusMeters?: number;
+      maxResults?: number;
+      enrichContacts?: boolean;
+    },
+    targetClient: Client
+  ) => {
+    if (!activeWorkspace) throw new Error('No active workspace');
+
+    const response = await fetch(apiUrl('/api/salespilot-maps/search'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+
+    const payload = await response.json();
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || 'SalesPilot Maps business discovery failed.');
+    }
+
+    const leads: RawLead[] = payload.leads || [];
+    if (leads.length > 0) {
+      await SupabaseDataService.saveLeadsForClient(
+        activeWorkspace.id,
+        targetClient.id,
+        leads as LeadRecord[]
+      );
+      await loadWorkspaceData(activeWorkspace.id);
+    }
+
+    return {
+      uniqueLeads: leads,
+      candidatesFound: payload.metrics?.businessesRetrieved ?? leads.length,
+      duplicatesRemoved: payload.metrics?.duplicatesRemoved ?? 0,
+      finalCount: payload.metrics?.finalLeadCount ?? leads.length,
+      persistenceStatus: 'confirmed' as any,
+      persistenceMessage:
+        leads.length > 0
+          ? `Successfully persisted ${leads.length} SalesPilot Maps business leads to ${targetClient.name}.`
+          : 'No businesses matched the provided SalesPilot Maps query.'
+    };
+  };
+
   const handleConnectSheets = async () => {
     setIsConnectingSheets(true);
     try {
@@ -326,6 +376,7 @@ export default function App() {
                   activeClient={activeClient}
                   onSelectClient={handleSelectClient}
                   onExecuteSearch={handleExecuteSearch}
+                  onExecuteBusinessSearch={handleExecuteBusinessSearch}
                   onNavigateToLeads={() => setActiveTab('clients')}
                   onNavigateToSettings={() => setActiveTab('settings')}
                   providerStatus={providerStatus}

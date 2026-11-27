@@ -69,14 +69,14 @@ export function generatePersonCompositeKey(lead: RawLead): string {
   const normName = (lead.fullName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const normCompany = (lead.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const normUrl = normalizeProfileUrl(lead.profileUrl);
-  return `${normName}_${normCompany}_${normUrl}`;
+  const normAddress = (lead.businessAddress || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return `${normName}_${normCompany}_${normUrl || normAddress}`;
 }
 
 /**
  * Validates required fields:
  * - Full Name must not be empty or blank (>= 2 chars)
- * - Current Job Title must not be empty
- * - Profile URL must be present and valid
+ * - Profile URL must be present and valid, OR leadType === 'business' with verifiable business fields
  */
 export function isValidLeadRecord(lead: RawLead): boolean {
   if (!lead) return false;
@@ -86,7 +86,6 @@ export function isValidLeadRecord(lead: RawLead): boolean {
 
   const hasName = Boolean(isPresent(lead.fullName) && lead.fullName.trim().length >= 2);
   
-  // Relaxed: A lead is valid if it has at least a name and a profile URL
   const rawUrl = (lead.profileUrl || '').trim().toLowerCase();
   const hasValidUrl = Boolean(
     rawUrl &&
@@ -95,6 +94,17 @@ export function isValidLeadRecord(lead: RawLead): boolean {
         rawUrl.startsWith('http://') ||
         rawUrl.startsWith('https://'))
   );
+
+  if (lead.leadType === 'business') {
+    const hasBusinessIdentity = Boolean(
+      hasValidUrl ||
+        isPresent(lead.profileUrl) ||
+        isPresent(lead.businessWebsite) ||
+        isPresent(lead.businessAddress) ||
+        isPresent(lead.businessPhone)
+    );
+    return hasName && hasBusinessIdentity;
+  }
 
   return hasName && hasValidUrl;
 }
@@ -111,23 +121,24 @@ export function filterAndDeduplicateLeads(candidates: RawLead[]): DeduplicationR
   const validRecordsCount = validRecords.length;
   console.log(`[Dedupe Diagnostic] Found ${validRecordsCount} valid records after validation`);
 
-  // Step 3 & 4: Normalize LinkedIn profile URLs and remove duplicate profile URLs
+  // Step 3 & 4: Normalize profile/reference URLs and remove duplicates
   const uniqueUrlLeadsMap = new Map<string, RawLead>();
   let duplicateProfilesRemoved = 0;
   let duplicateBusinessesRemoved = 0;
 
   for (const rawLead of validRecords) {
     const normalizedUrl = normalizeProfileUrl(rawLead.profileUrl);
+    const dedupeKey = normalizedUrl || generatePersonCompositeKey(rawLead);
     const normalizedLead = {
       ...rawLead,
       profileUrl: normalizedUrl
     };
 
-    if (uniqueUrlLeadsMap.has(normalizedUrl)) {
+    if (uniqueUrlLeadsMap.has(dedupeKey)) {
       if (rawLead.leadType === 'business') duplicateBusinessesRemoved++;
       else duplicateProfilesRemoved++;
     } else {
-      uniqueUrlLeadsMap.set(normalizedUrl, normalizedLead);
+      uniqueUrlLeadsMap.set(dedupeKey, normalizedLead);
     }
   }
   console.log(`[Dedupe Diagnostic] After URL deduplication: ${uniqueUrlLeadsMap.size} unique URLs`);
@@ -139,7 +150,8 @@ export function filterAndDeduplicateLeads(candidates: RawLead[]): DeduplicationR
   for (const lead of uniqueUrlLeadsMap.values()) {
     const compositeKey = generatePersonCompositeKey(lead);
     if (uniquePeopleMap.has(compositeKey)) {
-      duplicatePeopleRemoved++;
+      if (lead.leadType === 'business') duplicateBusinessesRemoved++;
+      else duplicatePeopleRemoved++;
     } else {
       uniquePeopleMap.set(compositeKey, lead);
     }

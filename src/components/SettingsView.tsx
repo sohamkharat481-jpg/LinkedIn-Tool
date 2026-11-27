@@ -67,6 +67,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Supabase Config & Diagnostics state
   const [supabaseDiag, setSupabaseDiag] = useState<SupabaseDiagnosticStatus | null>(null);
 
+  // SalesPilot Maps API Diagnostics state (read-only, zero paid calls)
+  const [salesPilotDiag, setSalesPilotDiag] = useState<{
+    providerName: string;
+    endpointConfigured: boolean;
+    endpointOrigin: string;
+    connectionStatus: 'Connected' | 'Not Configured' | 'Error';
+    authStatus: string;
+    requestCount: number;
+    lastResponseTimeMs: number;
+    lastError: string | null;
+    lastBusinessesRetrieved: number;
+    totalBusinessesRetrieved: number;
+    lastSuccessTimestamp: string | null;
+  } | null>(null);
+  const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
+
+  const fetchSalesPilotDiag = async () => {
+    setIsLoadingSalesPilotDiag(true);
+    try {
+      const res = await fetch(apiUrl('/api/salespilot-maps/diagnostics'));
+      if (res.ok) {
+        const data = await res.json();
+        setSalesPilotDiag(data);
+      }
+    } catch {
+      // Ignore network fetch error in settings preview
+    } finally {
+      setIsLoadingSalesPilotDiag(false);
+    }
+  };
+
   const fetchSupabaseDiag = async () => {
     try {
       const res = await fetch(apiUrl('/api/supabase-status'));
@@ -85,6 +116,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     fetchSupabaseDiag();
+    fetchSalesPilotDiag();
   }, []);
 
   const handleRunHealthCheck = async () => {
@@ -282,6 +314,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between">
           <span>Overall Status Message: <span className="font-bold text-white">{activeDiagnostics.message}</span></span>
           <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono">Secrets Hidden</span>
+        </div>
+      </div>
+
+      {/* SalesPilot Maps Business Discovery Diagnostics Card */}
+      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-md border border-slate-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Building2 className="w-5 h-5 text-emerald-400" />
+            <div>
+              <h2 className="text-base font-bold">SalesPilot Maps API Diagnostics</h2>
+              <p className="text-xs text-slate-400">
+                Primary Business Discovery Provider (uses server-side SALESPILOT_MAPS_API_URL)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={fetchSalesPilotDiag}
+            disabled={isLoadingSalesPilotDiag}
+            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 rounded-xl border border-slate-700 transition-all cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSalesPilotDiag ? 'animate-spin' : ''}`} />
+            Refresh Status
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
+            <p
+              className={`text-xs font-bold mt-1 ${
+                salesPilotDiag?.connectionStatus === 'Connected'
+                  ? 'text-emerald-400'
+                  : salesPilotDiag?.connectionStatus === 'Error'
+                  ? 'text-red-400'
+                  : 'text-amber-400'
+              }`}
+            >
+              {salesPilotDiag?.connectionStatus || 'Checking...'}
+            </p>
+          </div>
+
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Authentication Status</p>
+            <p className="text-xs font-semibold text-slate-200 mt-1 truncate">
+              {salesPilotDiag?.authStatus || 'Unknown'}
+            </p>
+          </div>
+
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Response Time</p>
+            <p className="text-xs font-bold text-blue-400 mt-1">
+              {salesPilotDiag ? `${salesPilotDiag.lastResponseTimeMs} ms` : 'N/A'}
+            </p>
+          </div>
+
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Businesses Retrieved</p>
+            <p className="text-xs font-bold text-emerald-400 mt-1">
+              {salesPilotDiag
+                ? `${salesPilotDiag.lastBusinessesRetrieved} (Total: ${salesPilotDiag.totalBusinessesRetrieved})`
+                : '0'}
+            </p>
+          </div>
+
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Last Error</p>
+            <p
+              className={`text-xs font-bold mt-1 truncate ${
+                salesPilotDiag?.lastError ? 'text-amber-400' : 'text-slate-400'
+              }`}
+              title={salesPilotDiag?.lastError || 'None'}
+            >
+              {salesPilotDiag?.lastError || 'None'}
+            </p>
+          </div>
+        </div>
+
+        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
+          <span className="truncate">
+            Endpoint: <span className="font-mono text-white">{salesPilotDiag?.endpointOrigin || 'Not Configured'}</span>
+          </span>
+          <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono shrink-0">
+            Requests: {salesPilotDiag?.requestCount ?? 0}
+          </span>
         </div>
       </div>
 

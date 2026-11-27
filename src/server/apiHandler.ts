@@ -7,6 +7,7 @@ import { verifyServerAuthToken } from './serverAuthService';
 import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
+import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
 
 export const apiRouter = express.Router();
 
@@ -392,5 +393,61 @@ apiRouter.get('/maps/diagnostics', (_req: Request, res: Response) => {
     res.json(diag);
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to fetch Google Maps diagnostics.' });
+  }
+});
+
+// SalesPilot Maps API Business Discovery & Diagnostics Endpoints
+apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) => {
+  try {
+    const params = req.body;
+    if (!params || typeof params !== 'object' || !params.niche || !params.country) {
+      res.status(400).json({
+        success: false,
+        error: 'Business niche and country are required for SalesPilot Maps discovery.'
+      });
+      return;
+    }
+
+    const endpointCheck = SalesPilotMapsProvider.validateEndpointUrl();
+    if (!endpointCheck.valid) {
+      res.status(503).json({
+        success: false,
+        error: endpointCheck.error || 'SalesPilot Maps API URL is not configured.'
+      });
+      return;
+    }
+
+    const result = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+      niche: String(params.niche),
+      category: params.category ? String(params.category) : undefined,
+      country: String(params.country),
+      state: params.state ? String(params.state) : undefined,
+      city: params.city ? String(params.city) : undefined,
+      radiusMeters: params.radiusMeters !== undefined ? Number(params.radiusMeters) : undefined,
+      maxResults: params.maxResults !== undefined ? Number(params.maxResults) : undefined,
+      enrichContacts: params.enrichContacts !== false
+    });
+
+    res.json({
+      success: true,
+      provider: 'SalesPilot Maps API',
+      businesses: result.businesses,
+      leads: result.leads,
+      count: result.leads.length,
+      metrics: result.metrics,
+      diagnostics: result.diagnostics
+    });
+  } catch (err: any) {
+    const msg = err?.message || 'SalesPilot Maps discovery failed.';
+    const status = msg.includes('not configured') ? 503 : 502;
+    res.status(status).json({ success: false, error: msg });
+  }
+});
+
+apiRouter.get('/salespilot-maps/diagnostics', (_req: Request, res: Response) => {
+  try {
+    res.json(SalesPilotMapsProvider.getDiagnostics());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to fetch SalesPilot Maps diagnostics.' });
   }
 });

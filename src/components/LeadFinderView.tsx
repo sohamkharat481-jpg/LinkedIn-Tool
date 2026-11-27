@@ -16,6 +16,26 @@ interface LeadFinderViewProps {
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
   }>;
+  onExecuteBusinessSearch?: (
+    params: {
+      niche: string;
+      category?: string;
+      country: string;
+      state?: string;
+      city?: string;
+      radiusMeters?: number;
+      maxResults?: number;
+      enrichContacts?: boolean;
+    },
+    targetClient: Client
+  ) => Promise<{
+    uniqueLeads: RawLead[];
+    candidatesFound: number;
+    duplicatesRemoved: number;
+    finalCount: number;
+    persistenceStatus: LeadPersistenceStatus;
+    persistenceMessage: string;
+  }>;
   onNavigateToLeads: () => void;
   onNavigateToSettings: () => void;
   providerStatus: ProviderStatusInfo;
@@ -66,14 +86,25 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   activeClient,
   onSelectClient,
   onExecuteSearch,
+  onExecuteBusinessSearch,
   onNavigateToLeads,
   onNavigateToSettings,
   providerStatus,
   providerType,
   onEnableMockMode
 }) => {
-  // Search Mode state: 'manual' | 'profile'
-  const [searchMode, setSearchMode] = useState<'manual' | 'profile'>('manual');
+  // Search Mode state: 'business' | 'manual' | 'profile'
+  const [searchMode, setSearchMode] = useState<'business' | 'manual' | 'profile'>('business');
+
+  // Business Discovery (SalesPilot Maps) Mode state
+  const [bizNiche, setBizNiche] = useState('Clinical Dietitian');
+  const [bizCategory, setBizCategory] = useState('');
+  const [bizCountry, setBizCountry] = useState('India');
+  const [bizState, setBizState] = useState('');
+  const [bizCity, setBizCity] = useState('');
+  const [bizRadiusMeters, setBizRadiusMeters] = useState<string>('5000');
+  const [bizMaxResults, setBizMaxResults] = useState<number>(20);
+  const [bizEnrichContacts, setBizEnrichContacts] = useState<boolean>(true);
 
   // LinkedIn Profile Mode state
   const [clientProfileUrl, setClientProfileUrl] = useState('');
@@ -276,6 +307,70 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     }
   };
 
+  const handleRunBusinessSearch = async () => {
+    if (!activeClient) {
+      setSearchError('Please select or create an active target client first.');
+      return;
+    }
+
+    if (!bizNiche.trim() || !bizCountry.trim()) {
+      setSearchError('Business niche and country are required for business discovery.');
+      return;
+    }
+
+    setIsSearching(true);
+    setSearchError(null);
+    setSearchResultSummary(null);
+
+    const payload = {
+      niche: bizNiche.trim(),
+      category: bizCategory.trim() || undefined,
+      country: bizCountry.trim(),
+      state: bizState.trim() || undefined,
+      city: bizCity.trim() || undefined,
+      radiusMeters: bizRadiusMeters.trim() ? Number(bizRadiusMeters) : undefined,
+      maxResults: Math.min(Math.max(Number(bizMaxResults) || 20, 1), 50),
+      enrichContacts: bizEnrichContacts
+    };
+
+    try {
+      setProgressState({ step: 1, message: 'Preparing SalesPilot Maps search parameters...' });
+      await new Promise((r) => setTimeout(r, 200));
+      setProgressState({ step: 2, message: 'Querying SalesPilot Maps business discovery API...' });
+
+      let summary;
+      if (onExecuteBusinessSearch) {
+        summary = await onExecuteBusinessSearch(payload, activeClient);
+      } else {
+        const response = await fetch(apiUrl('/api/salespilot-maps/search'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || 'SalesPilot Maps discovery failed.');
+        }
+        summary = {
+          uniqueLeads: data.leads || [],
+          candidatesFound: data.metrics?.businessesRetrieved ?? (data.leads || []).length,
+          duplicatesRemoved: data.metrics?.duplicatesRemoved ?? 0,
+          finalCount: data.metrics?.finalLeadCount ?? (data.leads || []).length,
+          persistenceStatus: 'confirmed' as LeadPersistenceStatus,
+          persistenceMessage: `Discovered ${(data.leads || []).length} businesses via SalesPilot Maps API.`
+        };
+      }
+
+      setProgressState({ step: 5, message: 'Completed business discovery & enrichment.' });
+      setSearchResultSummary(summary);
+    } catch (err: any) {
+      setSearchError(err.message || 'An error occurred during SalesPilot Maps discovery.');
+    } finally {
+      setIsSearching(false);
+      setProgressState(null);
+    }
+  };
+
   const handleSearchWithAnalyzedIcp = () => {
     if (!analyzedIcp) return;
     const filters: LeadFilter = {
@@ -362,32 +457,204 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       )}
 
       {/* Mode Selector Tabs */}
-        <div className="flex bg-gray-100 p-1 rounded-2xl max-w-md gap-1">
+        <div className="flex flex-wrap bg-gray-100 p-1 rounded-2xl max-w-2xl gap-1">
+          <button
+            type="button"
+            onClick={() => setSearchMode('business')}
+            className={`flex-1 min-w-[170px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+              searchMode === 'business'
+                ? 'bg-white text-emerald-900 shadow-sm'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            <Building2 className="w-4 h-4 text-emerald-600" />
+            A. Business Discovery
+          </button>
           <button
             type="button"
             onClick={() => setSearchMode('manual')}
-            className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
               searchMode === 'manual'
                 ? 'bg-white text-blue-900 shadow-sm'
                 : 'text-gray-600 hover:text-gray-900'
             }`}
           >
             <Filter className="w-4 h-4 text-blue-600" />
-            A. Manual Filters
+            B. Manual Filters
           </button>
           <button
             type="button"
             onClick={() => setSearchMode('profile')}
-            className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
               searchMode === 'profile'
                 ? 'bg-white text-blue-900 shadow-sm'
                 : 'text-gray-600 hover:text-gray-900'
             }`}
           >
             <Link className="w-4 h-4 text-purple-600" />
-            B. LinkedIn Profile Mode
+            C. LinkedIn Profile Mode
           </button>
         </div>
+
+      {/* BUSINESS DISCOVERY (SALESPILOT MAPS API) MODE VIEW */}
+      {searchMode === 'business' && (
+        <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                <Globe className="w-5 h-5 text-emerald-600" /> SalesPilot Maps Business Discovery
+              </h2>
+              <p className="text-xs text-gray-500">
+                Primary business discovery provider with automatic public email, Instagram, and LinkedIn enrichment.
+              </p>
+            </div>
+            <span className="text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-xl shrink-0">
+              Primary Business Provider
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Business Niche *
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Clinical Dietitian, Dental Clinic, Digital Agency"
+                value={bizNiche}
+                onChange={(e) => setBizNiche(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Business Category (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Nutritionist, Healthcare, Clinic"
+                value={bizCategory}
+                onChange={(e) => setBizCategory(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Country *
+              </label>
+              <select
+                value={bizCountry}
+                onChange={(e) => setBizCountry(e.target.value)}
+                className="w-full text-xs font-medium border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                {POPULAR_COUNTRIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                State / Region (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Maharashtra, California"
+                value={bizState}
+                onChange={(e) => setBizState(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                City (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Mumbai, Bengaluru, Austin"
+                value={bizCity}
+                onChange={(e) => setBizCity(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                  Radius (Meters)
+                </label>
+                <input
+                  type="number"
+                  min={100}
+                  max={50000}
+                  placeholder="5000"
+                  value={bizRadiusMeters}
+                  onChange={(e) => setBizRadiusMeters(e.target.value)}
+                  className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                  Max Results (1-50)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={bizMaxResults}
+                  onChange={(e) => setBizMaxResults(Number(e.target.value) || 20)}
+                  className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2.5 text-xs text-gray-700 font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bizEnrichContacts}
+              onChange={(e) => setBizEnrichContacts(e.target.checked)}
+              className="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            Enrich discovered websites for public business email, Instagram profile, and LinkedIn profile (preserves independent verification statuses)
+          </label>
+
+          {searchError && (
+            <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 font-medium flex items-start gap-2">
+              <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Business Discovery Error</p>
+                <p className="mt-0.5">{searchError}</p>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRunBusinessSearch}
+            disabled={isSearching || !activeClient || !bizNiche.trim()}
+            className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm py-3.5 px-6 rounded-2xl transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
+          >
+            {isSearching ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>Discovering & Enriching Businesses...</span>
+              </>
+            ) : (
+              <>
+                <Search className="w-5 h-5" />
+                <span>Discover Businesses via SalesPilot Maps</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* PROFILE MODE VIEW */}
       {searchMode === 'profile' && (
