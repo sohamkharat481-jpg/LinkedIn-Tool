@@ -98,6 +98,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
 
   const [country, setCountry] = useState('United States');
   const [city, setCity] = useState('');
+  const [companyName, setCompanyName] = useState('');
+  const [minFollowers, setMinFollowers] = useState<string | number>('');
+  const [maxFollowers, setMaxFollowers] = useState<string | number>('');
 
   const [seniority, setSeniority] = useState<SeniorityLevel[]>(['Director', 'VP', 'C-Level']);
   const [companySize, setCompanySize] = useState<CompanySizeRange[]>(['11-50', '51-200']);
@@ -231,6 +234,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         industry: activeIndustries,
         country,
         city: city.trim() || undefined,
+        companyName: companyName.trim() || undefined,
+        minInstagramFollowers: minFollowers !== '' ? Number(minFollowers) : undefined,
+        maxInstagramFollowers: maxFollowers !== '' ? Number(maxFollowers) : undefined,
         seniority,
         companySize,
         maxLeads: Math.min(Math.max(maxLeads, 1), 500)
@@ -676,6 +682,48 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 placeholder="e.g. New York, Chicago, London, Toronto"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          {/* Section 2b: Company Name & Instagram Follower Range */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-gray-100">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Company Name (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Acme Corp, TechStart"
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Min Instagram Followers (Optional)
+              </label>
+              <input
+                type="number"
+                placeholder="e.g. 1000"
+                value={minFollowers}
+                onChange={(e) => setMinFollowers(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Max Instagram Followers (Optional)
+              </label>
+              <input
+                type="number"
+                placeholder="e.g. 50000"
+                value={maxFollowers}
+                onChange={(e) => setMaxFollowers(e.target.value)}
                 className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </div>

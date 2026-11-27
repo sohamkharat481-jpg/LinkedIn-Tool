@@ -6,6 +6,7 @@ import { testSupabaseHealth } from '../services/supabase';
 import { verifyServerAuthToken } from './serverAuthService';
 import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
+import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 
 export const apiRouter = express.Router();
 
@@ -342,5 +343,54 @@ apiRouter.post('/enrich-leads', async (req: Request, res: Response) => {
     res.status(500).json({
       error: error.message || 'Failed to enrich leads.'
     });
+  }
+});
+
+// Google Maps Business Discovery Endpoints
+apiRouter.post('/maps/search-places', async (req: Request, res: Response) => {
+  try {
+    const params = req.body;
+    if (!params || !params.niche || !params.country) {
+      res.status(400).json({ success: false, error: 'Niche and country are required for Google Maps business discovery.' });
+      return;
+    }
+    const places = await GoogleMapsPlacesService.searchPlaces(params);
+    res.json({ success: true, places, count: places.length });
+  } catch (err: any) {
+    const msg = err?.message || 'Google Maps Places search failed.';
+    const status = msg.includes('not configured') ? 503 : 502;
+    res.status(status).json({ success: false, error: msg });
+  }
+});
+
+apiRouter.get('/maps/place-details/:placeId', async (req: Request, res: Response) => {
+  try {
+    const { placeId } = req.params;
+    if (!placeId || typeof placeId !== 'string' || !placeId.trim()) {
+      res.status(400).json({ success: false, error: 'Valid placeId is required.' });
+      return;
+    }
+    const diag = GoogleMapsPlacesService.getDiagnostics();
+    if (diag.authStatus === 'Missing API Key') {
+      res.status(503).json({ success: false, error: 'Google Maps API key is not configured.' });
+      return;
+    }
+    const place = await GoogleMapsPlacesService.getPlaceDetails(placeId.trim());
+    if (!place) {
+      res.status(404).json({ success: false, error: 'Place details not found or lookup failed.' });
+      return;
+    }
+    res.json({ success: true, place });
+  } catch (err: any) {
+    res.status(502).json({ success: false, error: err?.message || 'Google Maps Place Details lookup failed.' });
+  }
+});
+
+apiRouter.get('/maps/diagnostics', (_req: Request, res: Response) => {
+  try {
+    const diag = GoogleMapsPlacesService.getDiagnostics();
+    res.json(diag);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to fetch Google Maps diagnostics.' });
   }
 });

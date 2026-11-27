@@ -45,7 +45,11 @@ export const OCCUPATION_MAP: Record<string, string[]> = {
   'engineer': ['wd:Q8162'],
   'it consultant': ['wd:Q15978655'],
   'sales': ['wd:Q64155861', 'wd:Q43845'],
-  'senior': ['wd:Q1162163', 'wd:Q3455803', 'wd:Q1622275', 'wd:Q43845']
+  'senior': ['wd:Q1162163', 'wd:Q3455803', 'wd:Q1622275', 'wd:Q43845'],
+  'dietitian': ['wd:Q1156829', 'wd:Q3329068'],
+  'clinical dietitian': ['wd:Q1156829', 'wd:Q3329068'],
+  'nutritionist': ['wd:Q3329068', 'wd:Q1156829'],
+  'clinical nutritionist': ['wd:Q3329068', 'wd:Q1156829']
 };
 
 export const COUNTRY_MAP: Record<string, string> = {
