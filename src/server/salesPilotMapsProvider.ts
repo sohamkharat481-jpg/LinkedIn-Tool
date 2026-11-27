@@ -258,22 +258,13 @@ export class SalesPilotMapsProvider {
       Accept: 'application/json'
     };
     if (apiKey) {
-      headers['Authorization'] = `Bearer ${apiKey}`;
       headers['X-API-Key'] = apiKey;
     }
 
     const locationParts = [city, state, country].filter(Boolean);
     const requestPayload = {
-      niche,
-      category,
       query: [niche, category].filter(Boolean).join(' '),
-      country,
-      state,
-      city,
-      location: locationParts.join(', '),
-      radiusMeters,
-      maxResults,
-      limit: maxResults
+      location: locationParts.join(', ')
     };
 
     const startTime = Date.now();
@@ -300,12 +291,12 @@ export class SalesPilotMapsProvider {
       const payload = await response.json();
       const rawItems: any[] = Array.isArray(payload)
         ? payload
+        : Array.isArray(payload?.results)
+        ? payload.results
         : Array.isArray(payload?.businesses)
         ? payload.businesses
         : Array.isArray(payload?.places)
         ? payload.places
-        : Array.isArray(payload?.results)
-        ? payload.results
         : Array.isArray(payload?.leads)
         ? payload.leads
         : Array.isArray(payload?.data)
@@ -350,6 +341,7 @@ export class SalesPilotMapsProvider {
         const address =
           cleanOptionalString(item.address) ||
           cleanOptionalString(item.formattedAddress) ||
+          cleanOptionalString(item.formatted_address) ||
           cleanOptionalString(item.businessAddress);
 
         const phone =
@@ -357,12 +349,14 @@ export class SalesPilotMapsProvider {
           cleanOptionalString(item.phoneNumber) ||
           cleanOptionalString(item.nationalPhoneNumber) ||
           cleanOptionalString(item.internationalPhoneNumber) ||
+          cleanOptionalString(item.formatted_phone_number) ||
           cleanOptionalString(item.businessPhone);
 
         const itemCategory =
           cleanOptionalString(item.category) ||
           cleanOptionalString(item.businessCategory) ||
           cleanOptionalString(item.primaryType) ||
+          (Array.isArray(item.types) ? cleanOptionalString(item.types[0]) : undefined) ||
           category ||
           niche;
 

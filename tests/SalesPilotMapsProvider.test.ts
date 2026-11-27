@@ -97,7 +97,7 @@ test('SalesPilot Maps API routes handle discovery, enrichment, verification stat
         return new Response(
           JSON.stringify({
             success: true,
-            businesses: [
+            results: [
               {
                 businessName: 'NutriCare Mumbai Clinic',
                 address: 'Bandra West, Mumbai, Maharashtra 400050, India',
@@ -155,14 +155,18 @@ test('SalesPilot Maps API routes handle discovery, enrichment, verification stat
     assert.equal(okJson.success, true);
     assert.equal(okJson.provider, 'SalesPilot Maps API');
     assert.equal(okJson.count, 2);
-    assert.equal(capturedRequestBody.niche, 'Clinical Dietitian');
-    assert.equal(capturedRequestBody.country, 'India');
-    assert.equal(capturedRequestBody.state, 'Maharashtra');
-    assert.equal(capturedRequestBody.city, 'Mumbai');
-    assert.equal(capturedRequestBody.radiusMeters, 5000);
-    assert.equal(capturedRequestBody.maxResults, 10);
-    assert.equal(capturedHeaders['Authorization'], 'Bearer sp_secret_test_key_abc123');
+    assert.deepEqual(capturedRequestBody, {
+      query: 'Clinical Dietitian',
+      location: 'Mumbai, Maharashtra, India'
+    });
+    assert.equal(
+      Object.keys(capturedHeaders).some((k) => k.toLowerCase() === 'authorization'),
+      false,
+      'Authorization header must NOT be sent to SalesPilot M2M endpoint'
+    );
     assert.equal(capturedHeaders['X-API-Key'], 'sp_secret_test_key_abc123');
+    assert.equal(capturedHeaders['Content-Type'], 'application/json');
+    assert.equal(capturedHeaders['Accept'], 'application/json');
 
     const enrichedLead = okJson.leads.find((l: any) => l.companyName === 'NutriCare Mumbai Clinic');
     assert.ok(enrichedLead);
@@ -213,5 +217,78 @@ test('SalesPilot Maps API routes handle discovery, enrichment, verification stat
     else delete process.env.SALESPILOT_MAPS_API_KEY;
     SalesPilotMapsProvider.resetDiagnostics();
     server.close();
+  }
+});
+
+test('Regression: SalesPilot M2M auth sends X-API-Key without Authorization Bearer header and uses { query, location } payload', async () => {
+  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
+  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const originalFetch = globalThis.fetch;
+  SalesPilotMapsProvider.resetDiagnostics();
+
+  process.env.SALESPILOT_MAPS_API_URL = 'https://sales-pilot-f4uv.vercel.app/api/v1/googlemaps/search';
+  process.env.SALESPILOT_MAPS_API_KEY = 'm2m_shared_secret_regression_token';
+
+  let observedMethod = '';
+  let observedHeaders: Record<string, string> = {};
+  let observedBody: any = null;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    observedMethod = init?.method || '';
+    observedHeaders = (init?.headers || {}) as Record<string, string>;
+    observedBody = JSON.parse(String(init?.body || '{}'));
+    return new Response(
+      JSON.stringify({
+        results: [
+          {
+            name: 'Mumbai Gut & Clinical Nutrition',
+            formatted_address: 'Lower Parel, Mumbai, Maharashtra, India',
+            formatted_phone_number: '+91 22 5555 0101',
+            website: 'https://mumbaigut.in',
+            place_id: 'ChIJRegressionPlace01',
+            types: ['nutritionist']
+          }
+        ]
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const businesses = await SalesPilotMapsProvider.searchBusinesses({
+      niche: 'Clinical Dietitian',
+      country: 'India',
+      state: 'Maharashtra',
+      city: 'Mumbai',
+      maxResults: 5
+    });
+
+    assert.equal(observedMethod, 'POST');
+    assert.equal(
+      Object.keys(observedHeaders).some((k) => k.toLowerCase() === 'authorization'),
+      false
+    );
+    assert.equal(observedHeaders['X-API-Key'], 'm2m_shared_secret_regression_token');
+    assert.equal(observedHeaders['Content-Type'], 'application/json');
+    assert.equal(observedHeaders['Accept'], 'application/json');
+    assert.deepEqual(observedBody, {
+      query: 'Clinical Dietitian',
+      location: 'Mumbai, Maharashtra, India'
+    });
+
+    assert.equal(businesses.length, 1);
+    assert.equal(businesses[0].businessName, 'Mumbai Gut & Clinical Nutrition');
+    assert.equal(businesses[0].address, 'Lower Parel, Mumbai, Maharashtra, India');
+    assert.equal(businesses[0].phone, '+91 22 5555 0101');
+    assert.equal(businesses[0].website, 'https://mumbaigut.in');
+    assert.equal(businesses[0].sourceReference, 'ChIJRegressionPlace01');
+    assert.equal(businesses[0].category, 'nutritionist');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
+    else delete process.env.SALESPILOT_MAPS_API_URL;
+    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    SalesPilotMapsProvider.resetDiagnostics();
   }
 });
