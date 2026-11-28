@@ -67,6 +67,9 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
     skippedDuplicatesCount: number;
     skippedInvalidCount?: number;
     validationWarnings?: string[];
+    formattingApplied?: boolean;
+    formattingWarning?: string;
+    sheetTabs?: Array<{ sheetId: number; title: string }>;
     spreadsheetUrl: string;
     message: string;
   } | null>(null);
@@ -498,6 +501,20 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                   <span className="font-bold text-amber-600 text-base">{exportResult.skippedDuplicatesCount}</span>
                 </div>
               </div>
+
+              {exportResult.sheetTabs && exportResult.sheetTabs.length > 0 && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] rounded-xl p-2.5 text-left">
+                  <span className="font-bold">Verified Sheet Tabs: </span>
+                  {exportResult.sheetTabs.map((t) => t.title).join(', ')}
+                </div>
+              )}
+
+              {exportResult.formattingWarning && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-800 text-[11px] rounded-xl p-3 text-left space-y-1">
+                  <p className="font-bold">Report Formatting Warning:</p>
+                  <p>{exportResult.formattingWarning}</p>
+                </div>
+              )}
 
               {exportResult.validationWarnings && exportResult.validationWarnings.length > 0 && (
                 <div className="bg-amber-50 border border-amber-200 text-amber-800 text-[11px] rounded-xl p-3 text-left space-y-1">

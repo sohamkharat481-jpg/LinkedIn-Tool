@@ -265,6 +265,8 @@ export interface SheetReportFormatContext {
   allDataRowsForWidths: any[][];
   existingBandedRangeIds?: number[];
   existingConditionalFormatCount?: number;
+  existingRowCount?: number;
+  existingColumnCount?: number;
 }
 
 const REPORT_HEADER_ROWS = 4; // Rows 1-3: Title, Subtitle, Metadata; Row 4: Spacer; Row 5: Column Headers
@@ -302,7 +304,7 @@ const WRAPPED_COLUMN_INDICES = new Set([1, 6, 7, 12, 13, 15, 17, 19, 21, 24]);
 const CENTERED_COLUMN_INDICES = new Set([3, 8, 16, 18, 20, 22, 23]);
 
 function escapeFormulaString(str: string): string {
-  return str.replace(/"/g, '""');
+  return str.replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
 }
 
 function cleanDialablePhone(raw: string): string | null {
@@ -361,7 +363,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
       padding: { top: 6, bottom: 6, left: 8, right: 8 },
       textFormat: {
         fontFamily: baseFontFamily,
-        fontSize: 9.5,
+        fontSize: 10,
         foregroundColor: textColor
       }
     };
@@ -374,7 +376,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             italic: true,
             foregroundColor: mutedColor
           }
@@ -416,7 +418,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             underline: true,
             foregroundColor: linkColor
           }
@@ -434,7 +436,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             underline: true,
             foregroundColor: linkColor
           }
@@ -454,7 +456,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
             ...baseFormat,
             textFormat: {
               fontFamily: baseFontFamily,
-              fontSize: 9.5,
+              fontSize: 10,
               underline: true,
               foregroundColor: linkColor
             }
@@ -470,7 +472,7 @@ export function buildFormattedRowCells(rawRow: any[]): any[] {
         ...baseFormat,
         textFormat: {
           fontFamily: baseFontFamily,
-          fontSize: 9.5,
+          fontSize: 10,
           bold: colIdx === 0 || colIdx === 4, // Emphasize Full Name & Company Name
           foregroundColor: textColor
         }
@@ -532,7 +534,9 @@ export function buildSpreadsheetReportRequests(ctx: SheetReportFormatContext): a
     dataStartRowIndex,
     allDataRowsForWidths,
     existingBandedRangeIds = [],
-    existingConditionalFormatCount = 0
+    existingConditionalFormatCount = 0,
+    existingRowCount = 1000,
+    existingColumnCount = COLUMN_COUNT
   } = ctx;
 
   const headerRowIndex = REPORT_HEADER_ROWS; // 4 (Row 5 in UI)
@@ -573,18 +577,20 @@ export function buildSpreadsheetReportRequests(ctx: SheetReportFormatContext): a
     });
   }
 
-  // 3. Sheet properties: Freeze top 5 rows (banner + table headers), hide gridlines, navy tab accent
+  // 3. Sheet properties: Freeze top 5 rows (banner + table headers), hide gridlines, ensure row/col bounds, navy tab accent
   requests.push({
     updateSheetProperties: {
       properties: {
         sheetId,
         gridProperties: {
           frozenRowCount: firstDataRowIndex,
-          hideGridlines: true
+          hideGridlines: true,
+          rowCount: Math.max(existingRowCount, totalSheetRowsWithData + 25),
+          columnCount: Math.max(existingColumnCount, COLUMN_COUNT)
         },
         tabColorStyle: { rgbColor: darkNavy }
       },
-      fields: 'gridProperties.frozenRowCount,gridProperties.hideGridlines,tabColorStyle'
+      fields: 'gridProperties.frozenRowCount,gridProperties.hideGridlines,gridProperties.rowCount,gridProperties.columnCount,tabColorStyle'
     }
   });
 
@@ -661,7 +667,7 @@ export function buildSpreadsheetReportRequests(ctx: SheetReportFormatContext): a
                 borders: {
                   bottom: { style: 'SOLID_MEDIUM', color: accentBlue }
                 },
-                textFormat: { fontFamily: 'Roboto', fontSize: 9.5, bold: true, foregroundColor: deepBlueText }
+                textFormat: { fontFamily: 'Roboto', fontSize: 10, bold: true, foregroundColor: deepBlueText }
               }
             };
           })
@@ -1158,7 +1164,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
       padding: { top: 6, bottom: 6, left: 8, right: 8 },
       textFormat: {
         fontFamily: baseFontFamily,
-        fontSize: 9.5,
+        fontSize: 10,
         foregroundColor: textColor
       }
     };
@@ -1170,7 +1176,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             italic: true,
             foregroundColor: mutedColor
           }
@@ -1188,7 +1194,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             underline: true,
             foregroundColor: linkColor
           }
@@ -1206,7 +1212,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             underline: true,
             foregroundColor: linkColor
           }
@@ -1224,7 +1230,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
           ...baseFormat,
           textFormat: {
             fontFamily: baseFontFamily,
-            fontSize: 9.5,
+            fontSize: 10,
             underline: true,
             foregroundColor: linkColor
           }
@@ -1244,7 +1250,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
             ...baseFormat,
             textFormat: {
               fontFamily: baseFontFamily,
-              fontSize: 9.5,
+              fontSize: 10,
               underline: true,
               foregroundColor: linkColor
             }
@@ -1259,7 +1265,7 @@ export function buildStructuredReportRowCells(rawLead: LeadRecord | Record<strin
         ...baseFormat,
         textFormat: {
           fontFamily: baseFontFamily,
-          fontSize: 9.5,
+          fontSize: 10,
           bold: colIdx === 0,
           foregroundColor: textColor
         }
@@ -1316,6 +1322,7 @@ export interface StructuredReportFormatContext {
   leads: LeadRecord[];
   needsCreateSheet: boolean;
   existingRowCount?: number;
+  existingColumnCount?: number;
   existingBandedRangeIds?: number[];
   existingConditionalFormatCount?: number;
 }
@@ -1335,7 +1342,8 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
     exportDateLabel,
     leads,
     needsCreateSheet,
-    existingRowCount = 100,
+    existingRowCount = 1000,
+    existingColumnCount = STRUCTURED_COL_COUNT,
     existingBandedRangeIds = [],
     existingConditionalFormatCount = 0
   } = ctx;
@@ -1362,8 +1370,6 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
   const amberFg = { red: 0.573, green: 0.251, blue: 0.055 };
   const roseBg = { red: 0.996, green: 0.886, blue: 0.886 };
   const roseFg = { red: 0.6, green: 0.106, blue: 0.106 };
-  const slateBg = { red: 0.945, green: 0.961, blue: 0.976 };
-  const slateFg = { red: 0.278, green: 0.333, blue: 0.412 };
 
   const requests: any[] = [];
 
@@ -1391,8 +1397,8 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
     for (const bandedRangeId of existingBandedRangeIds) {
       requests.push({ deleteBanding: { bandedRangeId } });
     }
-    // Clear previous data rows on existing Lead Report tab
-    const clearEnd = Math.max(STRUCTURED_FIRST_DATA_ROW + 1, Math.min(existingRowCount, 500));
+    // Clear previous data rows on existing Lead Report tab within current bounds
+    const clearEnd = Math.max(STRUCTURED_FIRST_DATA_ROW + 1, Math.min(existingRowCount, Math.max(500, totalEndRow + 50)));
     requests.push({
       repeatCell: {
         range: {
@@ -1400,7 +1406,7 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
           startRowIndex: STRUCTURED_FIRST_DATA_ROW,
           endRowIndex: clearEnd,
           startColumnIndex: 0,
-          endColumnIndex: STRUCTURED_COL_COUNT
+          endColumnIndex: Math.min(existingColumnCount, STRUCTURED_COL_COUNT)
         },
         cell: {},
         fields: 'userEnteredValue,userEnteredFormat'
@@ -1408,18 +1414,20 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
     });
   }
 
-  // Sheet properties: freeze header row (index 8 -> frozenRowCount 9), hide gridlines
+  // Sheet properties: freeze header row (index 8 -> frozenRowCount 9), hide gridlines, ensure row/col bounds
   requests.push({
     updateSheetProperties: {
       properties: {
         sheetId,
         gridProperties: {
           frozenRowCount: STRUCTURED_FIRST_DATA_ROW,
-          hideGridlines: true
+          hideGridlines: true,
+          rowCount: Math.max(existingRowCount, totalEndRow + 25),
+          columnCount: Math.max(existingColumnCount, STRUCTURED_COL_COUNT)
         },
         tabColorStyle: { rgbColor: tealBanner }
       },
-      fields: 'gridProperties.frozenRowCount,gridProperties.hideGridlines,tabColorStyle'
+      fields: 'gridProperties.frozenRowCount,gridProperties.hideGridlines,gridProperties.rowCount,gridProperties.columnCount,tabColorStyle'
     }
   });
 
@@ -1482,7 +1490,7 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
               horizontalAlignment: 'LEFT',
               verticalAlignment: 'MIDDLE',
               padding: { top: 8, bottom: 8, left: 12, right: 12 },
-              textFormat: { fontFamily: 'Roboto', fontSize: 13.5, bold: true, foregroundColor: white }
+              textFormat: { fontFamily: 'Roboto', fontSize: 14, bold: true, foregroundColor: white }
             }
           }))
         },
@@ -1500,7 +1508,7 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
                 horizontalAlignment: idx >= 14 ? 'RIGHT' : idx >= 7 ? 'CENTER' : 'LEFT',
                 verticalAlignment: 'MIDDLE',
                 padding: { top: 5, bottom: 5, left: 12, right: 12 },
-                textFormat: { fontFamily: 'Roboto', fontSize: 9.5, bold: true, foregroundColor: deepBlueText }
+                textFormat: { fontFamily: 'Roboto', fontSize: 10, bold: true, foregroundColor: deepBlueText }
               }
             };
           })
@@ -1607,7 +1615,7 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
                 bottom: { style: 'SOLID_MEDIUM', color: accentBlue },
                 right: { style: 'SOLID', color: slateNavy }
               },
-              textFormat: { fontFamily: 'Roboto', fontSize: 9.5, bold: true, foregroundColor: white }
+              textFormat: { fontFamily: 'Roboto', fontSize: 10, bold: true, foregroundColor: white }
             }
           }))
         }
@@ -1822,21 +1830,28 @@ export function buildStructuredReportRequests(ctx: StructuredReportFormatContext
   return requests;
 }
 
-/**
- * Applies professional executive report formatting (both Leads tab and 4-section Lead Report tab) via batchUpdate.
- * Failures are caught by callers so data export reliability is never compromised.
- */
-async function formatSpreadsheet(
+export interface FormatSpreadsheetResult {
+  formattingApplied: boolean;
+  formattingWarning?: string;
+  sheetTabs?: Array<{ sheetId: number; title: string }>;
+  batchUpdateRepliesCount: number;
+}
+
+function summarizeBatchRequests(requests: any[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const r of requests) {
+    if (!r || typeof r !== 'object') continue;
+    const key = Object.keys(r)[0] || 'unknown';
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+async function executeBatchUpdate(
   accessToken: string,
   spreadsheetId: string,
-  ctx: SheetReportFormatContext,
-  structuredReportCtx?: StructuredReportFormatContext
-): Promise<void> {
-  const requests = [
-    ...buildSpreadsheetReportRequests(ctx),
-    ...(structuredReportCtx ? buildStructuredReportRequests(structuredReportCtx) : [])
-  ];
-
+  requests: any[]
+): Promise<{ ok: boolean; status: number; data?: any; errorMessage?: string }> {
   const res = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
     {
@@ -1847,8 +1862,116 @@ async function formatSpreadsheet(
   );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Sheets batchUpdate formatting returned HTTP ${res.status}: ${errText}`);
+    let parsedErrMsg = errText;
+    try {
+      const errJson = JSON.parse(errText);
+      if (errJson?.error?.message) {
+        parsedErrMsg = `${errJson.error.status || res.status}: ${errJson.error.message}`;
+      }
+    } catch {
+      // leave raw text
+    }
+    return {
+      ok: false,
+      status: res.status,
+      errorMessage: `Sheets batchUpdate returned HTTP ${res.status}: ${parsedErrMsg}`
+    };
   }
+  const data = await res.json().catch(() => ({}));
+  return { ok: true, status: res.status, data };
+}
+
+/**
+ * Applies professional executive report formatting (both Leads tab and 4-section Lead Report tab)
+ * via Google Sheets API v4 batchUpdate, verifies replies, and reads back spreadsheet metadata.
+ */
+async function formatSpreadsheet(
+  accessToken: string,
+  spreadsheetId: string,
+  ctx: SheetReportFormatContext,
+  structuredReportCtx?: StructuredReportFormatContext
+): Promise<FormatSpreadsheetResult> {
+  const leadsRequests = buildSpreadsheetReportRequests(ctx);
+  const structuredRequests = structuredReportCtx ? buildStructuredReportRequests(structuredReportCtx) : [];
+  const combinedRequests = [...leadsRequests, ...structuredRequests];
+
+  console.log(
+    `[Sheets Export] Submitting batchUpdate for spreadsheetId=${spreadsheetId} | Leads (sheetId=${ctx.sheetId})${
+      structuredReportCtx
+        ? `, Lead Report (sheetId=${structuredReportCtx.sheetId}, needsCreateSheet=${structuredReportCtx.needsCreateSheet})`
+        : ''
+    } | Request summary:`,
+    summarizeBatchRequests(combinedRequests)
+  );
+
+  let batchResult = await executeBatchUpdate(accessToken, spreadsheetId, combinedRequests);
+  let warningMessage: string | undefined;
+
+  if (!batchResult.ok) {
+    warningMessage = batchResult.errorMessage || 'Sheets batchUpdate formatting failed.';
+    console.warn(`[Sheets Export] Combined batchUpdate rejected for spreadsheetId=${spreadsheetId}: ${warningMessage}`);
+
+    // Fallback: if combined batchUpdate failed (e.g. legacy Leads tab anomaly), still create/format Lead Report independently
+    if (structuredRequests.length > 0) {
+      console.warn(`[Sheets Export] Attempting isolated Lead Report batchUpdate recovery for spreadsheetId=${spreadsheetId}...`);
+      const recoveryResult = await executeBatchUpdate(accessToken, spreadsheetId, structuredRequests);
+      if (recoveryResult.ok) {
+        batchResult = recoveryResult;
+        warningMessage = `Leads tab formatting hit a partial issue (${warningMessage}), but 4-section Lead Report tab was created and formatted.`;
+      } else {
+        throw new Error(`${warningMessage} | Lead Report recovery failed: ${recoveryResult.errorMessage}`);
+      }
+    } else {
+      throw new Error(warningMessage);
+    }
+  }
+
+  const replies: any[] = Array.isArray(batchResult.data?.replies) ? batchResult.data.replies : [];
+  const addSheetReply = replies.find((r) => Boolean(r?.addSheet?.properties));
+  if (addSheetReply) {
+    console.log(
+      `[Sheets Export] AddSheet confirmed: title="${addSheetReply.addSheet.properties.title}", sheetId=${addSheetReply.addSheet.properties.sheetId}`
+    );
+  }
+  console.log(
+    `[Sheets Export] batchUpdate succeeded for spreadsheetId=${spreadsheetId} | replies=${replies.length}`
+  );
+
+  // Read back spreadsheet metadata to verify actual tabs on Google Sheets
+  let sheetTabs: Array<{ sheetId: number; title: string }> | undefined;
+  try {
+    const verifyRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (verifyRes.ok) {
+      const verifyData = await verifyRes.json();
+      if (Array.isArray(verifyData?.sheets)) {
+        const parsedTabs: Array<{ sheetId: number; title: string }> = verifyData.sheets.map((s: any) => ({
+          sheetId: Number(s?.properties?.sheetId ?? 0),
+          title: String(s?.properties?.title ?? '')
+        }));
+        sheetTabs = parsedTabs;
+        console.log(`[Sheets Export] Read-back tabs for spreadsheetId=${spreadsheetId}:`, parsedTabs);
+
+        if (structuredReportCtx && replies.length > 0) {
+          const hasReportTab = parsedTabs.some((t) => t.title === (structuredReportCtx.sheetTitle || 'Lead Report'));
+          if (!hasReportTab) {
+            warningMessage = `Google Sheets metadata read-back did not include "${structuredReportCtx.sheetTitle || 'Lead Report'}".`;
+            console.warn(`[Sheets Export] ${warningMessage}`);
+          }
+        }
+      }
+    }
+  } catch (verifyErr: any) {
+    console.warn('[Sheets Export] Post-batchUpdate metadata read-back skipped:', verifyErr?.message || verifyErr);
+  }
+
+  return {
+    formattingApplied: !warningMessage,
+    formattingWarning: warningMessage,
+    sheetTabs,
+    batchUpdateRepliesCount: replies.length
+  };
 }
 
 export interface ExportToGoogleSheetOptions {
@@ -1908,11 +2031,14 @@ export async function exportLeadsToGoogleSheet(
     let sheetId = 0;
     let sheetTitle = 'Leads';
     let isNewSheet = false;
+    let existingLeadsRowCount = 1000;
+    let existingLeadsColumnCount = COLUMN_COUNT;
     let existingBandedRangeIds: number[] = [];
     let existingConditionalFormatCount = 0;
     let reportSheetId = 1001;
     let reportNeedsCreateSheet = true;
-    let reportExistingRowCount = 100;
+    let reportExistingRowCount = 1000;
+    let reportExistingColumnCount = STRUCTURED_COL_COUNT;
     let reportExistingBandedRangeIds: number[] = [];
     let reportExistingConditionalFormatCount = 0;
 
@@ -1973,6 +2099,8 @@ export async function exportLeadsToGoogleSheet(
           if (sheet?.properties) {
             sheetId = sheet.properties.sheetId ?? sheetId;
             sheetTitle = sheet.properties.title || sheetTitle;
+            existingLeadsRowCount = sheet.properties.gridProperties?.rowCount ?? existingLeadsRowCount;
+            existingLeadsColumnCount = sheet.properties.gridProperties?.columnCount ?? existingLeadsColumnCount;
           }
           if (Array.isArray(sheet?.bandedRanges)) {
             existingBandedRangeIds = sheet.bandedRanges
@@ -1987,7 +2115,8 @@ export async function exportLeadsToGoogleSheet(
           if (existingReportSheet?.properties) {
             reportNeedsCreateSheet = false;
             reportSheetId = existingReportSheet.properties.sheetId ?? reportSheetId;
-            reportExistingRowCount = existingReportSheet.properties.gridProperties?.rowCount ?? 100;
+            reportExistingRowCount = existingReportSheet.properties.gridProperties?.rowCount ?? 1000;
+            reportExistingColumnCount = existingReportSheet.properties.gridProperties?.columnCount ?? STRUCTURED_COL_COUNT;
             if (Array.isArray(existingReportSheet?.bandedRanges)) {
               reportExistingBandedRangeIds = existingReportSheet.bandedRanges
                 .map((b: any) => b?.bandedRangeId)
@@ -1997,11 +2126,16 @@ export async function exportLeadsToGoogleSheet(
               reportExistingConditionalFormatCount = existingReportSheet.conditionalFormats.length;
             }
           } else {
-            const maxSheetId = Math.max(
-              0,
-              ...getData.sheets.map((s: any) => Number(s?.properties?.sheetId ?? 0))
+            const usedSheetIds = new Set<number>(
+              getData.sheets
+                .map((s: any) => Number(s?.properties?.sheetId))
+                .filter((id: number) => Number.isInteger(id))
             );
-            reportSheetId = maxSheetId + 100;
+            let candidateSheetId = 1001;
+            while (usedSheetIds.has(candidateSheetId)) {
+              candidateSheetId++;
+            }
+            reportSheetId = candidateSheetId;
             reportNeedsCreateSheet = true;
           }
         }
@@ -2165,7 +2299,11 @@ export async function exportLeadsToGoogleSheet(
       }
     }
 
-    // Step 5: Apply Executive B2B Report Formatting & 4-Section Lead Report tab (non-fatal if formatting fails)
+    // Step 5: Apply Executive B2B Report Formatting & 4-Section Lead Report tab
+    let formattingApplied = false;
+    let formattingWarning: string | undefined;
+    let sheetTabs: Array<{ sheetId: number; title: string }> | undefined;
+
     try {
       const exportDateLabel = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
       const totalLeadsInSheet = existingDataRows.length + leadsToAdd.length;
@@ -2190,12 +2328,13 @@ export async function exportLeadsToGoogleSheet(
               leads: reportLeads,
               needsCreateSheet: reportNeedsCreateSheet,
               existingRowCount: reportExistingRowCount,
+              existingColumnCount: reportExistingColumnCount,
               existingBandedRangeIds: reportExistingBandedRangeIds,
               existingConditionalFormatCount: reportExistingConditionalFormatCount
             }
           : undefined;
 
-      await formatSpreadsheet(
+      const formatResult = await formatSpreadsheet(
         accessToken,
         spreadsheetId,
         {
@@ -2209,12 +2348,22 @@ export async function exportLeadsToGoogleSheet(
           dataStartRowIndex,
           allDataRowsForWidths: [...existingDataRows, ...valueRows],
           existingBandedRangeIds,
-          existingConditionalFormatCount
+          existingConditionalFormatCount,
+          existingRowCount: existingLeadsRowCount,
+          existingColumnCount: existingLeadsColumnCount
         },
         structuredCtx
       );
+      formattingApplied = formatResult.formattingApplied;
+      formattingWarning = formatResult.formattingWarning;
+      sheetTabs = formatResult.sheetTabs;
     } catch (formatErr: any) {
-      console.warn('[Export Formatting Warning] Lead data persisted safely, but report formatting failed:', formatErr?.message || formatErr);
+      formattingApplied = false;
+      formattingWarning = formatErr?.message || String(formatErr);
+      console.warn(
+        '[Export Formatting Warning] Lead data persisted safely, but report formatting failed:',
+        formattingWarning
+      );
     }
 
     return {
@@ -2226,6 +2375,9 @@ export async function exportLeadsToGoogleSheet(
       updatedRows: updatedRowsCount,
       skippedInvalidCount: validation.invalidLeads.length,
       validationWarnings: validation.validationWarnings.length > 0 ? validation.validationWarnings : undefined,
+      formattingApplied,
+      formattingWarning,
+      sheetTabs,
       message:
         validation.invalidLeads.length > 0
           ? `Export completed — ${leadsToAdd.length} leads added (${validation.invalidLeads.length} incomplete record(s) skipped).`

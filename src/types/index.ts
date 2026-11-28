@@ -328,6 +328,9 @@ export interface GoogleSheetExportResult {
   updatedRows?: number;
   skippedInvalidCount?: number;
   validationWarnings?: string[];
+  formattingApplied?: boolean;
+  formattingWarning?: string;
+  sheetTabs?: Array<{ sheetId: number; title: string }>;
 }
 
 export interface ProviderStatusInfo {

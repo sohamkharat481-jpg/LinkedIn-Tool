@@ -118,6 +118,7 @@ export default function App() {
   const [currentGenerationBatchId, setCurrentGenerationBatchId] = useState<string | null>(null);
   const [currentGeneratedLeads, setCurrentGeneratedLeads] = useState<LeadRecord[]>([]);
   const [customizedLeadIds, setCustomizedLeadIds] = useState<string[]>([]);
+  const [lastExportedSheetByClient, setLastExportedSheetByClient] = useState<Record<string, string>>({});
   const [leadSessionMeta, setLeadSessionMeta] = useState<
     Record<string, { generationBatchId?: string; createdAt?: string; customizedAt?: string; exportEligible?: boolean }>
   >({});
@@ -607,8 +608,13 @@ export default function App() {
         activeWorkspaceId={activeWorkspace?.id}
         activeClientId={activeClient?.id}
         currentUser={user}
+        existingSpreadsheetId={activeClient?.id ? lastExportedSheetByClient[activeClient.id] : undefined}
         onGoogleAuthSuccess={() => setIsGoogleConnected(true)}
-        onExportSuccess={async () => {}}
+        onExportSuccess={async (spreadsheetId) => {
+          if (activeClient?.id && spreadsheetId) {
+            setLastExportedSheetByClient((prev) => ({ ...prev, [activeClient.id]: spreadsheetId }));
+          }
+        }}
         isGoogleConnected={isGoogleConnected}
       />
     </div>

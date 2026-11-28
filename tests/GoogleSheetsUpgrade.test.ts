@@ -423,7 +423,7 @@ test('5. exportLeadsToGoogleSheet with filterOptions exports ONLY current eligib
     assert.equal(appendedValues.length, 1);
     assert.equal(appendedValues[0][0], 'Diet Divine Clinic');
 
-    // Confirm batchUpdate both formats 'Leads' (sheetId 0) and creates/formats 4-section 'Lead Report' (sheetId 100)
+    // Confirm batchUpdate both formats 'Leads' (sheetId 0) and creates/formats 4-section 'Lead Report'
     const addedReportSheet = batchUpdateRequests.find((r) => r.addSheet?.properties?.title === 'Lead Report');
     assert.ok(addedReportSheet, 'Must create 4-section Lead Report tab');
     const reportSheetId = addedReportSheet.addSheet.properties.sheetId;
@@ -432,6 +432,164 @@ test('5. exportLeadsToGoogleSheet with filterOptions exports ONLY current eligib
         (r) => r.setBasicFilter?.filter?.range?.sheetId === reportSheetId && r.setBasicFilter.filter.range.endColumnIndex === 20
       ),
       'Must enable filter on Lead Report headers'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('6. All Google Sheets API v4 batchUpdate integer fields (fontSize, pixelSize, sheetId, indices) are valid int32 and read-back confirms Leads + Lead Report tabs', async () => {
+  const { buildSpreadsheetReportRequests, buildLeadExportRow } = await import('../src/services/sheetsExport');
+
+  const sampleLead = makeLead({
+    id: 'schema-1',
+    companyName: 'Diet Divine',
+    businessWebsite: 'https://dietdivine.co.in',
+    businessEmail: 'care@dietdivine.co.in',
+    businessPhone: '+91 98200 11223',
+    instagramProfileUrl: 'https://www.instagram.com/dietdivine/',
+    instagramVerificationStatus: 'Verified',
+    linkedInProfileUrl: 'https://www.linkedin.com/company/diet-divine',
+    linkedInVerificationStatus: 'VERIFIED'
+  });
+
+  const leadsRow = buildLeadExportRow(sampleLead, 'sheets');
+  const combined = [
+    ...buildSpreadsheetReportRequests({
+      sheetId: 0,
+      sheetTitle: 'Leads',
+      clientName: 'Schema Check Client',
+      totalLeadsInSheet: 1,
+      exportDateLabel: '2026-11-28 12:30 UTC',
+      needsBannerInsert: true,
+      dataRowsForFormatting: [leadsRow],
+      dataStartRowIndex: 5,
+      allDataRowsForWidths: [leadsRow]
+    }),
+    ...buildStructuredReportRequests({
+      sheetId: 1001,
+      sheetTitle: 'Lead Report',
+      clientName: 'Schema Check Client',
+      exportModeLabel: 'Current Generated Leads',
+      exportDateLabel: '2026-11-28 12:30 UTC',
+      leads: [sampleLead],
+      needsCreateSheet: true
+    })
+  ];
+
+  const INT32_FIELDS = new Set([
+    'fontSize',
+    'pixelSize',
+    'rowCount',
+    'columnCount',
+    'frozenRowCount',
+    'sheetId',
+    'index',
+    'startRowIndex',
+    'endRowIndex',
+    'startColumnIndex',
+    'endColumnIndex',
+    'top',
+    'bottom',
+    'left',
+    'right'
+  ]);
+
+  function assertValidInt32Fields(node: any, path = 'root') {
+    if (Array.isArray(node)) {
+      node.forEach((item, idx) => assertValidInt32Fields(item, `${path}[${idx}]`));
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (const [key, val] of Object.entries(node)) {
+        // Ignore border objects whose keys are top/bottom/left/right
+        const isPaddingScalar = INT32_FIELDS.has(key) && typeof val === 'number';
+        if (isPaddingScalar) {
+          assert.ok(
+            Number.isInteger(val) && val >= -2147483648 && val <= 2147483647,
+            `Google Sheets API v4 field "${path}.${key}" must be int32, got ${val}`
+          );
+        }
+        assertValidInt32Fields(val, `${path}.${key}`);
+      }
+    }
+  }
+
+  assertValidInt32Fields(combined);
+
+  // Also test high existing sheetId (near int32 max) doesn't overflow AND post-batchUpdate read-back reports both tabs
+  const originalFetch = globalThis.fetch;
+  let capturedAddSheetId = 0;
+  let getCount = 0;
+  let appendedRows: any[][] = [];
+
+  try {
+    globalThis.fetch = (async (url: any, init?: any) => {
+      const urlStr = String(url);
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (urlStr.endsWith('/spreadsheets/sheet-high-id') && method === 'GET') {
+        getCount++;
+        if (getCount === 1) {
+          return new Response(
+            JSON.stringify({
+              spreadsheetId: 'sheet-high-id',
+              sheets: [{ properties: { sheetId: 2147483640, title: 'Leads' } }]
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            spreadsheetId: 'sheet-high-id',
+            sheets: [
+              { properties: { sheetId: 2147483640, title: 'Leads' } },
+              { properties: { sheetId: capturedAddSheetId, title: 'Lead Report' } }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      if (urlStr.includes('/values/Leads!A:Y') && method === 'GET') {
+        return new Response(
+          JSON.stringify({ range: 'Leads!A1:Y2', values: [HEADERS, ...appendedRows] }),
+          { status: 200 }
+        );
+      }
+      if (urlStr.includes(':append')) {
+        appendedRows = JSON.parse(init.body).values;
+        return new Response(JSON.stringify({ updates: { updatedRows: appendedRows.length } }), { status: 200 });
+      }
+      if (urlStr.includes(':batchUpdate')) {
+        const reqs = JSON.parse(init.body).requests;
+        const addReq = reqs.find((r: any) => r.addSheet);
+        capturedAddSheetId = addReq.addSheet.properties.sheetId;
+        assert.ok(capturedAddSheetId > 0 && capturedAddSheetId <= 2147483647, 'reportSheetId must stay inside int32 range');
+        return new Response(
+          JSON.stringify({
+            spreadsheetId: 'sheet-high-id',
+            replies: reqs.map((r: any) =>
+              r.addSheet ? { addSheet: { properties: { sheetId: capturedAddSheetId, title: 'Lead Report' } } } : {}
+            )
+          }),
+          { status: 200 }
+        );
+      }
+      return originalFetch(url, init);
+    }) as any;
+
+    const res = await exportLeadsToGoogleSheet(
+      'ya29.valid-test-token',
+      'High ID Client',
+      [sampleLead],
+      'sheet-high-id'
+    );
+
+    assert.equal(res.success, true);
+    assert.equal(res.formattingApplied, true);
+    assert.deepEqual(
+      res.sheetTabs?.map((t) => t.title),
+      ['Leads', 'Lead Report']
     );
   } finally {
     globalThis.fetch = originalFetch;
