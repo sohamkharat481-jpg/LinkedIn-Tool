@@ -254,15 +254,20 @@ apiRouter.post('/analyze-profile', async (req: Request, res: Response) => {
 apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
   try {
     const lead = req.body.lead || req.body;
-    if (!lead || !lead.fullName) {
-      res.status(400).json({ error: 'Lead data with fullName is required for Instagram discovery.' });
+    const resolvedFullName =
+      (typeof lead?.fullName === 'string' && lead.fullName.trim()) ||
+      (typeof lead?.companyName === 'string' && lead.companyName.trim()) ||
+      (typeof lead?.businessWebsite === 'string' && lead.businessWebsite.trim()) ||
+      '';
+    if (!lead || !resolvedFullName) {
+      res.status(400).json({ error: 'Lead data with fullName, companyName, or businessWebsite is required for Instagram discovery.' });
       return;
     }
 
     const { InstagramDiscoveryService } = await import('./instagramDiscoveryService');
     const result = await InstagramDiscoveryService.discoverForLead({
       leadId: lead.id,
-      fullName: lead.fullName,
+      fullName: resolvedFullName,
       companyName: lead.companyName,
       businessWebsite: lead.businessWebsite,
       profileUrl: lead.profileUrl,

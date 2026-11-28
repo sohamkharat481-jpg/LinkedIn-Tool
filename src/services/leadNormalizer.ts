@@ -156,6 +156,23 @@ export function isOfficialBusinessWebsiteUrl(url: unknown): url is string {
 }
 
 /**
+ * Normalizes a business website string (including bare hostnames such as "dietdivine.co.in")
+ * into a safe https:// or http:// official website URL, returning undefined for unsafe schemes
+ * or excluded social/directory/SSRF hosts.
+ */
+export function normalizeOfficialWebsiteUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return undefined;
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!isOfficialBusinessWebsiteUrl(candidate)) return undefined;
+  return candidate;
+}
+
+/**
  * Returns true when a URL points to a genuine subpage likely to host contact
  * or leadership info rather than just a bare domain root homepage or app/blog directory.
  */
@@ -239,6 +256,34 @@ export function normalizeInstagramProfileUrl(rawUrl: unknown, usernameHint?: str
   }
   const cleanHint = sanitizeInstagramUsername(usernameHint);
   return cleanHint ? `https://www.instagram.com/${cleanHint}/` : undefined;
+}
+
+export function isVerifiedInstagramStatus(status: unknown): boolean {
+  return status === 'Verified' || status === 'Source Confirmed';
+}
+
+/**
+ * Returns a canonical https://www.instagram.com/<handle>/ URL ONLY when the profile
+ * is verified/source-confirmed and not a 404 on Instagram.com. Never fabricates URLs.
+ */
+export function getSafeVerifiedInstagramUrl(record: {
+  instagramProfileUrl?: unknown;
+  instagramUsername?: unknown;
+  instagramVerificationStatus?: unknown;
+  instagramPlatformStatus?: unknown;
+}): string | undefined {
+  if (!isVerifiedInstagramStatus(record?.instagramVerificationStatus)) {
+    return undefined;
+  }
+  if (record?.instagramPlatformStatus === 'Not Found (404)') {
+    return undefined;
+  }
+  const cleanUsername = sanitizeInstagramUsername(record?.instagramUsername);
+  const safeUrl = normalizeInstagramProfileUrl(record?.instagramProfileUrl, cleanUsername);
+  if (!safeUrl || !safeUrl.startsWith('https://www.instagram.com/')) {
+    return undefined;
+  }
+  return safeUrl;
 }
 
 function pickUrlArray(...candidates: unknown[]): string[] | undefined {

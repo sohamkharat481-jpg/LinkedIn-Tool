@@ -23,9 +23,13 @@ import {
 } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
 import {
+  buildMergedEnrichmentUpdate,
+  discoverLeadInstagramProfile,
+  InstagramEnrichmentNotice
+} from '../services/instagramProfileActions';
+import {
   hasVerifiedContactEvidence,
-  isGenuineContactPageUrl,
-  isOfficialBusinessWebsiteUrl
+  normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 
 interface LeadsTableViewProps {
@@ -103,7 +107,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
   const [discoveringInstagramIds, setDiscoveringInstagramIds] = useState<Set<string>>(new Set());
   const [batchDiscovering, setBatchDiscovering] = useState<boolean>(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
-  const [enrichmentNotice, setEnrichmentNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [enrichmentNotice, setEnrichmentNotice] = useState<InstagramEnrichmentNotice | null>(null);
   const [editingInstagramLead, setEditingInstagramLead] = useState<LeadRecord | null>(null);
   const [instagramFormUsername, setInstagramFormUsername] = useState<string>('');
   const [instagramFormStatus, setInstagramFormStatus] = useState<InstagramVerificationStatus>('Verified');
@@ -219,111 +223,26 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
     }
   };
 
-  const buildMergedEnrichmentUpdate = (lead: LeadRecord, result: any) => {
-    const isLookupFailed = result?.instagramVerificationStatus === 'Lookup Failed';
-    const keepExistingInstagram = Boolean(lead.instagramUsername) && (isLookupFailed || !result?.instagramUsername);
-
-    const businessEmail = lead.businessEmail || result?.discoveredEmail || result?.businessEmail;
-    const businessPhone = lead.businessPhone || result?.discoveredPhone || result?.businessPhone;
-    const candidateWebsite = lead.businessWebsite || result?.businessWebsite;
-    const businessWebsite = isOfficialBusinessWebsiteUrl(candidateWebsite) ? candidateWebsite : undefined;
-    const contactPerson = lead.contactPerson || result?.contactPerson;
-    const candidateContactPage =
-      (isGenuineContactPageUrl(lead.contactPageUrl) ? lead.contactPageUrl : undefined) ||
-      (isGenuineContactPageUrl(result?.contactPageUrl) ? result?.contactPageUrl : undefined) ||
-      (isGenuineContactPageUrl(result?.sourcePageUrl) ? result?.sourcePageUrl : undefined);
-    const contactPageUrl = candidateContactPage;
-    const businessAddress = lead.businessAddress || result?.discoveredAddress || result?.businessAddress;
-    const businessCity = lead.businessCity || result?.discoveredCity || result?.businessCity;
-    const businessCountry = lead.businessCountry || result?.discoveredCountry || result?.businessCountry;
-    const linkedInProfileUrl = lead.linkedInProfileUrl || result?.discoveredLinkedInUrl || result?.linkedInProfileUrl;
-    const otherSocialUrls = Array.from(
-      new Set([...(lead.otherSocialUrls || []), ...(result?.otherSocialUrls || [])].filter(Boolean))
-    );
-
-    const hasAnyContact = hasVerifiedContactEvidence({
-      businessEmail,
-      businessPhone,
-      contactPerson,
-      contactPageUrl
-    });
-
-    const resolvedContactStatus = hasAnyContact
-      ? 'Available'
-      : result?.contactVerificationStatus && result.contactVerificationStatus !== 'Available'
-      ? result.contactVerificationStatus
-      : lead.contactVerificationStatus && lead.contactVerificationStatus !== 'Available'
-      ? lead.contactVerificationStatus
-      : businessWebsite
-      ? 'Not found'
-      : 'Not listed';
-
-    return {
-      instagramUsername: keepExistingInstagram ? lead.instagramUsername : result?.instagramUsername,
-      instagramProfileUrl: keepExistingInstagram ? lead.instagramProfileUrl : result?.instagramProfileUrl,
-      instagramVerificationStatus:
-        keepExistingInstagram && !isLookupFailed
-          ? lead.instagramVerificationStatus
-          : result?.instagramVerificationStatus,
-      instagramSourceStatus:
-        keepExistingInstagram && !isLookupFailed
-          ? lead.instagramSourceStatus
-          : result?.instagramSourceStatus || lead.instagramSourceStatus,
-      instagramPlatformStatus:
-        keepExistingInstagram && !isLookupFailed
-          ? lead.instagramPlatformStatus
-          : result?.instagramPlatformStatus || lead.instagramPlatformStatus,
-      instagramPlatformCheckedAt: result?.instagramPlatformCheckedAt || lead.instagramPlatformCheckedAt,
-      instagramVerificationEvidence: result?.instagramVerificationEvidence || lead.instagramVerificationEvidence,
-      instagramDiscoverySource:
-        keepExistingInstagram && !isLookupFailed
-          ? lead.instagramDiscoverySource
-          : result?.instagramDiscoverySource || lead.instagramDiscoverySource,
-      instagramLastCheckedAt: result?.instagramLastCheckedAt || lead.instagramLastCheckedAt,
-      businessEmail,
-      businessPhone,
-      businessWebsite,
-      contactPerson,
-      contactPageUrl,
-      businessAddress,
-      businessCity,
-      businessCountry,
-      linkedInProfileUrl,
-      otherSocialUrls: otherSocialUrls.length > 0 ? otherSocialUrls : undefined,
-      contactSource: contactPageUrl || lead.contactSource || result?.enrichmentSource,
-      contactVerificationStatus: resolvedContactStatus,
-      enrichmentSource: result?.enrichmentSource || lead.enrichmentSource,
-      enrichedAt: result?.enrichedAt || lead.enrichedAt
-    };
-  };
-
   const handleDiscoverInstagram = async (lead: LeadRecord) => {
-    if (!onUpdateInstagram) return;
     setDiscoveringInstagramIds((prev) => new Set(prev).add(lead.id));
     setEnrichmentNotice(null);
 
     try {
-      const response = await fetch(apiUrl('/api/discover-instagram'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lead })
+      const outcome = await discoverLeadInstagramProfile({
+        lead,
+        persistEnrichment: onUpdateInstagram
+          ? async (leadId, mergedUpdate) => {
+              await onUpdateInstagram(leadId, mergedUpdate);
+            }
+          : undefined
       });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.success || !data.result) {
-        throw new Error(data.error || `Enrichment lookup returned status ${response.status}`);
-      }
-
-      await onUpdateInstagram(lead.id, buildMergedEnrichmentUpdate(lead, data.result));
-      setEnrichmentNotice({
-        type: 'success',
-        message: `Enrichment persisted for ${lead.fullName}.`
-      });
+      setEnrichmentNotice(outcome.notice);
     } catch (err: any) {
       console.error('Failed to discover/persist enrichment for lead:', err);
+      const displayName = lead.companyName?.trim() || lead.fullName?.trim() || 'this business';
       setEnrichmentNotice({
         type: 'error',
-        message: err?.message || `Failed to enrich or persist data for ${lead.fullName}.`
+        message: err?.message || `Failed to enrich or persist data for ${displayName}.`
       });
     } finally {
       setDiscoveringInstagramIds((prev) => {
@@ -622,10 +541,25 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
           className={`mx-4 px-3.5 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
             enrichmentNotice.type === 'error'
               ? 'bg-red-50 border-red-200 text-red-800'
+              : enrichmentNotice.type === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <span>{enrichmentNotice.message}</span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span>{enrichmentNotice.message}</span>
+            {enrichmentNotice.actionUrl && (
+              <a
+                href={enrichmentNotice.actionUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-bold underline text-pink-700 hover:text-pink-800"
+              >
+                <span>{enrichmentNotice.actionLabel || 'Open Profile'}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setEnrichmentNotice(null)}
@@ -760,33 +694,37 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
                     {/* Official Website */}
                     <td className="py-3 px-4 text-gray-600">
-                      {lead.businessWebsite && /^https?:\/\//i.test(lead.businessWebsite) ? (
-                        <div className="space-y-0.5">
-                          <a
-                            href={lead.businessWebsite}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-blue-600 hover:underline flex items-center gap-1 max-w-[150px] truncate"
-                            title={lead.businessWebsite}
-                          >
-                            <Globe className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{lead.businessWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
-                          </a>
-                          {lead.contactPageUrl && /^https?:\/\//i.test(lead.contactPageUrl) && lead.contactPageUrl !== lead.businessWebsite && (
+                      {(() => {
+                        const normalizedWebsite = normalizeOfficialWebsiteUrl(lead.businessWebsite);
+                        if (!normalizedWebsite) {
+                          return <span className="text-gray-400 italic">None on record</span>;
+                        }
+                        return (
+                          <div className="space-y-0.5">
                             <a
-                              href={lead.contactPageUrl}
+                              href={normalizedWebsite}
                               target="_blank"
                               rel="noreferrer"
-                              className="text-[10px] text-slate-500 hover:text-blue-600 hover:underline block max-w-[150px] truncate"
-                              title={lead.contactPageUrl}
+                              className="text-blue-600 hover:underline flex items-center gap-1 max-w-[150px] truncate"
+                              title={normalizedWebsite}
                             >
-                              Contact Page
+                              <Globe className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{normalizedWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
                             </a>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-gray-400 italic">None on record</span>
-                      )}
+                            {lead.contactPageUrl && /^https?:\/\//i.test(lead.contactPageUrl) && lead.contactPageUrl !== normalizedWebsite && (
+                              <a
+                                href={lead.contactPageUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[10px] text-slate-500 hover:text-blue-600 hover:underline block max-w-[150px] truncate"
+                                title={lead.contactPageUrl}
+                              >
+                                Contact Page
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Public Business Email & Contact Person */}
@@ -863,7 +801,10 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                               ) : lead.instagramVerificationStatus === 'Needs Review' ? (
                                 <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
                               ) : null}
-                              {lead.instagramVerificationStatus || 'Source Confirmed'}
+                              {lead.instagramVerificationStatus === 'Needs Review' ||
+                              lead.instagramVerificationStatus === 'Unverified'
+                                ? 'Needs verification'
+                                : lead.instagramVerificationStatus || 'Source Confirmed'}
                             </span>
                             {lead.instagramPlatformStatus && (
                               <span
@@ -899,8 +840,8 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                         </div>
                       ) : lead.instagramVerificationStatus === 'Not Found' ? (
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] font-semibold text-gray-500 bg-gray-100 border border-gray-200 px-1.5 py-0.5 rounded">
-                            Not listed
+                          <span className="text-[10px] font-semibold text-gray-600 bg-gray-100 border border-gray-200 px-1.5 py-0.5 rounded">
+                            Profile not found
                           </span>
                           <button
                             type="button"
@@ -919,7 +860,12 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {lead.instagramVerificationStatus === 'Lookup Failed' && (
+                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                              Needs verification
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleDiscoverInstagram(lead)}

@@ -22,7 +22,7 @@ import {
     normalizeLeadRecord,
     isGenuineLinkedInProfileUrl,
     isGenuineContactPageUrl,
-    isOfficialBusinessWebsiteUrl,
+    normalizeOfficialWebsiteUrl,
     hasVerifiedContactEvidence,
     isValidHttpUrl,
     sanitizeInstagramUsername,
@@ -903,7 +903,7 @@ dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Resp
                 if (minimal) return coreBase;
 
                 const rawCandidateWebsite = firstNonEmpty(l.business_website, l.businessWebsite, l.website, existingRow.business_website);
-                const resolvedWebsite = isOfficialBusinessWebsiteUrl(rawCandidateWebsite) ? String(rawCandidateWebsite).trim() : null;
+                const resolvedWebsite = normalizeOfficialWebsiteUrl(rawCandidateWebsite) || null;
                 const resolvedEmail = firstNonEmpty(l.business_email, l.businessEmail, l.discoveredEmail, l.email, existingRow.business_email);
                 const resolvedPhone = firstNonEmpty(l.business_phone, l.businessPhone, l.discoveredPhone, l.phone, existingRow.business_phone);
                 const resolvedAddress = firstNonEmpty(l.business_address, l.businessAddress, l.discoveredAddress, existingRow.business_address);
@@ -1260,8 +1260,9 @@ export const buildEnrichmentUpdatePayload = (
     assignMerged('business_email', src.business_email, src.businessEmail, src.discoveredEmail, src.email);
     assignMerged('business_phone', src.business_phone, src.businessPhone, src.discoveredPhone, src.phone);
     const candidateWebsite = pickNonEmptyVal(src.business_website, src.businessWebsite, src.website, prev.business_website);
-    if (isOfficialBusinessWebsiteUrl(candidateWebsite)) {
-        update.business_website = String(candidateWebsite).trim();
+    const normalizedWebsite = normalizeOfficialWebsiteUrl(candidateWebsite);
+    if (normalizedWebsite) {
+        update.business_website = normalizedWebsite;
     }
     assignMerged('business_address', src.business_address, src.businessAddress, src.discoveredAddress);
     assignMerged('business_city', src.business_city, src.businessCity, src.discoveredCity);

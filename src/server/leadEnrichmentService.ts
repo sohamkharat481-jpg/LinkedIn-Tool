@@ -18,7 +18,8 @@ import {
   isGenuineContactPageUrl,
   isGenuineLinkedInProfileUrl,
   isOfficialBusinessWebsiteUrl,
-  isValidHttpUrl
+  isValidHttpUrl,
+  normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 
 export interface EnrichmentBatchOptions {
@@ -38,8 +39,8 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
   const isLookupFailed = enrichment.instagramVerificationStatus === 'Lookup Failed';
 
   const nextWebsite =
-    (isOfficialBusinessWebsiteUrl(lead.businessWebsite) ? lead.businessWebsite : undefined) ||
-    (isOfficialBusinessWebsiteUrl(enrichment.businessWebsite) ? enrichment.businessWebsite : undefined);
+    normalizeOfficialWebsiteUrl(lead.businessWebsite) ||
+    normalizeOfficialWebsiteUrl(enrichment.businessWebsite);
   const nextEmail = lead.businessEmail || enrichment.discoveredEmail;
   const nextPhone = lead.businessPhone || enrichment.discoveredPhone;
   const nextContactPerson = lead.contactPerson || enrichment.contactPerson;
@@ -160,7 +161,7 @@ export class LeadEnrichmentService {
     const resolutionIndices: number[] = [];
     for (let i = 0; i < output.length; i++) {
       const l = output[i];
-      const hasWebsite = Boolean(l.businessWebsite && isOfficialBusinessWebsiteUrl(l.businessWebsite));
+      const hasWebsite = Boolean(normalizeOfficialWebsiteUrl(l.businessWebsite));
       const hasResolvableIdentity =
         Boolean(l.profileUrl && /Q\d+/i.test(l.profileUrl)) ||
         Boolean(l.companyName && l.companyName.trim().length >= 2);

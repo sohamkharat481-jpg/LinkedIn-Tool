@@ -17,7 +17,8 @@ import {
 import {
   hasVerifiedContactEvidence,
   isGenuineContactPageUrl,
-  isOfficialBusinessWebsiteUrl
+  isOfficialBusinessWebsiteUrl,
+  normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 import { WebsiteDiscoveryService } from './websiteDiscoveryService';
 
@@ -115,7 +116,7 @@ export class InstagramDiscoveryService {
     const shouldCheckPlatform = options.checkPlatform !== false;
 
     const rawExistingWebsite = target.businessWebsite?.trim();
-    let officialWebsite = isOfficialBusinessWebsiteUrl(rawExistingWebsite) ? rawExistingWebsite : undefined;
+    let officialWebsite = normalizeOfficialWebsiteUrl(rawExistingWebsite);
     let websiteDiscoverySource = officialWebsite ? 'Provided Business Website' : '';
     let resolvedCompanyName = target.companyName?.trim();
     let enwikiTitle: string | undefined;
@@ -274,7 +275,11 @@ export class InstagramDiscoveryService {
             details: 'Not checked directly against Instagram.com'
           };
       const combinedStatus: InstagramVerificationStatus =
-        platformCheck.status === 'Platform Verified' ? 'Verified' : 'Source Confirmed';
+        platformCheck.status === 'Not Found (404)'
+          ? 'Needs Review'
+          : platformCheck.status === 'Platform Verified'
+          ? 'Verified'
+          : 'Source Confirmed';
 
       return {
         instagramUsername: wikidataInsta.username,
@@ -322,7 +327,9 @@ export class InstagramDiscoveryService {
             };
 
         const combinedStatus: InstagramVerificationStatus =
-          ownership.status === 'Source Confirmed'
+          platformCheck.status === 'Not Found (404)'
+            ? 'Needs Review'
+            : ownership.status === 'Source Confirmed'
             ? platformCheck.status === 'Platform Verified'
               ? 'Verified'
               : 'Source Confirmed'

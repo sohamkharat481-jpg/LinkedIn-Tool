@@ -13,8 +13,8 @@ import crypto from 'node:crypto';
 import { RawLead } from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import {
-  isOfficialBusinessWebsiteUrl,
-  isValidHttpUrl
+  isValidHttpUrl,
+  normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 import {
   EnrichmentBatchOptions,
@@ -354,10 +354,7 @@ export class SalesPilotMapsProvider {
           cleanOptionalString(item.officialWebsite) ||
           cleanOptionalString(item.url);
 
-        const validatedWebsite =
-          rawWebsite && isValidHttpUrl(rawWebsite) && isOfficialBusinessWebsiteUrl(rawWebsite)
-            ? rawWebsite
-            : undefined;
+        const validatedWebsite = rawWebsite ? normalizeOfficialWebsiteUrl(rawWebsite) : undefined;
 
         const sourceReference =
           cleanOptionalString(item.sourceReference) ||
