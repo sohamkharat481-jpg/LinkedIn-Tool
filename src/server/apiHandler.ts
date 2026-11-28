@@ -444,7 +444,9 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       city: params.city ? String(params.city) : undefined,
       radiusMeters: params.radiusMeters !== undefined ? Number(params.radiusMeters) : undefined,
       maxResults: params.maxResults !== undefined ? Number(params.maxResults) : undefined,
-      enrichContacts: params.enrichContacts !== false
+      enrichContacts: params.enrichContacts !== false,
+      minInstagramFollowers: params.minInstagramFollowers !== undefined && params.minInstagramFollowers !== '' ? Number(params.minInstagramFollowers) : undefined,
+      maxInstagramFollowers: params.maxInstagramFollowers !== undefined && params.maxInstagramFollowers !== '' ? Number(params.maxInstagramFollowers) : undefined
     });
 
     res.json({

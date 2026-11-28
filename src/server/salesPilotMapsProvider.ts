@@ -35,6 +35,8 @@ export interface SalesPilotMapsSearchParams {
   radiusMeters?: number;
   maxResults?: number;
   enrichContacts?: boolean;
+  minInstagramFollowers?: number;
+  maxInstagramFollowers?: number;
 }
 
 export interface SalesPilotBusinessRecord {
@@ -498,7 +500,16 @@ export class SalesPilotMapsProvider {
   ): Promise<SalesPilotDiscoveryPipelineResult> {
     const businesses = await this.searchBusinesses(params);
     const rawLeads = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
-    const deduped = filterAndDeduplicateLeads(rawLeads);
+    const deduped = filterAndDeduplicateLeads(rawLeads, {
+      minInstagramFollowers: params.minInstagramFollowers,
+      maxInstagramFollowers: params.maxInstagramFollowers,
+      jobTitles: [],
+      industry: [],
+      country: params.country,
+      seniority: [],
+      companySize: [],
+      maxLeads: params.maxResults || 50
+    });
 
     const shouldEnrich = params.enrichContacts !== false;
     const enrichedLeads = shouldEnrich

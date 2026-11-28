@@ -107,6 +107,8 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [bizRadiusMeters, setBizRadiusMeters] = useState<string>('5000');
   const [bizMaxResults, setBizMaxResults] = useState<number>(20);
   const [bizEnrichContacts, setBizEnrichContacts] = useState<boolean>(true);
+  const [bizMinFollowers, setBizMinFollowers] = useState<string | number>('');
+  const [bizMaxFollowers, setBizMaxFollowers] = useState<string | number>('');
 
   // LinkedIn Profile Mode state
   const [clientProfileUrl, setClientProfileUrl] = useState('');
@@ -320,6 +322,13 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       return;
     }
 
+    const minVal = bizMinFollowers !== '' ? Number(bizMinFollowers) : undefined;
+    const maxVal = bizMaxFollowers !== '' ? Number(bizMaxFollowers) : undefined;
+    if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
+      setSearchError('Minimum followers cannot be greater than maximum followers.');
+      return;
+    }
+
     setIsSearching(true);
     setSearchError(null);
     setSearchResultSummary(null);
@@ -332,7 +341,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       city: bizCity.trim() || undefined,
       radiusMeters: bizRadiusMeters.trim() ? Number(bizRadiusMeters) : undefined,
       maxResults: Math.min(Math.max(Number(bizMaxResults) || 20, 1), 50),
-      enrichContacts: bizEnrichContacts
+      enrichContacts: bizEnrichContacts,
+      minInstagramFollowers: minVal,
+      maxInstagramFollowers: maxVal
     };
 
     try {
@@ -626,6 +637,82 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             />
             Enrich discovered websites for public business email, Instagram profile, and LinkedIn profile (preserves independent verification statuses)
           </label>
+
+          {/* Mandatory Contact Requirements Section */}
+          <div className="bg-emerald-50/60 border border-emerald-200 p-4 rounded-2xl space-y-2">
+            <div className="flex items-center gap-2 text-emerald-900 font-bold text-xs uppercase tracking-wider">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              Mandatory Contact Requirements (Enforced)
+            </div>
+            <p className="text-xs text-emerald-700">
+              Every qualified business lead must have all three mandatory contact fields verified. Incomplete records are strictly excluded.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-emerald-100 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Business Email — Required</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-emerald-100 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Business Phone — Required</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-emerald-100 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Official Website — Required</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Instagram Audience Size Filter Card */}
+          <div className="bg-gradient-to-r from-pink-50/70 to-purple-50/70 border border-pink-200 p-4 rounded-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
+                  Instagram Audience Size
+                </span>
+                <span className="text-[11px] text-gray-600">
+                  Filter discovered business leads by verified Instagram follower range (Optional).
+                </span>
+              </div>
+              {(bizMinFollowers !== '' || bizMaxFollowers !== '') && (
+                <button
+                  type="button"
+                  onClick={() => { setBizMinFollowers(''); setBizMaxFollowers(''); }}
+                  className="text-[11px] font-semibold text-pink-700 hover:text-pink-900 cursor-pointer"
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
+                  Minimum Followers
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 500"
+                  value={bizMinFollowers}
+                  onChange={(e) => setBizMinFollowers(e.target.value)}
+                  className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
+                  Maximum Followers
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 20000"
+                  value={bizMaxFollowers}
+                  onChange={(e) => setBizMaxFollowers(e.target.value)}
+                  className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                />
+              </div>
+            </div>
+          </div>
 
           {searchError && (
             <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 font-medium flex items-start gap-2">
