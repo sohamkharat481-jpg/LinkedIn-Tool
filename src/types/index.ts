@@ -101,6 +101,8 @@ export interface RawLead {
   dateOfBirth?: string;
   entityPeriod?: EntityPeriod;
   activeEvidence?: string;
+  instagramFollowers?: number;
+  id?: string;
 }
 
 export type InstagramSourceStatus =
@@ -315,6 +317,12 @@ export interface DeduplicationResult {
   duplicatePeopleRemoved: number;
   duplicateBusinessesRemoved: number;
   totalDuplicatesRemoved: number;
+  totalBusinessesDiscovered?: number;
+  leadsMeetingMandatoryRequirements?: number;
+  excludedMissingEmail?: number;
+  excludedMissingPhone?: number;
+  excludedMissingWebsite?: number;
+  excludedInstagramFollowers?: number;
   finalUniqueLeads: RawLead[];
 }
 

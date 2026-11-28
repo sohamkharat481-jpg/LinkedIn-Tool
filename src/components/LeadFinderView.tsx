@@ -956,7 +956,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             </div>
           </div>
 
-          {/* Section 2b: Company Name & Instagram Follower Range */}
+          {/* Section 2b: Company Name & Instagram Audience Size Filter Card */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-gray-100">
             <div>
               <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
@@ -971,30 +971,52 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
-                Min Instagram Followers (Optional)
-              </label>
-              <input
-                type="number"
-                placeholder="e.g. 1000"
-                value={minFollowers}
-                onChange={(e) => setMinFollowers(e.target.value)}
-                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
-                Max Instagram Followers (Optional)
-              </label>
-              <input
-                type="number"
-                placeholder="e.g. 50000"
-                value={maxFollowers}
-                onChange={(e) => setMaxFollowers(e.target.value)}
-                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              />
+            <div className="md:col-span-2 bg-gradient-to-r from-pink-50/60 to-purple-50/60 border border-pink-200/80 p-4 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
+                    Instagram Audience Size
+                  </span>
+                  <span className="text-[11px] text-gray-600">
+                    Filter discovered business leads by verified Instagram follower range.
+                  </span>
+                </div>
+                {(minFollowers !== '' || maxFollowers !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => { setMinFollowers(''); setMaxFollowers(''); }}
+                    className="text-[11px] font-semibold text-pink-700 hover:text-pink-900 cursor-pointer"
+                  >
+                    Clear Range
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
+                    Minimum Followers
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="e.g. 500"
+                    value={minFollowers}
+                    onChange={(e) => setMinFollowers(e.target.value)}
+                    className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
+                    Maximum Followers
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="e.g. 20000"
+                    value={maxFollowers}
+                    onChange={(e) => setMaxFollowers(e.target.value)}
+                    className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                  />
+                </div>
+              </div>
             </div>
           </div>
 

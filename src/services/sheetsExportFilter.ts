@@ -1,5 +1,5 @@
-import { ExportSelectionMode, LeadRecord } from '../types';
-import { normalizeProfileUrl } from './deduplication';
+import { ExportSelectionMode, LeadRecord, RawLead } from '../types';
+import { normalizeProfileUrl, hasValidMandatoryContactInfo } from './deduplication';
 import {
   isGenuineLinkedInProfileUrl,
   isValidHttpUrl,
@@ -165,6 +165,12 @@ export function filterEligibleLeadsForExport(input: ExportFilterInput): ExportFi
     }
 
     const lead = normalizeLeadRecord(rawLead as Record<string, any>);
+
+    const contactCheck = hasValidMandatoryContactInfo(lead as RawLead);
+    if (!contactCheck.valid) {
+      excludedOldCrmCount++;
+      continue;
+    }
 
     // Workspace isolation check
     if (activeWorkspaceId && lead.workspaceId && lead.workspaceId !== activeWorkspaceId) {

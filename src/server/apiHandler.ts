@@ -135,7 +135,7 @@ const executeLeadSearch = async (
 
   try {
     const rawCandidates: RawLead[] = await ServerLeadProviderService.fetchCandidateLeads(filters);
-    const dedupeResult = filterAndDeduplicateLeads(rawCandidates);
+    const dedupeResult = filterAndDeduplicateLeads(rawCandidates, filters);
 
     // Enrich discovered leads that have official websites with contact & Instagram data (bounded time/concurrency)
     const { LeadEnrichmentService } = await import('./leadEnrichmentService');
@@ -165,18 +165,32 @@ const executeLeadSearch = async (
           duplicatePeopleRemoved: dedupeResult.duplicatePeopleRemoved,
           duplicateBusinessesRemoved: dedupeResult.duplicateBusinessesRemoved,
           totalDuplicatesRemoved: dedupeResult.totalDuplicatesRemoved,
-          finalLeadCount: enrichedLeads.length
+          finalLeadCount: enrichedLeads.length,
+          totalBusinessesDiscovered: dedupeResult.totalBusinessesDiscovered,
+          leadsMeetingMandatoryRequirements: dedupeResult.leadsMeetingMandatoryRequirements,
+          excludedMissingEmail: dedupeResult.excludedMissingEmail,
+          excludedMissingPhone: dedupeResult.excludedMissingPhone,
+          excludedMissingWebsite: dedupeResult.excludedMissingWebsite,
+          excludedInstagramFollowers: dedupeResult.excludedInstagramFollowers
         },
         leads: enrichedLeads
       }
     };
   } catch (error: any) {
-    const isTimeout = Boolean(error.message && error.message.toLowerCase().includes('time'));
-    console.error(`[Diagnostic] Lead Search Execution Failed (${isTimeout ? 'Timeout' : 'Error'}):`, error.message || error);
+    const msg = error?.message || 'Lead search execution failed.';
+    const isValidationError = msg.includes('Minimum followers cannot be greater than maximum');
+    if (isValidationError) {
+      return {
+        status: 400,
+        body: { error: msg }
+      };
+    }
+    const isTimeout = Boolean(msg.toLowerCase().includes('time'));
+    console.error(`[Diagnostic] Lead Search Execution Failed (${isTimeout ? 'Timeout' : 'Error'}):`, msg);
     return {
       status: isTimeout ? 504 : 502,
       body: {
-        error: error.message || 'Lead provider request timed out or failed. Please refine your search filters or try again.'
+        error: msg || 'Lead provider request timed out or failed. Please refine your search filters or try again.'
       }
     };
   }
