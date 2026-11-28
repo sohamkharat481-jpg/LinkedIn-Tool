@@ -351,23 +351,29 @@ export function getDeterministicWorkspaceId(userId: string): string {
   return `${hash.substring(0, 8)}-${hash.substring(8, 12)}-4${hash.substring(13, 16)}-8${hash.substring(17, 20)}-${hash.substring(20, 32)}`;
 }
 
+function timingSafeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 /**
  * Verifies if the request is from an authorized administrator
- * (via admin secret header or verified owner/admin session).
+ * using LinkedIn-Tool's existing service-role secret or verified owner/admin session.
  */
 export async function isAuthorizedAdmin(req: any): Promise<boolean> {
   const adminHeader =
     (req?.headers?.['x-admin-secret'] as string) ||
     (req?.headers?.['x-admin-key'] as string) ||
     '';
-  const expectedSecrets = [
-    process.env.ADMIN_SECRET_KEY,
-    process.env.SUPABASE_SERVICE_ROLE_KEY,
-    process.env.SALESPILOT_MAPS_API_KEY,
-    process.env.LINKEDIN_TOOL_MAPS_API_KEY
-  ].filter((s): s is string => Boolean(s && s.trim()));
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
-  if (adminHeader.trim() && expectedSecrets.some((secret) => adminHeader.trim() === secret.trim())) {
+  if (
+    serviceRoleKey &&
+    typeof adminHeader === 'string' &&
+    adminHeader.trim() &&
+    timingSafeEqualString(adminHeader.trim(), serviceRoleKey)
+  ) {
     return true;
   }
 

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { SalesPilotMapsProvider } from '../src/server/salesPilotMapsProvider';
 import { apiRouter } from '../src/server/apiHandler';
+import { createSignedTestToken } from '../src/server/serverAuthService';
 
 test('SalesPilotMapsProvider validates endpoint URLs and blocks private SSRF hosts', () => {
   assert.equal(SalesPilotMapsProvider.validateEndpointUrl('').valid, false);
@@ -298,15 +299,15 @@ test('SalesPilotMapsProvider.computeSha256Fingerprint8 computes exact 8-char SHA
   // 1. Missing or empty values
   assert.deepEqual(SalesPilotMapsProvider.computeSha256Fingerprint8(undefined), {
     configured: false,
-    fingerprint8: null
+    fingerprint: null
   });
   assert.deepEqual(SalesPilotMapsProvider.computeSha256Fingerprint8(''), {
     configured: false,
-    fingerprint8: null
+    fingerprint: null
   });
-  assert.deepEqual(SalesPilotMapsProvider.computeSha256Fingerprint8('    '), {
+  assert.deepEqual(SalesPilotMapsProvider.computeSha256Fingerprint8('   \t\n '), {
     configured: false,
-    fingerprint8: null
+    fingerprint: null
   });
 
   // 2. Valid secret trimming & exact 8-character hex calculation
@@ -318,33 +319,51 @@ test('SalesPilotMapsProvider.computeSha256Fingerprint8 computes exact 8-char SHA
     .slice(0, 8);
 
   const resultDirect = SalesPilotMapsProvider.computeSha256Fingerprint8(sampleSecret);
-  assert.equal(resultDirect.configured, true);
-  assert.equal(resultDirect.fingerprint8, expectedHash);
-  assert.equal(resultDirect.fingerprint8.length, 8);
-  assert.match(resultDirect.fingerprint8, /^[0-9a-f]{8}$/);
+  assert.deepEqual(resultDirect, {
+    configured: true,
+    fingerprint: expectedHash
+  });
+  assert.equal(resultDirect.fingerprint!.length, 8);
+  assert.match(resultDirect.fingerprint!, /^[0-9a-f]{8}$/);
 
   // Whitespace trimming produces identical fingerprint
   const resultPadded = SalesPilotMapsProvider.computeSha256Fingerprint8(`  \n\t${sampleSecret}  `);
-  assert.equal(resultPadded.configured, true);
-  assert.equal(resultPadded.fingerprint8, expectedHash);
+  assert.deepEqual(resultPadded, {
+    configured: true,
+    fingerprint: expectedHash
+  });
 });
 
-test('SalesPilot Maps auth fingerprint diagnostic endpoints enforce admin authorization and never leak secrets', async () => {
-  const prevAdminKey = process.env.ADMIN_SECRET_KEY;
+test('GET /api/salespilot-maps/auth-fingerprint enforces existing admin auth, Cache-Control: no-store, exact shape, and handles missing config', async () => {
+  const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const prevSpKey = process.env.SALESPILOT_MAPS_API_KEY;
-  const prevLtKey = process.env.LINKEDIN_TOOL_MAPS_API_KEY;
 
-  const testAdminKey = 'super_secret_admin_test_key_xyz';
-  const testSpKey = 'sp_m2m_super_secret_token_12345';
-  process.env.ADMIN_SECRET_KEY = testAdminKey;
+  const testServiceKey = 'test-existing-service-role-key-secret-value';
+  const testSpKey = '  sp_m2m_super_secret_token_12345  ';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = testServiceKey;
   process.env.SALESPILOT_MAPS_API_KEY = testSpKey;
-  delete process.env.LINKEDIN_TOOL_MAPS_API_KEY;
 
   const expectedSpFingerprint = crypto
     .createHash('sha256')
-    .update(testSpKey, 'utf8')
+    .update(testSpKey.trim(), 'utf8')
     .digest('hex')
     .slice(0, 8);
+
+  const memberToken = createSignedTestToken({
+    userId: 'user-member-01',
+    email: 'member@example.com',
+    role: 'member'
+  });
+  const adminToken = createSignedTestToken({
+    userId: 'user-admin-01',
+    email: 'admin@example.com',
+    role: 'admin'
+  });
+  const ownerToken = createSignedTestToken({
+    userId: 'user-owner-01',
+    email: 'owner@example.com',
+    role: 'owner'
+  });
 
   const app = express();
   app.use(express.json());
@@ -356,47 +375,94 @@ test('SalesPilot Maps auth fingerprint diagnostic endpoints enforce admin author
   const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`;
 
   try {
-    // 1. Unauthenticated request to /salespilot-maps/auth-fingerprint returns 401
+    // 1. Unauthenticated request returns 401 with Cache-Control: no-store
     const unauthRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`);
     assert.equal(unauthRes.status, 401);
-    const unauthBody = await unauthRes.json();
-    assert.ok(unauthBody.error.includes('Unauthorized admin access'));
+    assert.equal(unauthRes.headers.get('cache-control'), 'no-store');
 
-    // 2. Unauthenticated request to /admin/auth-fingerprint returns 401
-    const unauthAdminRes = await fetch(`${baseUrl}/api/admin/auth-fingerprint`);
-    assert.equal(unauthAdminRes.status, 401);
-
-    // 3. Authorized request using x-admin-key returns 200 with fingerprint and status
-    const authRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
-      headers: {
-        'x-admin-key': testAdminKey
-      }
+    // 2. Using SALESPILOT_MAPS_API_KEY as x-admin-key is rejected (no new secret / no auth bypass)
+    const bypassAttemptRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { 'x-admin-key': testSpKey.trim() }
     });
-    assert.equal(authRes.status, 200);
-    const authBody = await authRes.json();
+    assert.equal(bypassAttemptRes.status, 401);
+    assert.equal(bypassAttemptRes.headers.get('cache-control'), 'no-store');
 
-    assert.equal(authBody.success, true);
-    assert.equal(authBody.service, 'LinkedIn-Tool');
-    assert.deepEqual(authBody.salesPilotMapsApiKey, {
+    // 3. Authenticated non-admin member returns 403 Forbidden
+    const memberRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { Authorization: `Bearer ${memberToken}` }
+    });
+    assert.equal(memberRes.status, 403);
+    assert.equal(memberRes.headers.get('cache-control'), 'no-store');
+
+    // 4. Authenticated admin bearer token returns 200 with exact { configured, fingerprint }
+    const adminRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.headers.get('cache-control'), 'no-store');
+    const adminBody = await adminRes.json();
+    assert.deepEqual(Object.keys(adminBody).sort(), ['configured', 'fingerprint']);
+    assert.deepEqual(adminBody, {
       configured: true,
-      fingerprint8: expectedSpFingerprint
-    });
-    assert.deepEqual(authBody.linkedinToolMapsApiKey, {
-      configured: false,
-      fingerprint8: null
+      fingerprint: expectedSpFingerprint
     });
 
-    // 4. CRITICAL: Confirm neither secret appears in the payload
-    const bodyStr = JSON.stringify(authBody);
-    assert.equal(bodyStr.includes(testAdminKey), false);
-    assert.equal(bodyStr.includes(testSpKey), false);
+    // 5. Authenticated owner bearer token returns 200 with exact { configured, fingerprint }
+    const ownerRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { Authorization: `Bearer ${ownerToken}` }
+    });
+    assert.equal(ownerRes.status, 200);
+    assert.equal(ownerRes.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await ownerRes.json(), {
+      configured: true,
+      fingerprint: expectedSpFingerprint
+    });
+
+    // 6. Existing SUPABASE_SERVICE_ROLE_KEY header auth returns 200 without leaking secrets
+    const serviceRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { 'x-admin-secret': testServiceKey }
+    });
+    assert.equal(serviceRes.status, 200);
+    assert.equal(serviceRes.headers.get('cache-control'), 'no-store');
+    const serviceBody = await serviceRes.json();
+    assert.deepEqual(serviceBody, {
+      configured: true,
+      fingerprint: expectedSpFingerprint
+    });
+
+    const bodyStr = JSON.stringify(serviceBody);
+    assert.equal(bodyStr.includes(testServiceKey), false);
+    assert.equal(bodyStr.includes(testSpKey.trim()), false);
+
+    // 7. Missing SALESPILOT_MAPS_API_KEY returns { configured: false, fingerprint: null }
+    delete process.env.SALESPILOT_MAPS_API_KEY;
+    const missingRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(missingRes.status, 200);
+    assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+    const missingBody = await missingRes.json();
+    assert.deepEqual(Object.keys(missingBody).sort(), ['configured', 'fingerprint']);
+    assert.deepEqual(missingBody, {
+      configured: false,
+      fingerprint: null
+    });
+
+    // 8. Whitespace-only SALESPILOT_MAPS_API_KEY also returns { configured: false, fingerprint: null }
+    process.env.SALESPILOT_MAPS_API_KEY = '   \n  ';
+    const blankRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(blankRes.status, 200);
+    assert.deepEqual(await blankRes.json(), {
+      configured: false,
+      fingerprint: null
+    });
   } finally {
-    if (prevAdminKey !== undefined) process.env.ADMIN_SECRET_KEY = prevAdminKey;
-    else delete process.env.ADMIN_SECRET_KEY;
+    if (prevServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+    else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (prevSpKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevSpKey;
     else delete process.env.SALESPILOT_MAPS_API_KEY;
-    if (prevLtKey !== undefined) process.env.LINKEDIN_TOOL_MAPS_API_KEY = prevLtKey;
-    else delete process.env.LINKEDIN_TOOL_MAPS_API_KEY;
     server.close();
   }
 });

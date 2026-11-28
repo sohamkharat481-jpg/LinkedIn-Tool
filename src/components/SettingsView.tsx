@@ -15,7 +15,7 @@ import {
   AlertCircle,
   RefreshCw
 } from 'lucide-react';
-import { googleSignIn, googleSignOut, getCachedAccessToken } from '../services/auth';
+import { googleSignIn, googleSignOut, getAuthToken } from '../services/auth';
 import { SupabaseDiagnosticStatus, testSupabaseHealth } from '../services/supabase';
 import { apiUrl } from '../services/apiClient';
 
@@ -82,8 +82,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     lastSuccessTimestamp: string | null;
   } | null>(null);
   const [authFingerprintDiag, setAuthFingerprintDiag] = useState<{
-    salesPilotMapsApiKey: { configured: boolean; fingerprint8: string | null };
-    linkedinToolMapsApiKey: { configured: boolean; fingerprint8: string | null };
+    configured: boolean;
+    fingerprint: string | null;
   } | null>(null);
   const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
 
@@ -98,18 +98,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       // Safe read-only fingerprint diagnostic (requires admin authorization)
       try {
-        const token = getCachedAccessToken();
-        const headers: Record<string, string> = {};
+        const token = await getAuthToken();
         if (token) {
-          headers['Authorization'] = `Bearer ${token}`;
-        }
-        const fpRes = await fetch(apiUrl('/api/salespilot-maps/auth-fingerprint'), { headers });
-        if (fpRes.ok) {
-          const fpData = await fpRes.json();
-          setAuthFingerprintDiag(fpData);
+          const fpRes = await fetch(apiUrl('/api/salespilot-maps/auth-fingerprint'), {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
+          });
+          if (fpRes.ok) {
+            const fpData = await fpRes.json();
+            setAuthFingerprintDiag(fpData);
+          }
         }
       } catch {
-        // Restricted endpoint; silently handled if unauthenticated
+        // Restricted endpoint; silently handled if unauthenticated or non-admin
       }
     } catch {
       // Ignore network fetch error in settings preview
@@ -387,8 +389,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
             <p className="text-[10px] uppercase font-bold text-slate-400">M2M Key Fingerprint</p>
             <p className="text-xs font-mono font-bold mt-1 text-emerald-400 truncate">
-              {authFingerprintDiag?.salesPilotMapsApiKey?.configured
-                ? authFingerprintDiag.salesPilotMapsApiKey.fingerprint8
+              {authFingerprintDiag?.configured && authFingerprintDiag.fingerprint
+                ? authFingerprintDiag.fingerprint
                 : salesPilotDiag?.authStatus === 'API Key Configured'
                 ? 'Protected (Admin Auth)'
                 : 'Not Configured'}
@@ -429,9 +431,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Endpoint: <span className="font-mono text-white">{salesPilotDiag?.endpointOrigin || 'Not Configured'}</span>
           </span>
           <div className="flex items-center gap-2 text-[10px] font-mono">
-            {authFingerprintDiag?.salesPilotMapsApiKey?.configured && (
+            {authFingerprintDiag?.configured && authFingerprintDiag.fingerprint && (
               <span className="bg-emerald-950/80 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded">
-                SHA-256: {authFingerprintDiag.salesPilotMapsApiKey.fingerprint8}
+                SHA-256: {authFingerprintDiag.fingerprint}
               </span>
             )}
             <span className="bg-slate-700 px-2 py-0.5 rounded text-slate-300 shrink-0">

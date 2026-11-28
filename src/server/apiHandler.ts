@@ -453,29 +453,29 @@ apiRouter.get('/salespilot-maps/diagnostics', (_req: Request, res: Response) => 
 });
 
 // SalesPilot Maps M2M Authentication Fingerprint Diagnostic (Restricted to authorized administrators)
-const handleAuthFingerprint = async (req: Request, res: Response) => {
+apiRouter.get('/salespilot-maps/auth-fingerprint', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const authorized = await isAuthorizedAdmin(req);
     if (!authorized) {
-      res.status(401).json({
-        error: 'Unauthorized admin access. Provide valid x-admin-key, x-admin-secret, or authorized admin bearer token.'
-      });
+      const auth = await verifyServerAuthToken(req);
+      if (auth.status === 200) {
+        res.status(403).json({ error: 'Forbidden: Administrator authorization required.' });
+        return;
+      }
+      res.status(401).json({ error: 'Unauthorized admin access.' });
       return;
     }
 
     const diagnostic = SalesPilotMapsProvider.getAuthFingerprintDiagnostic();
     res.json({
-      success: true,
-      timestamp: new Date().toISOString(),
-      ...diagnostic
+      configured: diagnostic.configured,
+      fingerprint: diagnostic.fingerprint
     });
-  } catch (err: any) {
+  } catch {
     res.status(500).json({
-      error: err?.message || 'Failed to compute authentication fingerprint diagnostic.'
+      error: 'Failed to compute authentication fingerprint diagnostic.'
     });
   }
-};
-
-apiRouter.get('/salespilot-maps/auth-fingerprint', handleAuthFingerprint);
-apiRouter.get('/admin/auth-fingerprint', handleAuthFingerprint);
+});
 

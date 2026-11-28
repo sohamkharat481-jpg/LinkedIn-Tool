@@ -21,15 +21,9 @@ import {
   LeadEnrichmentService
 } from './leadEnrichmentService';
 
-export interface KeyFingerprintDiagnostic {
+export interface AuthFingerprintDiagnostic {
   configured: boolean;
-  fingerprint8: string | null;
-}
-
-export interface AuthFingerprintDiagnosticReport {
-  service: 'LinkedIn-Tool';
-  salesPilotMapsApiKey: KeyFingerprintDiagnostic;
-  linkedinToolMapsApiKey: KeyFingerprintDiagnostic;
+  fingerprint: string | null;
 }
 
 export interface SalesPilotMapsSearchParams {
@@ -235,31 +229,27 @@ export class SalesPilotMapsProvider {
   }
 
   /**
-   * Computes a safe 8-character SHA-256 fingerprint for M2M secret verification
+   * Computes a safe 8-character SHA-256 fingerprint for SALESPILOT_MAPS_API_KEY
    * without exposing or logging the secret value.
    */
-  static computeSha256Fingerprint8(secret?: string): KeyFingerprintDiagnostic {
+  static computeSha256Fingerprint8(secret?: string): AuthFingerprintDiagnostic {
     if (!secret || typeof secret !== 'string' || !secret.trim()) {
-      return { configured: false, fingerprint8: null };
+      return { configured: false, fingerprint: null };
     }
-    const hash = crypto
+    const fingerprint = crypto
       .createHash('sha256')
       .update(secret.trim(), 'utf8')
       .digest('hex')
       .slice(0, 8);
-    return { configured: true, fingerprint8: hash };
+    return { configured: true, fingerprint };
   }
 
   /**
-   * Returns read-only authentication fingerprint diagnostics for the M2M keys.
-   * Never reveals or logs original secrets.
+   * Returns read-only authentication fingerprint diagnostic for SALESPILOT_MAPS_API_KEY.
+   * Never reveals or logs the original secret.
    */
-  static getAuthFingerprintDiagnostic(): AuthFingerprintDiagnosticReport {
-    return {
-      service: 'LinkedIn-Tool',
-      salesPilotMapsApiKey: this.computeSha256Fingerprint8(process.env.SALESPILOT_MAPS_API_KEY),
-      linkedinToolMapsApiKey: this.computeSha256Fingerprint8(process.env.LINKEDIN_TOOL_MAPS_API_KEY)
-    };
+  static getAuthFingerprintDiagnostic(): AuthFingerprintDiagnostic {
+    return this.computeSha256Fingerprint8(process.env.SALESPILOT_MAPS_API_KEY);
   }
 
   /**
