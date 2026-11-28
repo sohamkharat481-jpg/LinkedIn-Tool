@@ -7,7 +7,12 @@ import path from 'node:path';
 import express from 'express';
 import { SalesPilotMapsProvider } from '../src/server/salesPilotMapsProvider';
 import { apiRouter } from '../src/server/apiHandler';
-import { createSignedTestToken } from '../src/server/serverAuthService';
+import {
+  createSignedTestToken,
+  getDeterministicOrganizationId,
+  getDeterministicWorkspaceId,
+  resolveSupabaseUserContext
+} from '../src/server/serverAuthService';
 import { authenticatedFetch } from '../src/services/apiClient';
 import { setAuthTokenForTesting } from '../src/services/auth';
 
@@ -536,13 +541,250 @@ test('authenticatedFetch & SettingsView diagnostic card enforce active admin ses
       'SettingsView.tsx must include Check SalesPilot Maps Secret Fingerprint button'
     );
     assert.ok(
-      settingsSource.includes("authenticatedFetch('/api/salespilot-maps/auth-fingerprint')"),
+      settingsSource.includes("authenticatedFetch(") &&
+        settingsSource.includes("'/api/salespilot-maps/auth-fingerprint'"),
       'SettingsView.tsx must call GET /api/salespilot-maps/auth-fingerprint via authenticatedFetch'
     );
   } finally {
     setAuthTokenForTesting(null);
     if (prevApiBase !== undefined) process.env.VITE_API_BASE_URL = prevApiBase;
     else delete process.env.VITE_API_BASE_URL;
+    if (prevSpKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevSpKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    server.close();
+  }
+});
+
+function createMockDbClient(tables: Record<string, any[]>) {
+  return {
+    from(table: string) {
+      const rows = [...(tables[table] || [])];
+      const filters: Array<(row: any) => boolean> = [];
+      let rowLimit: number | null = null;
+
+      const builder: any = {
+        select() {
+          return builder;
+        },
+        eq(col: string, val: any) {
+          filters.push((row) => row?.[col] === val);
+          return builder;
+        },
+        limit(n: number) {
+          rowLimit = n;
+          return builder;
+        },
+        async maybeSingle() {
+          const filtered = rows.filter((r) => filters.every((fn) => fn(r)));
+          return { data: filtered.length > 0 ? filtered[0] : null, error: null };
+        },
+        then(resolve: any, reject: any) {
+          let filtered = rows.filter((r) => filters.every((fn) => fn(r)));
+          if (rowLimit !== null) {
+            filtered = filtered.slice(0, rowLimit);
+          }
+          return Promise.resolve({ data: filtered, error: null }).then(resolve, reject);
+        }
+      };
+
+      return builder;
+    }
+  };
+}
+
+test('Regression: resolveSupabaseUserContext resolves authoritative owner/admin context without trusting user_metadata', async () => {
+  const userId = '00000000-0000-4000-8000-000000000101';
+
+  // 1. Owner with empty team_members but organizations.owner_id = userId -> resolves 'owner'
+  const orgOwnerDb = createMockDbClient({
+    team_members: [],
+    organizations: [{ id: 'org-owned-1', owner_id: userId }],
+    workspaces: [],
+    users: []
+  });
+  assert.deepEqual(await resolveSupabaseUserContext({ id: userId }, orgOwnerDb), {
+    organizationId: 'org-owned-1',
+    role: 'owner'
+  });
+
+  // 2. Owner with empty team_members & organizations but workspaces.owner_id = userId -> resolves 'owner'
+  const wsOwnerDb = createMockDbClient({
+    team_members: [],
+    organizations: [],
+    workspaces: [{ id: 'ws-owned-1', organization_id: 'org-from-ws-1', owner_id: userId }],
+    users: []
+  });
+  assert.deepEqual(await resolveSupabaseUserContext({ id: userId }, wsOwnerDb), {
+    organizationId: 'org-from-ws-1',
+    role: 'owner'
+  });
+
+  // 3. Owner with empty team_members, organizations & workspaces but users.role = 'owner' -> resolves 'owner'
+  const usersOwnerDb = createMockDbClient({
+    team_members: [],
+    organizations: [],
+    workspaces: [],
+    users: [{ id: userId, organization_id: 'org-from-users-1', role: 'owner' }]
+  });
+  assert.deepEqual(await resolveSupabaseUserContext({ id: userId }, usersOwnerDb), {
+    organizationId: 'org-from-users-1',
+    role: 'owner'
+  });
+
+  // 4. Multi-org user with ['member', 'owner'] in team_members -> prefers 'owner'
+  const multiOrgDb = createMockDbClient({
+    team_members: [
+      { user_id: userId, organization_id: 'org-invited-member', role: 'member' },
+      { user_id: userId, organization_id: 'org-primary-owner', role: 'owner' }
+    ],
+    organizations: [],
+    workspaces: [],
+    users: []
+  });
+  assert.deepEqual(await resolveSupabaseUserContext({ id: userId }, multiOrgDb), {
+    organizationId: 'org-primary-owner',
+    role: 'owner'
+  });
+
+  // 5. Client-writable user_metadata.role: 'owner' NEVER promotes a DB 'member'
+  const memberOnlyDb = createMockDbClient({
+    team_members: [{ user_id: userId, organization_id: 'org-member-only', role: 'member' }],
+    organizations: [],
+    workspaces: [],
+    users: [{ id: userId, organization_id: 'org-member-only', role: 'member' }]
+  });
+  const spoofedSupabaseUser: any = {
+    id: userId,
+    user_metadata: { role: 'owner' },
+    app_metadata: {}
+  };
+  assert.deepEqual(await resolveSupabaseUserContext(spoofedSupabaseUser, memberOnlyDb), {
+    organizationId: 'org-member-only',
+    role: 'member'
+  });
+
+  // 6. Server-controlled app_metadata.role: 'admin' resolves 'admin'
+  assert.deepEqual(
+    await resolveSupabaseUserContext(
+      { id: userId, app_metadata: { role: 'admin' } },
+      createMockDbClient({ team_members: [], organizations: [], workspaces: [], users: [] })
+    ),
+    { organizationId: undefined, role: 'admin' }
+  );
+});
+
+test('Regression: GET /api/salespilot-maps/auth-fingerprint authorizes owner for own tenant, blocks cross-tenant access, and rejects spoofed role headers', async () => {
+  const prevSpKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const testSpKey = 'sp_regression_tenant_auth_secret_456';
+  process.env.SALESPILOT_MAPS_API_KEY = testSpKey;
+  const expectedFingerprint = crypto
+    .createHash('sha256')
+    .update(testSpKey.trim(), 'utf8')
+    .digest('hex')
+    .slice(0, 8);
+
+  const ownerAId = 'owner-tenant-a';
+  const ownerBId = 'owner-tenant-b';
+  const memberAId = 'member-tenant-a';
+
+  const orgAId = getDeterministicOrganizationId(ownerAId);
+  const wsAId = getDeterministicWorkspaceId(ownerAId);
+  const orgBId = getDeterministicOrganizationId(ownerBId);
+  const wsBId = getDeterministicWorkspaceId(ownerBId);
+
+  const ownerAToken = createSignedTestToken({ userId: ownerAId, email: 'ownerA@example.com', role: 'owner' });
+  const ownerBToken = createSignedTestToken({ userId: ownerBId, email: 'ownerB@example.com', role: 'owner' });
+  const memberToken = createSignedTestToken({ userId: memberAId, email: 'memberA@example.com', role: 'member' });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', apiRouter);
+
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`;
+
+  try {
+    // 1. Owner A accessing with their own deterministic organization/workspace headers -> 200
+    const ownTenantRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: {
+        Authorization: `Bearer ${ownerAToken}`,
+        'x-organization-id': orgAId,
+        'x-workspace-id': wsAId
+      }
+    });
+    assert.equal(ownTenantRes.status, 200);
+    assert.equal(ownTenantRes.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await ownTenantRes.json(), {
+      configured: true,
+      fingerprint: expectedFingerprint
+    });
+
+    // 2. Owner A accessing with their own deterministic workspace header -> 200
+    const ownWsRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: {
+        Authorization: `Bearer ${ownerAToken}`,
+        'x-workspace-id': wsAId
+      }
+    });
+    assert.equal(ownWsRes.status, 200);
+
+    // 3. Cross-tenant access: Owner B requesting Org A via header or query -> 403 Forbidden
+    const crossOrgHeaderRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: {
+        Authorization: `Bearer ${ownerBToken}`,
+        'x-organization-id': orgAId
+      }
+    });
+    assert.equal(crossOrgHeaderRes.status, 403);
+    assert.equal(crossOrgHeaderRes.headers.get('cache-control'), 'no-store');
+
+    const crossOrgQueryRes = await fetch(
+      `${baseUrl}/api/salespilot-maps/auth-fingerprint?organizationId=${encodeURIComponent(orgAId)}`,
+      { headers: { Authorization: `Bearer ${ownerBToken}` } }
+    );
+    assert.equal(crossOrgQueryRes.status, 403);
+
+    // 4. Cross-tenant access: Owner B requesting Workspace A via header or query -> 403 Forbidden
+    const crossWsHeaderRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: {
+        Authorization: `Bearer ${ownerBToken}`,
+        'x-workspace-id': wsAId
+      }
+    });
+    assert.equal(crossWsHeaderRes.status, 403);
+
+    const crossWsQueryRes = await fetch(
+      `${baseUrl}/api/salespilot-maps/auth-fingerprint?workspaceId=${encodeURIComponent(wsAId)}`,
+      { headers: { Authorization: `Bearer ${ownerBToken}` } }
+    );
+    assert.equal(crossWsQueryRes.status, 403);
+
+    // 5. Member attempting to spoof client-supplied role headers/query -> 403 Forbidden
+    const spoofedRoleRes = await fetch(
+      `${baseUrl}/api/salespilot-maps/auth-fingerprint?role=owner`,
+      {
+        headers: {
+          Authorization: `Bearer ${memberToken}`,
+          'x-role': 'owner',
+          'x-user-role': 'admin'
+        }
+      }
+    );
+    assert.equal(spoofedRoleRes.status, 403);
+    assert.equal(spoofedRoleRes.headers.get('cache-control'), 'no-store');
+
+    // Sanity check: Owner B with their own tenant still gets 200
+    const ownerBOwnRes = await fetch(`${baseUrl}/api/salespilot-maps/auth-fingerprint`, {
+      headers: {
+        Authorization: `Bearer ${ownerBToken}`,
+        'x-organization-id': orgBId,
+        'x-workspace-id': wsBId
+      }
+    });
+    assert.equal(ownerBOwnRes.status, 200);
+  } finally {
     if (prevSpKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevSpKey;
     else delete process.env.SALESPILOT_MAPS_API_KEY;
     server.close();

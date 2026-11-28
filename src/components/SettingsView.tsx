@@ -109,7 +109,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setFingerprintError(null);
     setAuthFingerprintDiag(null);
     try {
-      const res = await authenticatedFetch('/api/salespilot-maps/auth-fingerprint');
+      const tenantHeaders: Record<string, string> = {};
+      if (activeWorkspace?.organizationId) {
+        tenantHeaders['x-organization-id'] = activeWorkspace.organizationId;
+      }
+      if (activeWorkspace?.id) {
+        tenantHeaders['x-workspace-id'] = activeWorkspace.id;
+      }
+      const res = await authenticatedFetch(
+        '/api/salespilot-maps/auth-fingerprint',
+        Object.keys(tenantHeaders).length > 0 ? { headers: tenantHeaders } : undefined
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {

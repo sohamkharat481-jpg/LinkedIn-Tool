@@ -24,6 +24,121 @@ export function getAuthJwtSecret(): string {
   );
 }
 
+function normalizeAdminRole(rawRole: unknown): 'owner' | 'admin' | undefined {
+  if (typeof rawRole !== 'string') return undefined;
+  const normalized = rawRole.trim().toLowerCase();
+  if (normalized === 'owner') return 'owner';
+  if (normalized === 'admin' || normalized === 'super_admin') return 'admin';
+  return undefined;
+}
+
+/**
+ * Resolves a Supabase user's authoritative organization ID and role strictly from
+ * server-side database ownership/membership records and server-controlled app_metadata.
+ * Client-editable user_metadata and request role claims are never trusted.
+ */
+export async function resolveSupabaseUserContext(
+  supabaseUser: { id: string; email?: string; app_metadata?: Record<string, any> },
+  dbClient: any
+): Promise<{ organizationId?: string; role?: string }> {
+  const userId = supabaseUser.id;
+  let organizationId: string | undefined;
+  let role: string | undefined;
+
+  if (dbClient) {
+    // 1. Check all team_members rows for this user (preferring owner > admin over member)
+    try {
+      const { data: memberRows, error } = await dbClient
+        .from('team_members')
+        .select('organization_id, role')
+        .eq('user_id', userId);
+
+      if (!error && Array.isArray(memberRows) && memberRows.length > 0) {
+        const ownerRow = memberRows.find((r: any) => normalizeAdminRole(r?.role) === 'owner');
+        const adminRow = memberRows.find((r: any) => normalizeAdminRole(r?.role) === 'admin');
+        const chosen = ownerRow || adminRow || memberRows[0];
+        if (chosen) {
+          organizationId = chosen.organization_id || organizationId;
+          role = normalizeAdminRole(chosen.role) || chosen.role || role;
+        }
+      }
+    } catch {
+      // Continue checking other authoritative ownership tables
+    }
+
+    // 2. Check authoritative organization ownership (organizations.owner_id = userId)
+    if (role !== 'owner' && role !== 'admin') {
+      try {
+        const { data: ownedOrg, error } = await dbClient
+          .from('organizations')
+          .select('id')
+          .eq('owner_id', userId)
+          .limit(1)
+          .maybeSingle();
+
+        if (!error && ownedOrg?.id) {
+          organizationId = organizationId || ownedOrg.id;
+          role = 'owner';
+        }
+      } catch {
+        // Continue checking workspaces/users
+      }
+    }
+
+    // 3. Check authoritative workspace ownership (workspaces.owner_id = userId)
+    if (role !== 'owner' && role !== 'admin') {
+      try {
+        const { data: ownedWs, error } = await dbClient
+          .from('workspaces')
+          .select('id, organization_id')
+          .eq('owner_id', userId)
+          .limit(1)
+          .maybeSingle();
+
+        if (!error && ownedWs?.id) {
+          organizationId = organizationId || ownedWs.organization_id || getDeterministicOrganizationId(userId);
+          role = 'owner';
+        }
+      } catch {
+        // Continue checking users table
+      }
+    }
+
+    // 4. Check authoritative users.role (e.g. provisioned by /onboard with role = 'owner')
+    if (role !== 'owner' && role !== 'admin') {
+      try {
+        const { data: userRow, error } = await dbClient
+          .from('users')
+          .select('organization_id, role')
+          .eq('id', userId)
+          .limit(1)
+          .maybeSingle();
+
+        const dbAdminRole = normalizeAdminRole(userRow?.role);
+        if (!error && dbAdminRole) {
+          organizationId = organizationId || userRow?.organization_id;
+          role = dbAdminRole;
+        } else if (!error && !role && userRow?.role) {
+          organizationId = organizationId || userRow?.organization_id;
+          role = userRow.role;
+        }
+      } catch {
+        // Continue to app_metadata check
+      }
+    }
+  }
+
+  // 5. Check Supabase server-managed app_metadata.role (never client-writable user_metadata)
+  if (role !== 'owner' && role !== 'admin') {
+    const appMetaRole = normalizeAdminRole(supabaseUser.app_metadata?.role);
+    if (appMetaRole) {
+      role = appMetaRole;
+    }
+  }
+
+  return { organizationId, role };
+}
+
 /**
  * Cryptographically verifies an incoming authentication token server-side.
  */
@@ -59,23 +174,17 @@ export async function verifyServerAuthToken(
       if (!error && data?.user?.id) {
         const userId = data.user.id;
         const email = data.user.email;
-        
-        // Resolve Organization Membership using caller's authenticated client
+
         const scopedClient = getSupabaseClientForRequest(token) || supabase;
-        const { data: memberData } = await scopedClient
-          .from('team_members')
-          .select('organization_id, role')
-          .eq('user_id', userId)
-          .limit(1)
-          .maybeSingle();
+        const resolved = await resolveSupabaseUserContext(data.user, scopedClient);
 
         return {
           status: 200,
           user: {
             userId,
             email,
-            organizationId: memberData?.organization_id,
-            role: memberData?.role,
+            organizationId: resolved.organizationId,
+            role: resolved.role,
             provider: 'supabase'
           }
         };
@@ -140,7 +249,11 @@ export async function verifyServerAuthToken(
 /**
  * Ensures an authenticated user belongs to the requested organization.
  */
-export async function getOrganizationMembership(userId: string, organizationId: string): Promise<{role: string} | null> {
+export async function getOrganizationMembership(
+    userId: string,
+    organizationId: string,
+    dbClient?: any
+): Promise<{role: string} | null> {
     if (!organizationId || !userId) return null;
 
     // Fast deterministic ownership check (matches user's own deterministic org)
@@ -149,17 +262,46 @@ export async function getOrganizationMembership(userId: string, organizationId: 
         return { role: 'owner' };
     }
 
-    if (!supabase) return null;
+    const client = dbClient || supabase;
+    if (!client) return null;
 
     try {
-        const { data, error } = await supabase
+        const { data, error } = await client
             .from('team_members')
             .select('role')
             .eq('organization_id', organizationId)
             .eq('user_id', userId)
             .maybeSingle();
             
-        if (!error && data) return data;
+        if (!error && data) return { role: normalizeAdminRole(data.role) || data.role };
+    } catch {
+        // Check organization/workspace ownership fallbacks below
+    }
+
+    try {
+        const { data: orgOwner, error } = await client
+            .from('organizations')
+            .select('id')
+            .eq('id', organizationId)
+            .eq('owner_id', userId)
+            .limit(1)
+            .maybeSingle();
+
+        if (!error && orgOwner?.id) return { role: 'owner' };
+    } catch {
+        // Ignore schema mismatch
+    }
+
+    try {
+        const { data: wsOwner, error } = await client
+            .from('workspaces')
+            .select('id')
+            .eq('organization_id', organizationId)
+            .eq('owner_id', userId)
+            .limit(1)
+            .maybeSingle();
+
+        if (!error && wsOwner?.id) return { role: 'owner' };
     } catch {
         // Fail closed on error
     }
@@ -189,7 +331,11 @@ export async function verifyOrganizationAccess(
         return { authorized: false, status: authResult.status, error: authResult.error };
     }
 
-    const membership = await getOrganizationMembership(authResult.user.userId, organizationId);
+    const rawAuthHeader = (req?.headers?.['authorization'] || req?.headers?.['Authorization'] || '') as string;
+    const reqToken = rawAuthHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+    const scopedClient = getSupabaseClientForRequest(reqToken) || supabase;
+
+    const membership = await getOrganizationMembership(authResult.user.userId, organizationId, scopedClient);
     if (!membership) {
         return {
             authorized: false,
@@ -360,6 +506,8 @@ function timingSafeEqualString(a: string, b: string): boolean {
 /**
  * Verifies if the request is from an authorized administrator
  * using LinkedIn-Tool's existing service-role secret or verified owner/admin session.
+ * When a tenant context (organizationId / workspaceId) is supplied, tenant access
+ * and owner/admin role within that exact tenant are strictly verified.
  */
 export async function isAuthorizedAdmin(req: any): Promise<boolean> {
   const adminHeader =
@@ -377,8 +525,34 @@ export async function isAuthorizedAdmin(req: any): Promise<boolean> {
     return true;
   }
 
+  const requestedOrgId =
+    (typeof req?.headers?.['x-organization-id'] === 'string' && req.headers['x-organization-id'].trim()) ||
+    (typeof req?.query?.organizationId === 'string' && req.query.organizationId.trim()) ||
+    '';
+  if (requestedOrgId) {
+    const orgAuth = await verifyOrganizationAccess(req, requestedOrgId);
+    return Boolean(
+      orgAuth.authorized &&
+      orgAuth.user &&
+      normalizeAdminRole(orgAuth.user.role)
+    );
+  }
+
+  const requestedWsId =
+    (typeof req?.headers?.['x-workspace-id'] === 'string' && req.headers['x-workspace-id'].trim()) ||
+    (typeof req?.query?.workspaceId === 'string' && req.query.workspaceId.trim()) ||
+    '';
+  if (requestedWsId) {
+    const wsAuth = await verifyWorkspaceAccess(req, requestedWsId);
+    return Boolean(
+      wsAuth.authorized &&
+      wsAuth.user &&
+      normalizeAdminRole(wsAuth.user.role)
+    );
+  }
+
   const auth = await verifyServerAuthToken(req);
-  if (auth.status === 200 && auth.user && (auth.user.role === 'owner' || auth.user.role === 'admin')) {
+  if (auth.status === 200 && auth.user && normalizeAdminRole(auth.user.role)) {
     return true;
   }
 
