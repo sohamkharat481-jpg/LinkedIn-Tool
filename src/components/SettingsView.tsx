@@ -15,9 +15,9 @@ import {
   AlertCircle,
   RefreshCw
 } from 'lucide-react';
-import { googleSignIn, googleSignOut, getAuthToken } from '../services/auth';
+import { googleSignIn, googleSignOut } from '../services/auth';
 import { SupabaseDiagnosticStatus, testSupabaseHealth } from '../services/supabase';
-import { apiUrl } from '../services/apiClient';
+import { apiUrl, authenticatedFetch } from '../services/apiClient';
 
 interface SettingsViewProps {
   workspaces: Workspace[];
@@ -85,6 +85,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     configured: boolean;
     fingerprint: string | null;
   } | null>(null);
+  const [isCheckingFingerprint, setIsCheckingFingerprint] = useState(false);
+  const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
 
   const fetchSalesPilotDiag = async () => {
@@ -95,28 +97,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const data = await res.json();
         setSalesPilotDiag(data);
       }
-
-      // Safe read-only fingerprint diagnostic (requires admin authorization)
-      try {
-        const token = await getAuthToken();
-        if (token) {
-          const fpRes = await fetch(apiUrl('/api/salespilot-maps/auth-fingerprint'), {
-            headers: {
-              Authorization: `Bearer ${token}`
-            }
-          });
-          if (fpRes.ok) {
-            const fpData = await fpRes.json();
-            setAuthFingerprintDiag(fpData);
-          }
-        }
-      } catch {
-        // Restricted endpoint; silently handled if unauthenticated or non-admin
-      }
     } catch {
       // Ignore network fetch error in settings preview
     } finally {
       setIsLoadingSalesPilotDiag(false);
+    }
+  };
+
+  const handleCheckSecretFingerprint = async () => {
+    setIsCheckingFingerprint(true);
+    setFingerprintError(null);
+    setAuthFingerprintDiag(null);
+    try {
+      const res = await authenticatedFetch('/api/salespilot-maps/auth-fingerprint');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setFingerprintError(
+            data?.error || 'Unauthorized admin access. Sign in with an administrator or owner account.'
+          );
+        } else {
+          setFingerprintError(data?.error || `Diagnostic check failed (HTTP ${res.status}).`);
+        }
+        return;
+      }
+      setAuthFingerprintDiag({
+        configured: Boolean(data?.configured),
+        fingerprint: typeof data?.fingerprint === 'string' ? data.fingerprint : null
+      });
+    } catch {
+      setFingerprintError('Unable to reach the SalesPilot Maps secret fingerprint endpoint.');
+    } finally {
+      setIsCheckingFingerprint(false);
     }
   };
 
@@ -363,7 +375,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
             <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
             <p
@@ -383,17 +395,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-[10px] uppercase font-bold text-slate-400">Authentication Status</p>
             <p className="text-xs font-semibold text-slate-200 mt-1 truncate">
               {salesPilotDiag?.authStatus || 'Unknown'}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">M2M Key Fingerprint</p>
-            <p className="text-xs font-mono font-bold mt-1 text-emerald-400 truncate">
-              {authFingerprintDiag?.configured && authFingerprintDiag.fingerprint
-                ? authFingerprintDiag.fingerprint
-                : salesPilotDiag?.authStatus === 'API Key Configured'
-                ? 'Protected (Admin Auth)'
-                : 'Not Configured'}
             </p>
           </div>
 
@@ -426,21 +427,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
           <span className="truncate">
             Endpoint: <span className="font-mono text-white">{salesPilotDiag?.endpointOrigin || 'Not Configured'}</span>
           </span>
-          <div className="flex items-center gap-2 text-[10px] font-mono">
-            {authFingerprintDiag?.configured && authFingerprintDiag.fingerprint && (
-              <span className="bg-emerald-950/80 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded">
-                SHA-256: {authFingerprintDiag.fingerprint}
-              </span>
-            )}
-            <span className="bg-slate-700 px-2 py-0.5 rounded text-slate-300 shrink-0">
-              Requests: {salesPilotDiag?.requestCount ?? 0}
-            </span>
-          </div>
+          <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono shrink-0">
+            Requests: {salesPilotDiag?.requestCount ?? 0}
+          </span>
         </div>
+      </div>
+
+      {/* Authenticated SalesPilot Maps Secret Fingerprint Diagnostic Card */}
+      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <Lock className="w-5 h-5 text-blue-600" />
+            <div>
+              <h2 className="text-base font-bold text-gray-900">SalesPilot Maps Secret Fingerprint</h2>
+              <p className="text-xs text-gray-500">
+                Administrator-only read-only check verifying SALESPILOT_MAPS_API_KEY via your active session.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCheckSecretFingerprint}
+            disabled={isCheckingFingerprint}
+            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-xs cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingFingerprint ? 'animate-spin' : ''}`} />
+            {isCheckingFingerprint ? 'Checking...' : 'Check SalesPilot Maps Secret Fingerprint'}
+          </button>
+        </div>
+
+        {fingerprintError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{fingerprintError}</span>
+          </div>
+        )}
+
+        {authFingerprintDiag && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
+            <div>
+              <span className="text-[10px] font-bold text-gray-500 uppercase block">Configuration Status</span>
+              <span
+                className={`text-xs font-bold mt-1 inline-block px-2 py-0.5 rounded border ${
+                  authFingerprintDiag.configured
+                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                    : 'text-amber-800 bg-amber-50 border-amber-200'
+                }`}
+              >
+                {authFingerprintDiag.configured ? 'Configured' : 'Not Configured'}
+              </span>
+            </div>
+
+            <div>
+              <span className="text-[10px] font-bold text-gray-500 uppercase block">
+                8-Character SHA-256 Fingerprint
+              </span>
+              <code className="text-xs font-mono font-bold text-gray-900 mt-1 inline-block bg-white px-2 py-0.5 rounded border border-gray-200">
+                {authFingerprintDiag.fingerprint ?? 'None'}
+              </code>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Card 1: Lead Discovery Provider Abstraction */}

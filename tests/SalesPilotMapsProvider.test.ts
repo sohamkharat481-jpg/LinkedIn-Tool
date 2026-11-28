@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import { SalesPilotMapsProvider } from '../src/server/salesPilotMapsProvider';
 import { apiRouter } from '../src/server/apiHandler';
 import { createSignedTestToken } from '../src/server/serverAuthService';
+import { authenticatedFetch } from '../src/services/apiClient';
+import { setAuthTokenForTesting } from '../src/services/auth';
 
 test('SalesPilotMapsProvider validates endpoint URLs and blocks private SSRF hosts', () => {
   assert.equal(SalesPilotMapsProvider.validateEndpointUrl('').valid, false);
@@ -461,6 +465,84 @@ test('GET /api/salespilot-maps/auth-fingerprint enforces existing admin auth, Ca
   } finally {
     if (prevServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
     else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (prevSpKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevSpKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    server.close();
+  }
+});
+
+test('authenticatedFetch & SettingsView diagnostic card enforce active admin session and display only status and fingerprint', async () => {
+  const prevApiBase = process.env.VITE_API_BASE_URL;
+  const prevSpKey = process.env.SALESPILOT_MAPS_API_KEY;
+
+  const testSpKey = 'sp_m2m_authenticated_fetch_secret_789';
+  process.env.SALESPILOT_MAPS_API_KEY = testSpKey;
+  const expectedFingerprint = crypto
+    .createHash('sha256')
+    .update(testSpKey.trim(), 'utf8')
+    .digest('hex')
+    .slice(0, 8);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', apiRouter);
+
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`;
+  process.env.VITE_API_BASE_URL = baseUrl;
+
+  const adminToken = createSignedTestToken({
+    userId: 'settings-admin-user',
+    email: 'admin@example.com',
+    role: 'admin'
+  });
+  const memberToken = createSignedTestToken({
+    userId: 'settings-member-user',
+    email: 'member@example.com',
+    role: 'member'
+  });
+
+  try {
+    // 1. Unauthenticated session via authenticatedFetch -> 401
+    setAuthTokenForTesting(null);
+    const unauthRes = await authenticatedFetch('/api/salespilot-maps/auth-fingerprint');
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Non-admin session via authenticatedFetch -> 403
+    setAuthTokenForTesting(memberToken);
+    const memberRes = await authenticatedFetch('/api/salespilot-maps/auth-fingerprint');
+    assert.equal(memberRes.status, 403);
+
+    // 3. Admin session via authenticatedFetch -> 200 with fingerprint
+    setAuthTokenForTesting(adminToken);
+    const adminRes = await authenticatedFetch('/api/salespilot-maps/auth-fingerprint');
+    assert.equal(adminRes.status, 200);
+    const body = await adminRes.json();
+    assert.deepEqual(body, {
+      configured: true,
+      fingerprint: expectedFingerprint
+    });
+    assert.equal(JSON.stringify(body).includes(testSpKey), false);
+
+    // 4. Verify SettingsView.tsx renders button and uses authenticatedFetch
+    const settingsSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/SettingsView.tsx'),
+      'utf-8'
+    );
+    assert.ok(
+      settingsSource.includes('Check SalesPilot Maps Secret Fingerprint'),
+      'SettingsView.tsx must include Check SalesPilot Maps Secret Fingerprint button'
+    );
+    assert.ok(
+      settingsSource.includes("authenticatedFetch('/api/salespilot-maps/auth-fingerprint')"),
+      'SettingsView.tsx must call GET /api/salespilot-maps/auth-fingerprint via authenticatedFetch'
+    );
+  } finally {
+    setAuthTokenForTesting(null);
+    if (prevApiBase !== undefined) process.env.VITE_API_BASE_URL = prevApiBase;
+    else delete process.env.VITE_API_BASE_URL;
     if (prevSpKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevSpKey;
     else delete process.env.SALESPILOT_MAPS_API_KEY;
     server.close();

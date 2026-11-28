@@ -1,3 +1,5 @@
+import { getAuthToken } from './auth';
+
 /**
  * Resolves the backend API base URL for client requests.
  * 
@@ -47,4 +49,27 @@ export const apiUrl = (endpoint: string): string => {
   const base = getApiBaseUrl();
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   return `${base}${cleanEndpoint}`;
+};
+
+/**
+ * Performs an authenticated API request using the currently logged-in
+ * user's Supabase session bearer token.
+ */
+export const authenticatedFetch = async (
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<Response> => {
+  const url = apiUrl(endpoint);
+  const token = await getAuthToken();
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(url, {
+    ...options,
+    headers
+  });
 };
