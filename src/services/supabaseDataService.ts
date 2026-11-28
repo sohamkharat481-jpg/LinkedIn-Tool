@@ -202,10 +202,11 @@ export class SupabaseDataService {
     clientId: string,
     newLeads: LeadRecord[],
     searchId?: string
-  ): Promise<{ added: number; persistenceStatus: LeadPersistenceStatus; persistenceMessage: string }> {
+  ): Promise<{ added: number; leads?: LeadRecord[]; persistenceStatus: LeadPersistenceStatus; persistenceMessage: string }> {
     const apiRes = await callDataApi<{
       success: boolean;
       added: number;
+      leads?: LeadRecord[];
       persistenceStatus: LeadPersistenceStatus;
       persistenceMessage: string;
     }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leads`, {
@@ -213,7 +214,12 @@ export class SupabaseDataService {
       body: JSON.stringify({ clientId, leads: newLeads, searchId })
     });
     if (!apiRes.success || !apiRes.data) throw new Error(apiRes.error || 'Failed to save leads.');
-    return apiRes.data;
+    return {
+      ...apiRes.data,
+      leads: Array.isArray(apiRes.data.leads)
+        ? apiRes.data.leads.map((l) => normalizeLeadRecord(l, { workspaceId, clientId }))
+        : undefined
+    };
   }
 
   /**

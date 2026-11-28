@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Client, LeadFilter, LeadProviderConfig, SeniorityLevel, CompanySizeRange, RawLead, SearchProgressState, ProviderStatusInfo } from '../types';
-import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2 } from 'lucide-react';
+import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
 
@@ -38,6 +38,7 @@ interface LeadFinderViewProps {
   }>;
   onNavigateToLeads: () => void;
   onNavigateToSettings: () => void;
+  onExportGeneratedLeads?: () => void;
   providerStatus: ProviderStatusInfo;
   providerType: LeadProviderConfig['providerType'];
   onEnableMockMode?: () => void;
@@ -89,6 +90,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   onExecuteBusinessSearch,
   onNavigateToLeads,
   onNavigateToSettings,
+  onExportGeneratedLeads,
   providerStatus,
   providerType,
   onEnableMockMode
@@ -1275,10 +1277,20 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-2">
+            <div className="flex items-center justify-end gap-2.5 pt-2 flex-wrap">
+              {onExportGeneratedLeads && leads.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onExportGeneratedLeads}
+                  className="flex items-center gap-2 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  Export Generated Leads ({leads.length})
+                </button>
+              )}
               <button
                 onClick={onNavigateToLeads}
-                className="flex items-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs"
+                className="flex items-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer"
               >
                 View Discovered Leads <ArrowRight className="w-4 h-4" />
               </button>

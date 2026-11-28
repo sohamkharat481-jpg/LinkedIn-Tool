@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Client,
+  ExportSelectionMode,
   LeadFilter,
   LeadRecord,
   RawLead,
@@ -8,6 +9,7 @@ import {
   Workspace,
   ProviderStatusInfo
 } from './types';
+import { normalizeLeadRecord } from './services/leadNormalizer';
 import { SupabaseDataService } from './services/supabaseDataService';
 import { 
     supabaseSignOut,
@@ -109,9 +111,26 @@ export default function App() {
     isExternal: true
   });
 
-  // Modal State
+  // Modal & Strict Export Session Tracking State
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportLeads, setExportLeads] = useState<LeadRecord[]>([]);
+  const [exportInitialMode, setExportInitialMode] = useState<ExportSelectionMode>('current_generated');
+  const [currentGenerationBatchId, setCurrentGenerationBatchId] = useState<string | null>(null);
+  const [currentGeneratedLeads, setCurrentGeneratedLeads] = useState<LeadRecord[]>([]);
+  const [customizedLeadIds, setCustomizedLeadIds] = useState<string[]>([]);
+  const [leadSessionMeta, setLeadSessionMeta] = useState<
+    Record<string, { generationBatchId?: string; createdAt?: string; customizedAt?: string; exportEligible?: boolean }>
+  >({});
+
+  const mergeSessionMeta = (
+    leads: LeadRecord[],
+    metaMap: Record<string, { generationBatchId?: string; createdAt?: string; customizedAt?: string; exportEligible?: boolean }>
+  ): LeadRecord[] => {
+    return leads.map((l) => {
+      const meta = (l.id && metaMap[l.id]) || (l.profileUrl && metaMap[l.profileUrl.toLowerCase()]);
+      return meta ? { ...l, ...meta } : l;
+    });
+  };
   
   // Load workspace data when activeWorkspace changes
   useEffect(() => {
@@ -128,7 +147,10 @@ export default function App() {
     }
   }, [startup.state]);
 
-  const loadWorkspaceData = async (wsId: string) => {
+  const loadWorkspaceData = async (
+    wsId: string,
+    overrideMeta?: Record<string, { generationBatchId?: string; createdAt?: string; customizedAt?: string; exportEligible?: boolean }>
+  ) => {
     setIsLoadingData(true);
     setDataError(null);
     try {
@@ -138,7 +160,7 @@ export default function App() {
         SupabaseDataService.getSearches(wsId)
       ]);
       setClients(cList);
-      setAllLeads(leads);
+      setAllLeads(mergeSessionMeta(leads, overrideMeta || leadSessionMeta));
       setAllSearches(searches);
       if (cList.length > 0 && !activeClient) setActiveClient(cList[0]);
     } catch (err: any) {
@@ -177,6 +199,64 @@ export default function App() {
     }
   };
 
+  const recordGeneratedBatch = (
+    rawLeads: any[],
+    workspaceId: string,
+    clientId: string
+  ) => {
+    const batchId = `batch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const tagged = rawLeads.map((l) =>
+      normalizeLeadRecord(l, {
+        workspaceId,
+        clientId,
+        generationBatchId: batchId,
+        createdAt: l?.createdAt || l?.dateAdded || nowIso,
+        exportEligible: true
+      })
+    );
+    const nextMeta = { ...leadSessionMeta };
+    for (const lead of tagged) {
+      const entry = {
+        generationBatchId: batchId,
+        createdAt: lead.createdAt || nowIso,
+        exportEligible: true
+      };
+      if (lead.id) nextMeta[lead.id] = { ...nextMeta[lead.id], ...entry };
+      if (lead.profileUrl) nextMeta[lead.profileUrl.toLowerCase()] = { ...nextMeta[lead.profileUrl.toLowerCase()], ...entry };
+    }
+    setLeadSessionMeta(nextMeta);
+    setCurrentGenerationBatchId(batchId);
+    setCurrentGeneratedLeads(tagged);
+    return nextMeta;
+  };
+
+  const markLeadsCustomized = (leadIds: string[], updatedLeads?: LeadRecord[]) => {
+    const nowIso = new Date().toISOString();
+    setCustomizedLeadIds((prev) => Array.from(new Set([...prev, ...leadIds])));
+    const nextMeta = { ...leadSessionMeta };
+    for (const id of leadIds) {
+      nextMeta[id] = { ...nextMeta[id], customizedAt: nowIso };
+    }
+    if (updatedLeads) {
+      for (const ul of updatedLeads) {
+        if (ul.profileUrl) {
+          nextMeta[ul.profileUrl.toLowerCase()] = {
+            ...nextMeta[ul.profileUrl.toLowerCase()],
+            customizedAt: nowIso
+          };
+        }
+      }
+    }
+    setLeadSessionMeta(nextMeta);
+    const updatedById = new Map((updatedLeads || []).map((l) => [l.id, l]));
+    const idSet = new Set(leadIds);
+    setCurrentGeneratedLeads((prev) =>
+      prev.map((l) => (idSet.has(l.id) ? { ...l, ...(updatedById.get(l.id) || {}), customizedAt: nowIso } : l))
+    );
+    return nextMeta;
+  };
+
   const handleExecuteSearch = async (filters: LeadFilter, targetClient: Client) => {
     if (!activeWorkspace) throw new Error('No active workspace');
     
@@ -196,8 +276,10 @@ export default function App() {
     const leads = searchResult.leads || [];
 
     // Save discovered leads to the selected client
-    await SupabaseDataService.saveLeadsForClient(activeWorkspace.id, targetClient.id, leads);
-    await loadWorkspaceData(activeWorkspace.id);
+    const saveRes = await SupabaseDataService.saveLeadsForClient(activeWorkspace.id, targetClient.id, leads);
+    const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
+    const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+    await loadWorkspaceData(activeWorkspace.id, nextMeta);
     
     return { 
         uniqueLeads: leads, 
@@ -237,12 +319,14 @@ export default function App() {
 
     const leads: RawLead[] = payload.leads || [];
     if (leads.length > 0) {
-      await SupabaseDataService.saveLeadsForClient(
+      const saveRes = await SupabaseDataService.saveLeadsForClient(
         activeWorkspace.id,
         targetClient.id,
         leads as LeadRecord[]
       );
-      await loadWorkspaceData(activeWorkspace.id);
+      const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
+      const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+      await loadWorkspaceData(activeWorkspace.id, nextMeta);
     }
 
     return {
@@ -362,7 +446,16 @@ export default function App() {
                 sheetsAuthError={null}
                 onConnectSheets={handleConnectSheets}
                 onDisconnectSheets={handleDisconnectSheets}
-                onOpenExportModal={(leads) => { setExportLeads(leads); setIsExportModalOpen(true); }}
+                onOpenExportModal={(leads) => {
+                  setExportLeads(leads);
+                  setExportInitialMode(leads.length > 0 ? 'selected_customized' : 'current_generated');
+                  setIsExportModalOpen(true);
+                }}
+                currentGeneratedLeadsCount={
+                  activeClient
+                    ? currentGeneratedLeads.filter((l) => l.clientId === activeClient.id).length
+                    : currentGeneratedLeads.length
+                }
                 userEmail={user.email || ''}
                 onSignOut={handleSignOut}
                 isLoadingData={isLoadingData}
@@ -379,6 +472,11 @@ export default function App() {
                   onExecuteBusinessSearch={handleExecuteBusinessSearch}
                   onNavigateToLeads={() => setActiveTab('clients')}
                   onNavigateToSettings={() => setActiveTab('settings')}
+                  onExportGeneratedLeads={() => {
+                    setExportLeads([]);
+                    setExportInitialMode('current_generated');
+                    setIsExportModalOpen(true);
+                  }}
                   providerStatus={providerStatus}
                   providerType="wikidata"
                 />
@@ -409,30 +507,36 @@ export default function App() {
                 onUpdateLeadStatus={async (leadId, status) => {
                     if (!activeWorkspace) return;
                     await SupabaseDataService.updateLeadStatus(activeWorkspace.id, leadId, status, activeClient?.id);
-                    await loadWorkspaceData(activeWorkspace.id);
+                    const nextMeta = markLeadsCustomized([leadId]);
+                    await loadWorkspaceData(activeWorkspace.id, nextMeta);
                 }}
                 onUpdateLeadNotes={async (leadId, notes) => {
                     if (!activeWorkspace) return;
                     await SupabaseDataService.updateLeadNotes(activeWorkspace.id, leadId, notes, activeClient?.id);
-                    await loadWorkspaceData(activeWorkspace.id);
+                    const nextMeta = markLeadsCustomized([leadId]);
+                    await loadWorkspaceData(activeWorkspace.id, nextMeta);
                 }}
                 onUpdateLeadInstagram={async (leadId, data) => {
                     if (!activeWorkspace) return;
                     const updatedLead = await SupabaseDataService.updateLeadInstagram(activeWorkspace.id, leadId, data);
                     if (updatedLead) {
-                      setAllLeads(prev => prev.map(l => (l.id === leadId ? { ...l, ...updatedLead, clientId: l.clientId || updatedLead.clientId } : l)));
+                      const nextMeta = markLeadsCustomized([leadId], [updatedLead]);
+                      const customAt = nextMeta[leadId]?.customizedAt;
+                      setAllLeads(prev => prev.map(l => (l.id === leadId ? { ...l, ...updatedLead, customizedAt: customAt, clientId: l.clientId || updatedLead.clientId } : l)));
                     } else {
-                      await loadWorkspaceData(activeWorkspace.id);
+                      const nextMeta = markLeadsCustomized([leadId]);
+                      await loadWorkspaceData(activeWorkspace.id, nextMeta);
                     }
                 }}
                 onBatchEnrichLeads={async (leadIds) => {
                     if (!activeWorkspace) throw new Error('No active workspace selected.');
                     const res = await SupabaseDataService.enrichWorkspaceLeads(activeWorkspace.id, leadIds);
                     if (res.leads.length > 0) {
+                      const nextMeta = markLeadsCustomized(res.leads.map((l) => l.id), res.leads);
                       const byId = new Map(res.leads.map(l => [l.id, l]));
                       setAllLeads(prev => prev.map(l => {
                         const updated = byId.get(l.id);
-                        return updated ? { ...l, ...updated, clientId: l.clientId || updated.clientId } : l;
+                        return updated ? { ...l, ...updated, customizedAt: nextMeta[l.id]?.customizedAt, clientId: l.clientId || updated.clientId } : l;
                       }));
                     }
                     return res;
@@ -442,7 +546,11 @@ export default function App() {
                     await SupabaseDataService.deleteSelectedLeads(activeWorkspace.id, leadIds);
                     await loadWorkspaceData(activeWorkspace.id);
                 }}
-                onExportToSheets={(selected) => { setExportLeads(selected); setIsExportModalOpen(true); }}
+                onExportToSheets={(selected) => {
+                  setExportLeads(selected);
+                  setExportInitialMode(selected.length > 0 ? 'selected_customized' : 'current_generated');
+                  setIsExportModalOpen(true);
+                }}
                 isGoogleConnected={isGoogleConnected}
                 supabaseError={dataError}
                 isLoading={isLoadingData}
@@ -486,6 +594,16 @@ export default function App() {
         onClose={() => setIsExportModalOpen(false)}
         clientName={activeClient?.name || 'Client'}
         leadsToExport={exportLeads}
+        currentGeneratedLeads={
+          activeClient
+            ? currentGeneratedLeads.filter((l) => !l.clientId || l.clientId === activeClient.id)
+            : currentGeneratedLeads
+        }
+        currentGenerationBatchId={currentGenerationBatchId}
+        customizedLeads={allLeads.filter(
+          (l) => customizedLeadIds.includes(l.id) && (!activeClient || l.clientId === activeClient.id)
+        )}
+        initialExportMode={exportInitialMode}
         activeWorkspaceId={activeWorkspace?.id}
         activeClientId={activeClient?.id}
         currentUser={user}

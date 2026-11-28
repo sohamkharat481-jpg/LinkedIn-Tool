@@ -1,4 +1,13 @@
-import { LeadRecord, LeadStatus } from '../types';
+import { FieldVerificationStatus, LeadRecord, LeadStatus } from '../types';
+
+function pickFieldStatus(...candidates: unknown[]): FieldVerificationStatus | undefined {
+  for (const c of candidates) {
+    if (c === 'VERIFIED' || c === 'FOUND_NOT_VERIFIED' || c === 'NOT_FOUND') {
+      return c;
+    }
+  }
+  return undefined;
+}
 
 function pickNonEmpty(...candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
@@ -452,6 +461,13 @@ export function normalizeLeadRecord(
     source.business_city,
     source.discoveredCity
   );
+  const businessState = pickNonEmpty(
+    overrides.businessState,
+    source.businessState,
+    source.business_state,
+    source.state,
+    source.discoveredState
+  );
   const businessEmail = pickNonEmpty(
     overrides.businessEmail,
     source.businessEmail,
@@ -559,6 +575,7 @@ export function normalizeLeadRecord(
     businessPhone,
     businessAddress,
     businessCity,
+    businessState,
     businessCountry,
     latitude: pickNumber(overrides.latitude, source.latitude),
     longitude: pickNumber(overrides.longitude, source.longitude),
@@ -568,9 +585,62 @@ export function normalizeLeadRecord(
     contactPageUrl,
     contactSource,
     contactVerificationStatus,
+    phoneVerificationStatus: pickFieldStatus(
+      overrides.phoneVerificationStatus,
+      source.phoneVerificationStatus,
+      source.phone_verification_status
+    ),
+    emailVerificationStatus: pickFieldStatus(
+      overrides.emailVerificationStatus,
+      source.emailVerificationStatus,
+      source.email_verification_status
+    ),
+    websiteVerificationStatus: pickFieldStatus(
+      overrides.websiteVerificationStatus,
+      source.websiteVerificationStatus,
+      source.website_verification_status
+    ),
+    linkedInVerificationStatus: pickFieldStatus(
+      overrides.linkedInVerificationStatus,
+      source.linkedInVerificationStatus,
+      source.linkedinVerificationStatus,
+      source.linkedin_verification_status
+    ),
+    lastVerifiedAt: pickNonEmpty(
+      overrides.lastVerifiedAt,
+      source.lastVerifiedAt,
+      source.last_verified_at,
+      source.instagramPlatformCheckedAt,
+      source.instagram_platform_checked_at,
+      source.instagramLastCheckedAt,
+      source.instagram_last_checked_at,
+      enrichedAt
+    ),
     enrichmentSource,
     enrichedAt,
     otherSocialUrls,
+    generationBatchId: pickNonEmpty(
+      overrides.generationBatchId,
+      source.generationBatchId,
+      source.generation_batch_id
+    ),
+    createdAt: pickNonEmpty(
+      overrides.createdAt,
+      source.createdAt,
+      source.created_at,
+      source.dateAdded,
+      source.date_added
+    ),
+    customizedAt: pickNonEmpty(
+      overrides.customizedAt,
+      source.customizedAt,
+      source.customized_at
+    ),
+    exportEligible: pickBoolean(
+      overrides.exportEligible,
+      source.exportEligible,
+      source.export_eligible
+    ),
     instagramUsername,
     instagramProfileUrl,
     instagramVerificationStatus: pickNonEmpty(

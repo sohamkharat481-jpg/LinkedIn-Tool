@@ -10,6 +10,8 @@ export type LeadStatus = 'Not Contacted' | 'Contacted' | 'Follow-up Required' | 
 
 export type FieldVerificationStatus = 'VERIFIED' | 'FOUND_NOT_VERIFIED' | 'NOT_FOUND';
 
+export type ExportSelectionMode = 'current_generated' | 'selected_customized';
+
 export interface LeadFilter {
   jobTitles: string[];
   industry: string[];
@@ -56,6 +58,7 @@ export interface RawLead {
   businessPhone?: string;
   businessAddress?: string;
   businessCity?: string;
+  businessState?: string;
   businessCountry?: string;
   latitude?: number;
   longitude?: number;
@@ -65,9 +68,19 @@ export interface RawLead {
   contactPageUrl?: string;
   contactSource?: string;
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed' | 'Not checked' | 'Verification failed';
+  phoneVerificationStatus?: FieldVerificationStatus;
+  emailVerificationStatus?: FieldVerificationStatus;
+  websiteVerificationStatus?: FieldVerificationStatus;
+  linkedInVerificationStatus?: FieldVerificationStatus;
+  lastVerifiedAt?: string;
   enrichmentSource?: string;
   enrichedAt?: string;
   otherSocialUrls?: string[];
+  // Export session & customization tracking
+  generationBatchId?: string;
+  createdAt?: string;
+  customizedAt?: string;
+  exportEligible?: boolean;
   // Business Instagram Discovery (Source Association vs Platform Verification separated)
   instagramUsername?: string;
   instagramProfileUrl?: string;
@@ -140,6 +153,7 @@ export interface LeadRecord {
   businessPhone?: string;
   businessAddress?: string;
   businessCity?: string;
+  businessState?: string;
   businessCountry?: string;
   latitude?: number;
   longitude?: number;
@@ -149,9 +163,19 @@ export interface LeadRecord {
   contactPageUrl?: string;
   contactSource?: string;
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed' | 'Not checked' | 'Verification failed';
+  phoneVerificationStatus?: FieldVerificationStatus;
+  emailVerificationStatus?: FieldVerificationStatus;
+  websiteVerificationStatus?: FieldVerificationStatus;
+  linkedInVerificationStatus?: FieldVerificationStatus;
+  lastVerifiedAt?: string;
   enrichmentSource?: string;
   enrichedAt?: string;
   otherSocialUrls?: string[];
+  // Export session & customization tracking
+  generationBatchId?: string;
+  createdAt?: string;
+  customizedAt?: string;
+  exportEligible?: boolean;
   // Business Instagram Discovery (Source Association vs Platform Verification separated)
   instagramUsername?: string;
   instagramProfileUrl?: string;

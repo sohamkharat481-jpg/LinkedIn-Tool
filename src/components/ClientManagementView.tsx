@@ -377,20 +377,17 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
               {/* Export Button with Clear Disabled Explanation */}
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => onExportToSheets(currentLeads, activeOrSelectedClient.name, activeOrSelectedClient.id)}
+                  onClick={() => onExportToSheets([], activeOrSelectedClient.name, activeOrSelectedClient.id)}
                   disabled={currentLeads.length === 0}
                   title={
                     currentLeads.length === 0
                       ? `Export disabled: 0 leads collected for "${activeOrSelectedClient.name}". Please discover leads using the Lead Finder first.`
-                      : `Export ${currentLeads.length} lead(s) for "${activeOrSelectedClient.name}" directly to Google Sheets`
+                      : `Open Google Sheets export controls for "${activeOrSelectedClient.name}"`
                   }
                   className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4" />
-                  <span>
-                    Export Client Sheet
-                    {currentLeads.length > 0 ? ` (${currentLeads.length})` : ''}
-                  </span>
+                  <span>Export Client Sheet</span>
                 </button>
                 {currentLeads.length === 0 && (
                   <span className="text-[11px] text-slate-400 bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 hidden sm:inline-block">

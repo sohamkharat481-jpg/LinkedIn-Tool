@@ -39,6 +39,7 @@ interface DashboardViewProps {
   onConnectSheets: () => void;
   onDisconnectSheets?: () => void;
   onOpenExportModal: (leads: LeadRecord[], clientName?: string) => void;
+  currentGeneratedLeadsCount?: number;
   userEmail: string;
   onSignOut: () => void;
   isLoadingData?: boolean;
@@ -63,6 +64,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onConnectSheets,
   onDisconnectSheets,
   onOpenExportModal,
+  currentGeneratedLeadsCount = 0,
   userEmail,
   onSignOut,
   isLoadingData = false,
@@ -104,11 +106,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const handleExportClick = () => {
-    if (targetLeads.length === 0) {
-      setClientSelectionError('No leads available to export. Discover leads first using the Lead Finder.');
-      return;
-    }
-    onOpenExportModal(targetLeads, activeClient?.name);
+    onOpenExportModal([], activeClient?.name);
   };
 
   return (
@@ -439,7 +437,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onClick={handleExportClick}
                     className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5" /> Export {targetLeads.length} Leads
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    {currentGeneratedLeadsCount > 0
+                      ? `Export New Leads (${currentGeneratedLeadsCount})`
+                      : 'Open Sheets Export'}
                   </button>
                   {onDisconnectSheets && (
                     <button

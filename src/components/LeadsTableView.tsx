@@ -199,7 +199,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
   const handleExportSelected = () => {
     const selectedLeadsList = leads.filter((l) => selectedIds.includes(l.id));
-    onExportToSheets(selectedLeadsList.length > 0 ? selectedLeadsList : leads);
+    onExportToSheets(selectedLeadsList);
   };
 
   const handleOpenNoteModal = (lead: LeadRecord) => {
@@ -518,14 +518,17 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
             title={
               leads.length === 0
                 ? `Export disabled: 0 leads collected for "${clientName || 'this client'}". Discover leads using the Lead Finder first.`
-                : `Export ${selectedIds.length > 0 ? selectedIds.length : leads.length} lead(s) for "${clientName || 'this client'}" directly to Google Sheets`
+                : selectedIds.length > 0
+                ? `Export ${selectedIds.length} selected lead(s) for "${clientName || 'this client'}"`
+                : `Open Google Sheets export controls for "${clientName || 'this client'}"`
             }
             className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all shadow-xs cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>
-              Export to Google Sheets
-              {selectedIds.length > 0 ? ` (${selectedIds.length})` : leads.length > 0 ? ` (${leads.length})` : ''}
+              {selectedIds.length > 0
+                ? `Export Selected (${selectedIds.length})`
+                : 'Export to Google Sheets'}
             </span>
           </button>
           {leads.length === 0 && (

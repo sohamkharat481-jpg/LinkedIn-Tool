@@ -475,6 +475,7 @@ export class SalesPilotMapsProvider {
       businessPhone: biz.phone,
       businessAddress: biz.address,
       businessCity: biz.city || params.city,
+      businessState: biz.state || params.state,
       businessCountry: biz.country || params.country,
       latitude: biz.latitude,
       longitude: biz.longitude,
