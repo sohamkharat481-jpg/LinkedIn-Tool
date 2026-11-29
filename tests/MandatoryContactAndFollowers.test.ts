@@ -747,4 +747,193 @@ test('17. Batch of 20 businesses completes enrichment for all 20 without droppin
   }
 });
 
+test('18. Extracts public email past 1.5MB HTML boundary without 1MB truncation', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const originalFetch = globalThis.fetch;
+
+  const padding = '<!-- filler -->'.repeat(90000); // > 1.35 MB before footer email
+  const largeHtml = `<html><head><title>Large Nutrition Site</title></head><body>${padding}<footer><a href="mailto:askryan@quanutrition.com">Email</a></footer></body></html>`;
+  assert.ok(largeHtml.length > 1024 * 1024, 'Fixture HTML must exceed 1 MB');
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.startsWith('https://largeclinic.in')) {
+      return new Response(largeHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const inspection = await InstagramDiscoveryService.inspectWebsiteDeep('https://largeclinic.in', undefined, 4000);
+    assert.equal(inspection.email, 'askryan@quanutrition.com');
+    assert.equal(inspection.websiteFetchStatus, 'HTTP 200 OK');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('19. Skips false "press" match like /diet-for-high-blood-pressure/ and extracts email from /contact-us', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const originalFetch = globalThis.fetch;
+  const fetchedUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    fetchedUrls.push(urlStr);
+    if (urlStr === 'https://rdsmitananda.example/' || urlStr === 'https://rdsmitananda.example') {
+      return new Response(
+        `<html><body>
+          <nav>
+            <a href="https://rdsmitananda.example/diet-for-high-blood-pressure/">High Blood Pressure Diet</a>
+            <a href="https://rdsmitananda.example/plans-and-packages/">Plans</a>
+            <a href="https://rdsmitananda.example/contact-us/">Contact Us</a>
+          </nav>
+        </body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr === 'https://rdsmitananda.example/contact-us/') {
+      return new Response(
+        '<html><body><a href="mailto:nutririte@gmail.com">nutririte@gmail.com</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const inspection = await InstagramDiscoveryService.inspectWebsiteDeep('https://rdsmitananda.example', undefined, 5000);
+    assert.equal(inspection.email, 'nutririte@gmail.com');
+    assert.equal(inspection.emailSourceUrl, 'https://rdsmitananda.example/contact-us/');
+    assert.equal(
+      fetchedUrls.some((u) => u.includes('diet-for-high-blood-pressure')),
+      false,
+      'False substring match on "press" in blood-pressure URL must be avoided'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('20. Rejects forms.gle non-official URLs and ignores placeholder info@government.com cfemail over real mailto', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const { checkMandatoryContactInfo } = await import('../src/services/deduplication');
+
+  const formCheck = checkMandatoryContactInfo({
+    ...baseLead,
+    businessWebsite: 'https://forms.gle/abc123XYZ'
+  });
+  assert.equal(formCheck.valid, false);
+  assert.equal(formCheck.invalidWebsite, true);
+
+  // Encoded cfemail for "info@government.com" with key 0x1a: 1a 73 74 7c 75 5a 7d 75 6c 7f 68 74 77 7f 74 6e 34 79 75 77
+  const encodedPlaceholder = '1a73747c755a7d756c7f6874777f746e34797577';
+  const ninHtml = `<html><body>
+    <span class="__cf_email__" data-cfemail="${encodedPlaceholder}">[email&#160;protected]</span>
+    <a href="mailto:director.nin@icmr.gov.in">director.nin@icmr.gov.in</a>
+  </body></html>`;
+
+  const pickedEmail = InstagramDiscoveryService.parseEmailFromHtml(ninHtml, 'https://www.nin.res.in');
+  assert.equal(pickedEmail, 'director.nin@icmr.gov.in');
+});
+
+test('21. Returns perLeadDiagnostics for all candidates and populated pipelineTrace', async () => {
+  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
+  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
+  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  SalesPilotMapsProvider.resetDiagnostics();
+  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
+  process.env.SALESPILOT_MAPS_API_KEY = 'secret_test_token_12345';
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              businessName: 'Qualified Diet Clinic',
+              phone: '+91 98200 11223',
+              website: 'https://qualified-diet.in',
+              sourceReference: 'https://maps.google.com/?cid=501'
+            },
+            {
+              businessName: 'No Email Diet Clinic',
+              phone: '+91 98200 11224',
+              website: 'https://noemail-diet.in',
+              sourceReference: 'https://maps.google.com/?cid=502'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.startsWith('https://qualified-diet.in')) {
+      return new Response(
+        '<html><body><a href="mailto:care@qualified-diet.in">Mail</a><a href="https://instagram.com/qualified_diet_ig/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.startsWith('https://noemail-diet.in')) {
+      return new Response('<html><body><p>Call us only.</p></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' }
+      });
+    }
+    if (urlStr.includes('instagram.com/qualified_diet_ig')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://www.instagram.com/accounts/login/' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+      niche: 'Clinical Dietitian',
+      country: 'India',
+      enrichContacts: true
+    });
+
+    assert.equal(res.perLeadDiagnostics.length, 2);
+    assert.equal(res.perLeadDiagnostics[0].businessName, 'Qualified Diet Clinic');
+    assert.equal(res.perLeadDiagnostics[0].finalQualificationStatus, 'QUALIFIED');
+    assert.equal(res.perLeadDiagnostics[0].extractedEmail, 'care@qualified-diet.in');
+    assert.equal(res.perLeadDiagnostics[0].instagramDiscoveryStatus, 'PROFILE_FOUND');
+    assert.equal(res.perLeadDiagnostics[0].followerExtractionStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
+
+    assert.equal(res.perLeadDiagnostics[1].businessName, 'No Email Diet Clinic');
+    assert.equal(res.perLeadDiagnostics[1].finalQualificationStatus, 'EXCLUDED');
+    assert.equal(res.perLeadDiagnostics[1].exactRejectionReason, 'missingEmail');
+    assert.equal(res.perLeadDiagnostics[1].emailExtractionStatus, 'NOT_FOUND_ON_INSPECTED_PAGES');
+
+    assert.ok(res.pipelineTrace.length >= 6);
+    const traceJson = JSON.stringify(res.pipelineTrace);
+    assert.equal(traceJson.includes('secret_test_token_12345'), false, 'Secrets must never appear in pipeline trace');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
+    else delete process.env.SALESPILOT_MAPS_API_URL;
+    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    SalesPilotMapsProvider.resetDiagnostics();
+  }
+});
+
+test('22. BuildVersionInfo returns non-secret build metadata', async () => {
+  const { APP_BUILD_TAG, getServerBuildVersionInfo, getClientBuildVersionInfo } = await import('../src/shared/buildInfo');
+  const serverInfo = getServerBuildVersionInfo();
+  const clientInfo = getClientBuildVersionInfo();
+  assert.equal(serverInfo.buildTag, APP_BUILD_TAG);
+  assert.equal(clientInfo.buildTag, APP_BUILD_TAG);
+  assert.ok(serverInfo.appVersion);
+});
+
+
 

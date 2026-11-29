@@ -10,7 +10,13 @@
  */
 
 import crypto from 'node:crypto';
-import { LeadExclusionBreakdown, LeadSearchReport, RawLead } from '../types';
+import {
+  LeadExclusionBreakdown,
+  LeadSearchReport,
+  PerLeadEnrichmentDiagnostic,
+  PipelineStageTrace,
+  RawLead
+} from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import {
   isValidHttpUrl,
@@ -86,6 +92,8 @@ export interface SalesPilotDiscoveryPipelineResult {
   };
   exclusionBreakdown: LeadExclusionBreakdown;
   searchReport: LeadSearchReport;
+  perLeadDiagnostics: PerLeadEnrichmentDiagnostic[];
+  pipelineTrace: PipelineStageTrace[];
   diagnostics: SalesPilotMapsDiagnostics;
 }
 
@@ -506,21 +514,71 @@ export class SalesPilotMapsProvider {
     params: SalesPilotMapsSearchParams,
     enrichOptions: EnrichmentBatchOptions = {}
   ): Promise<SalesPilotDiscoveryPipelineResult> {
-    const businesses = await this.searchBusinesses(params);
+    const pipelineTrace: PipelineStageTrace[] = [];
+    const safeQuerySummary = `${cleanOptionalString(params.niche) || ''}${params.category ? ` (${cleanOptionalString(params.category)})` : ''} in ${[params.city, params.state, params.country].filter(Boolean).join(', ')}`;
+    const endpointCheck = this.validateEndpointUrl();
+
+    const mapsStart = Date.now();
+    let businesses: SalesPilotBusinessRecord[];
+    try {
+      businesses = await this.searchBusinesses(params);
+      pipelineTrace.push({
+        stage: 'salespilot_maps_api',
+        requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary}`,
+        providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
+        responseStatus: 'HTTP 200 OK',
+        recordsProcessed: 1,
+        successfulRecords: 1,
+        errorMessages: [],
+        durationMs: Date.now() - mapsStart
+      });
+    } catch (err: any) {
+      const apiKey = this.getApiKey();
+      const safeErr = redactSecret(err?.message || 'SalesPilot Maps API error', apiKey);
+      pipelineTrace.push({
+        stage: 'salespilot_maps_api',
+        requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary}`,
+        providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
+        responseStatus: 'ERROR',
+        recordsProcessed: 1,
+        successfulRecords: 0,
+        errorMessages: [safeErr],
+        durationMs: Date.now() - mapsStart
+      });
+      throw err;
+    }
+
+    const discoveryStart = Date.now();
     const rawLeads = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+    const withMapsWebsite = rawLeads.filter((l) => Boolean(l.businessWebsite)).length;
+    const withMapsPhone = rawLeads.filter((l) => Boolean(l.businessPhone)).length;
+    pipelineTrace.push({
+      stage: 'business_discovery',
+      requestReceived: `Normalize ${businesses.length} Maps places`,
+      providerInvoked: 'SalesPilotMapsProvider.mapBusinessToRawLead',
+      responseStatus: businesses.length > 0 ? 'OK' : 'EMPTY',
+      recordsProcessed: businesses.length,
+      successfulRecords: rawLeads.length,
+      errorMessages:
+        businesses.length - withMapsWebsite > 0
+          ? [`${businesses.length - withMapsWebsite} places returned without an official website`, `${businesses.length - withMapsPhone} places without phone`]
+          : [],
+      durationMs: Math.max(1, Date.now() - discoveryStart)
+    });
 
     // CRITICAL: Website inspection & contact/social enrichment MUST complete BEFORE mandatory validation!
-    // Google Maps places data supplies business name, address, phone, website, but NOT public email or Instagram.
-    // Public business email and Instagram profiles are discovered during website inspection.
     const shouldEnrich = params.enrichContacts !== false;
+    const enrichStart = Date.now();
     const enrichedLeads = shouldEnrich
       ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
           maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
-          concurrency: enrichOptions.concurrency ?? 6,
-          totalBudgetMs: enrichOptions.totalBudgetMs ?? 22000
+          concurrency: enrichOptions.concurrency ?? 8,
+          totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
         })
       : rawLeads;
+    const enrichDurationMs = Date.now() - enrichStart;
 
+    const dedupeStart = Date.now();
     // NOW evaluate mandatory contact requirements, follower range filtering, and deduplication on enriched leads!
     const deduped = filterAndDeduplicateLeads(enrichedLeads, {
       minInstagramFollowers: params.minInstagramFollowers,
@@ -531,6 +589,109 @@ export class SalesPilotMapsProvider {
       seniority: [],
       companySize: [],
       maxLeads: params.maxResults || 50
+    });
+    const dedupeDurationMs = Math.max(1, Date.now() - dedupeStart);
+
+    const perLeadDiagnostics = deduped.perLeadDiagnostics || [];
+
+    const sitesAttempted = enrichedLeads.filter((l) => Boolean(l.businessWebsite)).length;
+    const sitesSucceeded = enrichedLeads.filter(
+      (l) => Boolean(l.businessWebsite && l.enrichedAt && !l.websiteFetchError && !l.enrichmentError)
+    ).length;
+    const siteErrors = Array.from(
+      new Set(
+        enrichedLeads
+          .map((l) => l.websiteFetchError || l.enrichmentError)
+          .filter((e): e is string => Boolean(e))
+      )
+    ).slice(0, 8);
+
+    pipelineTrace.push({
+      stage: 'website_enrichment',
+      requestReceived: `Inspect ${sitesAttempted} official business websites`,
+      providerInvoked: 'LeadEnrichmentService + InstagramDiscoveryService',
+      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
+      recordsProcessed: sitesAttempted,
+      successfulRecords: sitesSucceeded,
+      errorMessages: siteErrors,
+      durationMs: enrichDurationMs
+    });
+
+    const emailsExtracted = enrichedLeads.filter((l) => Boolean(l.businessEmail)).length;
+    const emailFailures = Array.from(
+      new Set(
+        perLeadDiagnostics
+          .filter((d) => !d.extractedEmail && d.website)
+          .map((d) => `${d.businessName}: ${d.emailExtractionStatus}${d.websiteFetchStatus && d.websiteFetchStatus !== 'HTTP 200 OK' ? ` (${d.websiteFetchStatus})` : ''}`)
+      )
+    ).slice(0, 8);
+
+    pipelineTrace.push({
+      stage: 'email_extraction',
+      requestReceived: `Extract public emails from homepage, /contact, /about, mailto:, and JSON-LD`,
+      providerInvoked: 'InstagramDiscoveryService.inspectWebsiteDeep',
+      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
+      recordsProcessed: sitesAttempted,
+      successfulRecords: emailsExtracted,
+      errorMessages: emailFailures,
+      durationMs: enrichDurationMs
+    });
+
+    const igFound = deduped.searchReport.instagramProfileFound;
+    pipelineTrace.push({
+      stage: 'instagram_discovery',
+      requestReceived: `Discover official Instagram profiles for ${rawLeads.length} businesses`,
+      providerInvoked: 'InstagramDiscoveryService (Website Links + Wikidata P2003)',
+      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
+      recordsProcessed: rawLeads.length,
+      successfulRecords: igFound,
+      errorMessages: igFound < rawLeads.length ? [`${rawLeads.length - igFound} businesses had no public Instagram profile discovered`] : [],
+      durationMs: enrichDurationMs
+    });
+
+    const followersRetrieved = deduped.searchReport.followerCountRetrieved;
+    const followerErrors = Array.from(
+      new Set(
+        enrichedLeads
+          .map((l) => l.instagramFollowerErrorReason)
+          .filter((r): r is string => Boolean(r))
+      )
+    ).slice(0, 6);
+
+    pipelineTrace.push({
+      stage: 'follower_extraction',
+      requestReceived: `Retrieve public follower counts for ${igFound} Instagram profiles`,
+      providerInvoked: 'InstagramDiscoveryService.verifyInstagramPlatform + JSON-LD InteractionCounter',
+      responseStatus: igFound === 0 ? 'SKIPPED' : followersRetrieved > 0 ? 'PARTIAL_OR_OK' : 'UNAVAILABLE',
+      recordsProcessed: igFound,
+      successfulRecords: followersRetrieved,
+      errorMessages: followerErrors,
+      durationMs: enrichDurationMs
+    });
+
+    pipelineTrace.push({
+      stage: 'validation_and_dedupe',
+      requestReceived: `Validate mandatory Email+Phone+Website, follower range (${params.minInstagramFollowers ?? 'any'}..${params.maxInstagramFollowers ?? 'any'}), and deduplicate`,
+      providerInvoked: 'filterAndDeduplicateLeads',
+      responseStatus: deduped.searchReport.reconciled ? 'RECONCILED' : 'UNRECONCILED',
+      recordsProcessed: enrichedLeads.length,
+      successfulRecords: deduped.finalUniqueLeads.length,
+      errorMessages:
+        deduped.exclusionBreakdown.totalExcluded > 0
+          ? [`Excluded ${deduped.exclusionBreakdown.totalExcluded} candidates`]
+          : [],
+      durationMs: dedupeDurationMs
+    });
+
+    pipelineTrace.push({
+      stage: 'final_results',
+      requestReceived: `Return qualifying leads to client UI/database`,
+      providerInvoked: 'SalesPilotMapsProvider.discoverAndEnrichBusinesses',
+      responseStatus: 'HTTP 200 OK',
+      recordsProcessed: enrichedLeads.length,
+      successfulRecords: deduped.finalUniqueLeads.length,
+      errorMessages: [],
+      durationMs: Date.now() - mapsStart
     });
 
     return {
@@ -550,6 +711,8 @@ export class SalesPilotMapsProvider {
       },
       exclusionBreakdown: deduped.exclusionBreakdown,
       searchReport: deduped.searchReport,
+      perLeadDiagnostics,
+      pipelineTrace,
       diagnostics: this.getDiagnostics()
     };
   }

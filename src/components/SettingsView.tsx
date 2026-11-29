@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { LeadProviderConfig, Workspace, ProviderStatusInfo, Client } from '../types';
+import { LeadProviderConfig, Workspace, ProviderStatusInfo, Client, BuildVersionInfo } from '../types';
 import {
   Building2,
   Database,
@@ -13,11 +13,13 @@ import {
   Plus,
   FileCode,
   AlertCircle,
-  RefreshCw
+  RefreshCw,
+  GitBranch
 } from 'lucide-react';
 import { googleSignIn, googleSignOut } from '../services/auth';
 import { SupabaseDiagnosticStatus, testSupabaseHealth } from '../services/supabase';
 import { apiUrl, authenticatedFetch } from '../services/apiClient';
+import { getClientBuildVersionInfo } from '../shared/buildInfo';
 
 interface SettingsViewProps {
   workspaces: Workspace[];
@@ -95,6 +97,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isCheckingFingerprint, setIsCheckingFingerprint] = useState(false);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
+  const [serverBuildVersion, setServerBuildVersion] = useState<BuildVersionInfo | null>(null);
+  const clientBuildVersion = getClientBuildVersionInfo();
+
+  const fetchServerBuildVersion = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/version'));
+      if (res.ok) {
+        const data = await res.json();
+        setServerBuildVersion(data);
+      }
+    } catch {
+      // Ignore transient network error in settings view
+    }
+  };
 
   const fetchSalesPilotDiag = async () => {
     setIsLoadingSalesPilotDiag(true);
@@ -168,6 +184,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     fetchSupabaseDiag();
     fetchSalesPilotDiag();
+    fetchServerBuildVersion();
   }, []);
 
   const handleRunHealthCheck = async () => {
@@ -451,6 +468,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono shrink-0">
             Requests: {salesPilotDiag?.requestCount ?? 0}
           </span>
+        </div>
+
+        {/* Build & Deployment Version Alignment */}
+        <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-200 flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 text-emerald-400" /> Build & Deployment Alignment
+            </span>
+            {serverBuildVersion && (
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  serverBuildVersion.buildTag === clientBuildVersion.buildTag
+                    ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
+                    : 'bg-amber-950 text-amber-300 border-amber-700'
+                }`}
+              >
+                {serverBuildVersion.buildTag === clientBuildVersion.buildTag
+                  ? 'Client & Backend Aligned'
+                  : 'Version Mismatch'}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+            <div>
+              <span className="text-slate-400 block text-[10px] uppercase">Client Build Tag</span>
+              <span className="font-mono text-slate-100">{clientBuildVersion.buildTag}</span>
+            </div>
+            <div>
+              <span className="text-slate-400 block text-[10px] uppercase">Backend Build Tag</span>
+              <span className="font-mono text-slate-100">{serverBuildVersion?.buildTag || 'Checking...'}</span>
+            </div>
+            <div>
+              <span className="text-slate-400 block text-[10px] uppercase">Deployed Commit SHA</span>
+              <span className="font-mono text-slate-100">
+                {serverBuildVersion?.commitShortSha || clientBuildVersion.commitShortSha || 'Local / Unset'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 block text-[10px] uppercase">Environment / Runtime</span>
+              <span className="font-mono text-slate-100">
+                {serverBuildVersion ? `${serverBuildVersion.environment} (${serverBuildVersion.runtime})` : 'Checking...'}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 

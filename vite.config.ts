@@ -17,10 +17,12 @@ export default defineConfig(({ mode }) => {
 
   const supabaseUrl = (rawUrl.includes('your-project') || rawUrl.includes('placeholder')) ? '' : rawUrl;
   const supabaseAnonKey = (rawKey.startsWith('your-') || rawKey.includes('placeholder')) ? '' : rawKey;
+  const gitCommitSha = env.VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_GIT_COMMIT_SHA || env.VITE_GIT_COMMIT_SHA || '';
   return {
     define: {
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(supabaseUrl),
       'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(supabaseAnonKey),
+      'import.meta.env.VITE_GIT_COMMIT_SHA': JSON.stringify(gitCommitSha),
     },
     plugins: [
       react(),

@@ -9,9 +9,11 @@ import {
   SearchProgressState,
   ProviderStatusInfo,
   LeadExclusionBreakdown,
-  LeadSearchReport
+  LeadSearchReport,
+  PerLeadEnrichmentDiagnostic,
+  PipelineStageTrace
 } from '../types';
-import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check } from 'lucide-react';
+import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
 
@@ -28,6 +30,8 @@ interface LeadFinderViewProps {
     persistenceMessage: string;
     exclusionBreakdown?: LeadExclusionBreakdown;
     searchReport?: LeadSearchReport;
+    perLeadDiagnostics?: PerLeadEnrichmentDiagnostic[];
+    pipelineTrace?: PipelineStageTrace[];
     metrics?: any;
   }>;
   onExecuteBusinessSearch?: (
@@ -53,6 +57,8 @@ interface LeadFinderViewProps {
     persistenceMessage: string;
     exclusionBreakdown?: LeadExclusionBreakdown;
     searchReport?: LeadSearchReport;
+    perLeadDiagnostics?: PerLeadEnrichmentDiagnostic[];
+    pipelineTrace?: PipelineStageTrace[];
     metrics?: any;
   }>;
   onNavigateToLeads: () => void;
@@ -174,8 +180,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     metrics?: any;
     exclusionBreakdown?: LeadExclusionBreakdown;
     searchReport?: LeadSearchReport;
+    perLeadDiagnostics?: PerLeadEnrichmentDiagnostic[];
+    pipelineTrace?: PipelineStageTrace[];
   } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [showDeveloperDiagnostics, setShowDeveloperDiagnostics] = useState(false);
 
   // Tag helper functions
   const handleAddJobTitle = (titleToAdd: string) => {
@@ -326,7 +335,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         uniqueLeads: result.uniqueLeads,
         metrics: result.metrics,
         exclusionBreakdown: result.exclusionBreakdown,
-        searchReport: result.searchReport
+        searchReport: result.searchReport,
+        perLeadDiagnostics: result.perLeadDiagnostics,
+        pipelineTrace: result.pipelineTrace
       });
     } catch (err: any) {
       setSearchError(err.message || 'An error occurred while finding leads.');
@@ -398,7 +409,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           persistenceMessage: `Discovered ${(data.leads || []).length} businesses via SalesPilot Maps API.`,
           metrics: data.metrics,
           exclusionBreakdown: data.exclusionBreakdown,
-          searchReport: data.searchReport
+          searchReport: data.searchReport,
+          perLeadDiagnostics: data.perLeadDiagnostics,
+          pipelineTrace: data.pipelineTrace
         };
       }
 
@@ -1494,9 +1507,191 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       {breakdown.totalExcluded} Candidates Excluded
                     </span>
                   </div>
+
+                  {breakdown.instagramFollowersUnavailable > 0 && (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold">
+                          {breakdown.instagramFollowersUnavailable} candidate{breakdown.instagramFollowersUnavailable === 1 ? ' was' : 's were'} excluded because Instagram blocked unauthenticated public follower counts
+                        </p>
+                        <p className="text-[11px] text-amber-800 mt-0.5">
+                          These leads have a valid Email, Phone, and Official Website (and a discovered Instagram profile), but Instagram returned a login wall or unauthenticated SPA shell without a public follower count. Leave Minimum and Maximum Followers blank to allow these leads to qualify.
+                        </p>
+                      </div>
+                      {(bizMinFollowers !== '' || bizMaxFollowers !== '') && searchMode === 'business' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBizMinFollowers('');
+                            setBizMaxFollowers('');
+                          }}
+                          className="shrink-0 bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                        >
+                          Clear Follower Filter
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}
+
+            {/* 3. Admin / Developer Enrichment Diagnostics (Pipeline Stage Trace + Per-Lead Inspection) */}
+            {((searchResultSummary.perLeadDiagnostics && searchResultSummary.perLeadDiagnostics.length > 0) ||
+              (searchResultSummary.pipelineTrace && searchResultSummary.pipelineTrace.length > 0)) && (
+              <div className="bg-white/95 rounded-xl border border-slate-200 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDeveloperDiagnostics((prev) => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between text-left bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <div>
+                    <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      Admin / Developer Enrichment Diagnostics
+                    </span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Inspect stage-by-stage trace and per-candidate website fetch, email extraction, Instagram discovery, and rejection reasons.
+                    </p>
+                  </div>
+                  {showDeveloperDiagnostics ? (
+                    <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+                  )}
+                </button>
+
+                {showDeveloperDiagnostics && (
+                  <div className="p-4 space-y-4 border-t border-slate-200">
+                    {searchResultSummary.pipelineTrace && searchResultSummary.pipelineTrace.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                          Execution Pipeline Stage Trace
+                        </h4>
+                        <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                          <table className="min-w-full text-[11px] text-left">
+                            <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                              <tr>
+                                <th className="px-3 py-2">Stage</th>
+                                <th className="px-3 py-2">Provider</th>
+                                <th className="px-3 py-2">Status</th>
+                                <th className="px-3 py-2">Records</th>
+                                <th className="px-3 py-2">Duration</th>
+                                <th className="px-3 py-2">Notes / Errors</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {searchResultSummary.pipelineTrace.map((st) => (
+                                <tr key={st.stage} className="hover:bg-slate-50">
+                                  <td className="px-3 py-2 font-mono font-semibold text-slate-900">{st.stage}</td>
+                                  <td className="px-3 py-2 text-slate-600">{st.providerInvoked}</td>
+                                  <td className="px-3 py-2 font-semibold text-slate-800">{st.responseStatus}</td>
+                                  <td className="px-3 py-2 font-mono">
+                                    {st.successfulRecords}/{st.recordsProcessed}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono">{st.durationMs}ms</td>
+                                  <td className="px-3 py-2 text-slate-600 max-w-xs truncate" title={st.errorMessages.join(' | ')}>
+                                    {st.errorMessages.length > 0 ? st.errorMessages.join(' | ') : 'None'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {searchResultSummary.perLeadDiagnostics && searchResultSummary.perLeadDiagnostics.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                          Per-Lead Enrichment Diagnostics ({searchResultSummary.perLeadDiagnostics.length} Candidates)
+                        </h4>
+                        <div className="overflow-x-auto border border-slate-200 rounded-lg max-h-96">
+                          <table className="min-w-full text-[11px] text-left">
+                            <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] sticky top-0">
+                              <tr>
+                                <th className="px-2.5 py-2">Business</th>
+                                <th className="px-2.5 py-2">Website Fetch</th>
+                                <th className="px-2.5 py-2">Email Status</th>
+                                <th className="px-2.5 py-2">Extracted Email</th>
+                                <th className="px-2.5 py-2">Instagram</th>
+                                <th className="px-2.5 py-2">Followers</th>
+                                <th className="px-2.5 py-2">Outcome</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {searchResultSummary.perLeadDiagnostics.map((row, idx) => (
+                                <tr key={`${row.businessName}-${idx}`} className="hover:bg-slate-50">
+                                  <td className="px-2.5 py-2 font-semibold text-slate-900">
+                                    <div>{row.businessName}</div>
+                                    {row.website && (
+                                      <div className="text-[10px] font-mono text-slate-500 truncate max-w-[180px]">
+                                        {row.website}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="px-2.5 py-2 font-mono text-[10px] text-slate-700">
+                                    {row.websiteFetchStatus}
+                                    {row.durationMs !== undefined ? ` (${row.durationMs}ms)` : ''}
+                                  </td>
+                                  <td className="px-2.5 py-2 font-mono text-[10px] text-slate-700">
+                                    {row.emailExtractionStatus}
+                                  </td>
+                                  <td className="px-2.5 py-2">
+                                    {row.extractedEmail ? (
+                                      <div>
+                                        <div className="font-mono text-emerald-700">{row.extractedEmail}</div>
+                                        {row.emailSourceUrl && (
+                                          <div className="text-[10px] text-slate-400 truncate max-w-[160px]" title={row.emailSourceUrl}>
+                                            {row.emailSourceUrl}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-400">—</span>
+                                    )}
+                                  </td>
+                                  <td className="px-2.5 py-2">
+                                    <div className="font-mono text-[10px]">{row.instagramDiscoveryStatus}</div>
+                                    {row.instagramProfileUrl && (
+                                      <div className="text-[10px] text-purple-700 truncate max-w-[140px]">
+                                        {row.instagramProfileUrl}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="px-2.5 py-2">
+                                    <div className="font-mono text-[10px]">
+                                      {row.followerCount !== undefined ? row.followerCount.toLocaleString() : row.followerExtractionStatus}
+                                    </div>
+                                    {row.followerFailureReason && (
+                                      <div className="text-[10px] text-amber-700 truncate max-w-[160px]" title={row.followerFailureReason}>
+                                        {row.followerFailureReason}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="px-2.5 py-2">
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded font-bold text-[10px] ${
+                                        row.finalQualificationStatus === 'QUALIFIED'
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      }`}
+                                    >
+                                      {row.finalQualificationStatus === 'QUALIFIED'
+                                        ? 'QUALIFIED'
+                                        : row.exactRejectionReason || 'EXCLUDED'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* B2B Prospect Intelligence Breakdown */}
             {leads.length > 0 && (

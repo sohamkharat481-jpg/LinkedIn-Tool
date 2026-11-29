@@ -8,6 +8,7 @@ import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
+import { getServerBuildVersionInfo } from '../shared/buildInfo';
 
 export const apiRouter = express.Router();
 
@@ -50,8 +51,13 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'LinkedIn Lead Finder API',
+    version: getServerBuildVersionInfo(),
     timestamp: new Date().toISOString()
   });
+});
+
+apiRouter.get('/version', (_req: Request, res: Response) => {
+  res.json(getServerBuildVersionInfo());
 });
 
 apiRouter.get('/supabase-status', async (_req: Request, res: Response) => {
@@ -78,12 +84,16 @@ apiRouter.get('/env-diagnostic', async (_req: Request, res: Response) => {
 apiRouter.get('/diagnostics', async (_req: Request, res: Response) => {
   try {
     const providerDiag = ServerLeadProviderService.getDiagnostics();
+    const salesPilotDiag = SalesPilotMapsProvider.getDiagnostics();
     const supabaseDiag = await testSupabaseHealth();
     
     res.json({
       timestamp: new Date().toISOString(),
+      version: getServerBuildVersionInfo(),
       providers: {
-        activeProvider: providerDiag.ActiveProvider
+        activeProvider: providerDiag.ActiveProvider,
+        secondaryProvider: providerDiag.SecondaryProvider,
+        salesPilotMaps: salesPilotDiag
       },
       database: {
         clientStatus: supabaseDiag.supabaseClientStatus,
@@ -228,6 +238,7 @@ const executeLeadSearch = async (
         },
         exclusionBreakdown: dedupeResult.exclusionBreakdown,
         searchReport: dedupeResult.searchReport,
+        perLeadDiagnostics: dedupeResult.perLeadDiagnostics || [],
         leads: dedupeResult.finalUniqueLeads
       }
     };
@@ -513,11 +524,18 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       metrics: result.metrics,
       exclusionBreakdown: result.exclusionBreakdown,
       searchReport: result.searchReport,
-      diagnostics: result.diagnostics
+      perLeadDiagnostics: result.perLeadDiagnostics,
+      pipelineTrace: result.pipelineTrace,
+      diagnostics: result.diagnostics,
+      version: getServerBuildVersionInfo()
     });
   } catch (err: any) {
     const msg = err?.message || 'SalesPilot Maps discovery failed.';
-    const status = msg.includes('not configured') ? 503 : 502;
+    const status = msg.includes('not configured')
+      ? 503
+      : msg.includes('Minimum followers')
+      ? 400
+      : 502;
     res.status(status).json({ success: false, error: msg });
   }
 });

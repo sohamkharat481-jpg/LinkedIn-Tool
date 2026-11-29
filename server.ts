@@ -20,6 +20,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { apiRouter } from './src/server/apiHandler';
+import { getServerBuildVersionInfo } from './src/shared/buildInfo';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +54,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'LinkedIn Lead Finder API',
+    version: getServerBuildVersionInfo(),
     timestamp: new Date().toISOString()
   });
 });
@@ -61,6 +63,7 @@ app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'LinkedIn Lead Finder API',
+    version: getServerBuildVersionInfo(),
     timestamp: new Date().toISOString()
   });
 });

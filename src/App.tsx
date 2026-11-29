@@ -351,7 +351,8 @@ export default function App() {
             : 'No candidates matched the provided search filters.',
         metrics: searchResult.metrics,
         exclusionBreakdown: searchResult.exclusionBreakdown,
-        searchReport: searchResult.searchReport
+        searchReport: searchResult.searchReport,
+        perLeadDiagnostics: searchResult.perLeadDiagnostics
     };
   };
 
@@ -410,7 +411,9 @@ export default function App() {
           : 'No businesses matched the provided SalesPilot Maps query.',
       metrics: payload.metrics,
       exclusionBreakdown: payload.exclusionBreakdown,
-      searchReport: payload.searchReport
+      searchReport: payload.searchReport,
+      perLeadDiagnostics: payload.perLeadDiagnostics,
+      pipelineTrace: payload.pipelineTrace
     };
   };
 

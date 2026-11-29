@@ -34,7 +34,8 @@ export interface EnrichmentBatchOptions {
  */
 export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
   lead: T,
-  enrichment: InstagramDiscoveryResult
+  enrichment: InstagramDiscoveryResult,
+  durationMs?: number
 ): T {
   const isLookupFailed = enrichment.instagramVerificationStatus === 'Lookup Failed';
 
@@ -153,6 +154,9 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     linkedInVerificationStatus,
     lastVerifiedAt: enrichment.enrichedAt || lead.lastVerifiedAt,
     websiteFetchError: enrichment.websiteFetchError,
+    websiteFetchStatus: enrichment.websiteFetchStatus || (lead as RawLead).websiteFetchStatus,
+    emailExtractionStatus: enrichment.emailExtractionStatus || (lead as RawLead).emailExtractionStatus,
+    enrichmentDurationMs: durationMs ?? (lead as RawLead).enrichmentDurationMs,
     enrichmentError: undefined,
     enrichmentSource: enrichment.enrichmentSource || lead.enrichmentSource,
     enrichedAt: enrichment.enrichedAt || lead.enrichedAt,
@@ -203,7 +207,8 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
 export class LeadEnrichmentService {
   /**
    * Automatically enriches leads that have an official website (or missing contact/Instagram info)
-   * using bounded concurrency and an overall deadline so lead discovery remains responsive.
+   * using a sliding worker pool with bounded concurrency and an overall deadline so fast sites
+   * are never blocked behind slow ones.
    */
   static async enrichLeadsBatch<T extends RawLead | LeadRecord>(
     leads: T[],
@@ -212,8 +217,8 @@ export class LeadEnrichmentService {
     if (!Array.isArray(leads) || leads.length === 0) return [];
 
     const maxLeads = options.maxLeadsToEnrich ?? 25;
-    const concurrency = options.concurrency ?? 6;
-    const totalBudgetMs = options.totalBudgetMs ?? 18000;
+    const concurrency = Math.max(1, options.concurrency ?? 8);
+    const totalBudgetMs = options.totalBudgetMs ?? 28000;
     const deadline = Date.now() + totalBudgetMs;
 
     const output = [...leads];
@@ -244,66 +249,87 @@ export class LeadEnrichmentService {
       }
     }
     const candidateIndices = [...websiteIndices, ...resolutionIndices].slice(0, maxLeads);
+    if (candidateIndices.length === 0) return output;
 
-    for (let i = 0; i < candidateIndices.length; i += concurrency) {
-      if (Date.now() >= deadline) {
-        console.warn('[Enrichment] Global search-time enrichment budget reached; marking remaining unenriched candidates.');
-        for (let j = i; j < candidateIndices.length; j++) {
-          const remainingIdx = candidateIndices[j];
-          const remainingLead = output[remainingIdx];
-          if (!remainingLead.enrichedAt) {
-            output[remainingIdx] = {
-              ...remainingLead,
-              enrichmentError: 'Global enrichment time budget reached before completion'
-            };
-          }
-        }
-        break;
-      }
+    let nextPointer = 0;
+    const workerCount = Math.min(concurrency, candidateIndices.length);
 
-      const chunk = candidateIndices.slice(i, i + concurrency);
-      await Promise.all(
-        chunk.map(async (leadIdx) => {
-          const lead = output[leadIdx];
-          try {
-            const remainingMs = Math.max(1000, deadline - Date.now());
-            const inspectBudgetMs = Math.min(4500, Math.max(1500, remainingMs - 1500));
-            const result = await Promise.race<InstagramDiscoveryResult | null>([
-              InstagramDiscoveryService.discoverForLead(
-                {
-                  fullName: lead.fullName,
-                  companyName: lead.companyName,
-                  businessWebsite: lead.businessWebsite,
-                  profileUrl: lead.profileUrl,
-                  location: lead.location,
-                  city: lead.businessCity,
-                  country: lead.businessCountry,
-                  businessCategory: lead.businessCategory,
-                  currentUsername: lead.instagramUsername
-                },
-                { inspectBudgetMs }
-              ),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 8000)))
-            ]);
+    const runWorker = async () => {
+      while (true) {
+        const currentPos = nextPointer++;
+        if (currentPos >= candidateIndices.length) return;
 
-            if (result) {
-              output[leadIdx] = mergeEnrichmentIntoLead(lead, result);
-            } else {
-              output[leadIdx] = {
-                ...lead,
-                enrichmentError: 'Enrichment timed out before completion'
-              };
-            }
-          } catch (err: any) {
-            console.warn(`[Enrichment] Warning for "${lead.fullName}":`, err?.message || err);
+        const leadIdx = candidateIndices[currentPos];
+        const lead = output[leadIdx];
+        const remainingMs = deadline - Date.now();
+
+        if (remainingMs <= 400) {
+          if (!lead.enrichedAt) {
             output[leadIdx] = {
               ...lead,
-              enrichmentError: err?.message || 'Enrichment request failed'
+              enrichmentError: 'Global enrichment time budget reached before completion',
+              websiteFetchStatus: (lead as RawLead).websiteFetchStatus || 'BUDGET_EXHAUSTED',
+              emailExtractionStatus: (lead as RawLead).emailExtractionStatus || 'SKIPPED_BUDGET_EXHAUSTED'
             };
           }
-        })
-      );
-    }
+          continue;
+        }
+
+        const leadStart = Date.now();
+        let raceTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const inspectBudgetMs = Math.min(7500, Math.max(2000, remainingMs - 1000));
+          const perLeadTimeoutMs = Math.min(remainingMs, 10000);
+
+          const result = await Promise.race<InstagramDiscoveryResult | null>([
+            InstagramDiscoveryService.discoverForLead(
+              {
+                fullName: lead.fullName,
+                companyName: lead.companyName,
+                businessWebsite: lead.businessWebsite,
+                profileUrl: lead.profileUrl,
+                location: lead.location,
+                city: lead.businessCity,
+                country: lead.businessCountry,
+                businessCategory: lead.businessCategory,
+                currentUsername: lead.instagramUsername
+              },
+              { inspectBudgetMs }
+            ),
+            new Promise<null>((resolve) => {
+              raceTimer = setTimeout(() => resolve(null), perLeadTimeoutMs);
+            })
+          ]);
+
+          const durationMs = Date.now() - leadStart;
+          if (result) {
+            output[leadIdx] = mergeEnrichmentIntoLead(lead, result, durationMs);
+          } else {
+            output[leadIdx] = {
+              ...lead,
+              enrichmentDurationMs: durationMs,
+              websiteFetchStatus: (lead as RawLead).websiteFetchStatus || 'TIMEOUT',
+              emailExtractionStatus: (lead as RawLead).emailExtractionStatus || 'TIMEOUT',
+              enrichmentError: `Enrichment timed out after ${durationMs}ms before completion`
+            };
+          }
+        } catch (err: any) {
+          const durationMs = Date.now() - leadStart;
+          console.warn(`[Enrichment] Warning for "${lead.fullName}":`, err?.message || err);
+          output[leadIdx] = {
+            ...lead,
+            enrichmentDurationMs: durationMs,
+            websiteFetchStatus: (lead as RawLead).websiteFetchStatus || 'ERROR',
+            emailExtractionStatus: (lead as RawLead).emailExtractionStatus || 'ERROR',
+            enrichmentError: err?.message || 'Enrichment request failed'
+          };
+        } finally {
+          if (raceTimer) clearTimeout(raceTimer);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     return output;
   }

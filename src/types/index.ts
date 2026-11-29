@@ -110,6 +110,9 @@ export interface RawLead {
   entityPeriod?: EntityPeriod;
   activeEvidence?: string;
   websiteFetchError?: string;
+  websiteFetchStatus?: string;
+  emailExtractionStatus?: string;
+  enrichmentDurationMs?: number;
   enrichmentError?: string;
   id?: string;
 }
@@ -376,6 +379,47 @@ export interface LeadSearchReport {
   exclusionBreakdown: LeadExclusionBreakdown;
 }
 
+export interface PerLeadEnrichmentDiagnostic {
+  businessName: string;
+  website?: string;
+  websiteFetchStatus: string;
+  emailExtractionStatus: string;
+  extractedEmail?: string;
+  emailSourceUrl?: string;
+  instagramProfileUrl?: string;
+  instagramDiscoveryStatus: InstagramProfileStatus;
+  followerCount?: number;
+  followerExtractionStatus: InstagramFollowerStatus;
+  followerFailureReason?: string;
+  finalQualificationStatus: 'QUALIFIED' | 'EXCLUDED';
+  exactRejectionReason: string | null;
+  secondaryIssues?: string[];
+  durationMs?: number;
+}
+
+export interface PipelineStageTrace {
+  stage: string;
+  requestReceived: string;
+  providerInvoked: string;
+  responseStatus: string;
+  recordsProcessed: number;
+  successfulRecords: number;
+  errorMessages: string[];
+  durationMs: number;
+}
+
+export interface BuildVersionInfo {
+  appVersion: string;
+  buildTag: string;
+  commitSha: string | null;
+  commitShortSha: string | null;
+  gitRef: string | null;
+  deploymentId: string | null;
+  environment: string;
+  runtime: string;
+  timestamp: string;
+}
+
 export interface DeduplicationResult {
   rawCandidatesCount: number;
   validRecordsCount: number;
@@ -392,6 +436,7 @@ export interface DeduplicationResult {
   finalUniqueLeads: RawLead[];
   exclusionBreakdown: LeadExclusionBreakdown;
   searchReport: LeadSearchReport;
+  perLeadDiagnostics?: PerLeadEnrichmentDiagnostic[];
 }
 
 export interface GoogleSheetExportResult {

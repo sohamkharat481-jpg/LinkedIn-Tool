@@ -63,6 +63,8 @@ export interface WebsiteInspectionResult {
   otherSocialUrls?: string[];
   contactPageUrl?: string;
   fetchError?: string;
+  websiteFetchStatus?: string;
+  finalUrl?: string;
   sourcePageUrl?: string;
 }
 
@@ -98,6 +100,8 @@ export interface InstagramDiscoveryResult {
   otherSocialUrls?: string[];
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed';
   websiteFetchError?: string;
+  websiteFetchStatus?: string;
+  emailExtractionStatus?: string;
   enrichmentSource?: string;
   enrichedAt?: string;
 }
@@ -227,7 +231,7 @@ export class InstagramDiscoveryService {
           fullName: target.fullName,
           companyName: resolvedCompanyName
         },
-        options.inspectBudgetMs ?? 4500
+        options.inspectBudgetMs ?? 7500
       );
     }
 
@@ -265,6 +269,32 @@ export class InstagramDiscoveryService {
       sourceParts.push('Wikidata');
     }
 
+    const resolvedWebsiteFetchStatus = !validWebsite
+      ? rawExistingWebsite
+        ? 'EXCLUDED_NON_OFFICIAL_URL'
+        : 'NO_WEBSITE'
+      : inspection.websiteFetchStatus || (inspection.fetchError ? `FAILED (${inspection.fetchError})` : 'HTTP 200 OK');
+
+    const resolvedEmailExtractionStatus = (() => {
+      if (inspection.email) {
+        const src = inspection.emailSourceUrl || '';
+        if (!src || src === validWebsite || src === inspection.finalUrl) {
+          return 'EXTRACTED_HOMEPAGE';
+        }
+        try {
+          const p = new URL(src).pathname.toLowerCase();
+          if (p === '' || p === '/') return 'EXTRACTED_HOMEPAGE';
+          if (/(about|team|our-story|who-we-are|leadership)/i.test(p)) return 'EXTRACTED_ABOUT_PAGE';
+          if (/(contact|impressum|enquir|inquir|get-in-touch|find-us)/i.test(p)) return 'EXTRACTED_CONTACT_PAGE';
+        } catch {}
+        return 'EXTRACTED_SUBPAGE';
+      }
+      if (wikidataEmail) return 'EXTRACTED_WIKIDATA';
+      if (!validWebsite) return rawExistingWebsite ? 'SKIPPED_INVALID_WEBSITE' : 'SKIPPED_NO_WEBSITE';
+      if (inspection.fetchError) return 'WEBSITE_FETCH_FAILED';
+      return 'NOT_FOUND_ON_INSPECTED_PAGES';
+    })();
+
     const enrichmentFields = {
       discoveredEmail: email,
       discoveredEmailStatus: inspection.emailVerifiedStatus,
@@ -285,6 +315,9 @@ export class InstagramDiscoveryService {
         : validWebsite
         ? 'Not found'
         : 'Not listed') as 'Available' | 'Not found' | 'Not listed',
+      websiteFetchError: inspection.fetchError,
+      websiteFetchStatus: resolvedWebsiteFetchStatus,
+      emailExtractionStatus: resolvedEmailExtractionStatus,
       enrichmentSource: sourceParts.length > 0 ? Array.from(new Set(sourceParts)).join(' + ') : 'Inspection Engine',
       enrichedAt: checkedAt
     };
@@ -394,7 +427,6 @@ export class InstagramDiscoveryService {
           instagramLastCheckedAt: checkedAt,
           instagramProfileStatus: 'LOOKUP_FAILED',
           instagramFollowerStatus: 'NOT_CHECKED',
-          websiteFetchError: inspection.fetchError,
           ...enrichmentFields
         };
       }
@@ -961,23 +993,37 @@ export class InstagramDiscoveryService {
   public static async inspectWebsiteDeep(
     websiteUrl: string,
     targetHint?: { fullName?: string; companyName?: string },
-    budgetMs = 4500
+    budgetMs = 7500
   ): Promise<WebsiteInspectionResult> {
     const normalizedRoot = this.sanitizeAndNormalizeUrl(websiteUrl);
     if (!normalizedRoot) {
-      return { fetchError: 'Invalid or unsafe website URL' };
+      return {
+        fetchError: 'Invalid or unsafe website URL',
+        websiteFetchStatus: 'INVALID_OR_UNSAFE_URL'
+      };
     }
 
     const inspectDeadline = Date.now() + budgetMs;
 
-    const rootOrigin = (() => {
+    const getOriginFromUrl = (raw: string) => {
       try {
-        const p = new URL(normalizedRoot);
+        const p = new URL(raw);
         return `${p.protocol}//${p.host}`;
       } catch {
-        return normalizedRoot;
+        return raw;
       }
-    })();
+    };
+
+    const normalizeSeenKey = (raw: string) => {
+      try {
+        const p = new URL(raw);
+        const h = p.hostname.toLowerCase().replace(/^www\./, '');
+        const path = p.pathname.replace(/\/+$/, '');
+        return `${h}${path}${p.search}`;
+      } catch {
+        return raw.replace(/\/+$/, '').toLowerCase();
+      }
+    };
 
     const allInstagramCandidates: InstagramCandidateMatch[] = [];
     const emailCandidates: Array<{
@@ -1000,26 +1046,37 @@ export class InstagramDiscoveryService {
     const otherSocialSet = new Set<string>();
     let contactPageUrl: string | undefined;
     let sourcePageUrl: string | undefined;
+    let homepageError: string | undefined;
+    let homepageFetchStatus: string | undefined;
     let lastError: string | undefined;
     let anyPageSucceeded = false;
 
     const processPageResult = (
       currentUrl: string,
-      pageResult: WebsiteInspectionResult & { html?: string }
+      pageResult: WebsiteInspectionResult & { html?: string },
+      isHomepage = false
     ) => {
+      const effectiveUrl = pageResult.finalUrl || currentUrl;
       if (pageResult.fetchError) {
+        if (isHomepage) {
+          homepageError = pageResult.fetchError;
+          homepageFetchStatus = pageResult.websiteFetchStatus;
+        }
         lastError = pageResult.fetchError;
         return;
       }
       anyPageSucceeded = true;
+      if (isHomepage && pageResult.websiteFetchStatus) {
+        homepageFetchStatus = pageResult.websiteFetchStatus;
+      }
 
-      if (isGenuineContactPageUrl(currentUrl) && (!contactPageUrl || /contact|impressum/i.test(currentUrl))) {
-        contactPageUrl = currentUrl;
+      if (isGenuineContactPageUrl(effectiveUrl) && (!contactPageUrl || /contact|impressum/i.test(effectiveUrl))) {
+        contactPageUrl = effectiveUrl;
       }
 
       if (pageResult.instagramCandidates && pageResult.instagramCandidates.length > 0) {
         allInstagramCandidates.push(...pageResult.instagramCandidates);
-        if (!sourcePageUrl) sourcePageUrl = currentUrl;
+        if (!sourcePageUrl) sourcePageUrl = effectiveUrl;
       }
 
       if (pageResult.instagramFollowersFromWebsite !== undefined && websiteFollowers === undefined) {
@@ -1031,27 +1088,27 @@ export class InstagramDiscoveryService {
       if (pageResult.email) {
         const emailMatchScore = this.scoreEmailForDomain(
           pageResult.email,
-          normalizedRoot,
+          effectiveUrl || normalizedRoot,
           pageResult.emailVerifiedStatus || 'Verified Business Email',
-          isGenuineContactPageUrl(currentUrl)
+          isGenuineContactPageUrl(effectiveUrl)
         );
         emailCandidates.push({
           email: pageResult.email,
           status: pageResult.emailVerifiedStatus || 'Verified Business Email',
-          sourceUrl: currentUrl,
+          sourceUrl: effectiveUrl,
           score: emailMatchScore
         });
-        if (!sourcePageUrl) sourcePageUrl = currentUrl;
+        if (!sourcePageUrl) sourcePageUrl = effectiveUrl;
       }
 
       if (pageResult.phone && !bestPhone) {
         bestPhone = pageResult.phone;
-        phoneSourceUrl = currentUrl;
-        sourcePageUrl = sourcePageUrl || currentUrl;
+        phoneSourceUrl = effectiveUrl;
+        sourcePageUrl = sourcePageUrl || effectiveUrl;
       }
       if (pageResult.contactPerson && !bestContactPerson) {
         bestContactPerson = pageResult.contactPerson;
-        sourcePageUrl = sourcePageUrl || currentUrl;
+        sourcePageUrl = sourcePageUrl || effectiveUrl;
       }
       if (pageResult.address && !bestAddress) {
         bestAddress = pageResult.address;
@@ -1072,30 +1129,34 @@ export class InstagramDiscoveryService {
       }
     };
 
-    // 1. Fetch homepage first with bounded timeout so subpages get parallel execution time
-    const homepageTimeout = Math.min(3500, Math.max(1500, Math.round(budgetMs * 0.65)));
+    // 1. Fetch homepage first with generous bounded timeout so redirects & subpage links resolve cleanly
+    const homepageTimeout = Math.min(4800, Math.max(2500, Math.round(budgetMs * 0.65)));
     const homepageResult = await this.fetchAndParsePage(
       normalizedRoot,
       normalizedRoot,
       targetHint?.companyName,
       homepageTimeout
     );
-    processPageResult(normalizedRoot, homepageResult);
+    const effectiveRoot = homepageResult.finalUrl || normalizedRoot;
+    const rootOrigin = getOriginFromUrl(effectiveRoot);
+    processPageResult(normalizedRoot, homepageResult, true);
 
     // 2. Collect discovered subpages + high-signal fallback contact/about/team paths
     const subpageQueue: string[] = [];
-    const seenUrls = new Set<string>([normalizedRoot, normalizedRoot.replace(/\/+$/, '')]);
+    const seenKeys = new Set<string>([
+      normalizeSeenKey(normalizedRoot),
+      normalizeSeenKey(effectiveRoot)
+    ]);
 
     if (homepageResult.html) {
-      const discoveredLinks = this.extractContactSubpageLinks(homepageResult.html, normalizedRoot);
+      const discoveredLinks = this.extractContactSubpageLinks(homepageResult.html, effectiveRoot);
       for (const link of discoveredLinks) {
         if (!contactPageUrl && isGenuineContactPageUrl(link)) {
           contactPageUrl = link;
         }
-        const normLink = link.replace(/\/+$/, '');
-        if (!seenUrls.has(link) && !seenUrls.has(normLink)) {
-          seenUrls.add(link);
-          seenUrls.add(normLink);
+        const key = normalizeSeenKey(link);
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
           subpageQueue.push(link);
         }
       }
@@ -1113,27 +1174,32 @@ export class InstagramDiscoveryService {
     ];
     for (const path of commonPaths) {
       const fallbackUrl = `${rootOrigin}${path}`;
-      if (!seenUrls.has(fallbackUrl)) {
-        seenUrls.add(fallbackUrl);
+      const key = normalizeSeenKey(fallbackUrl);
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
         subpageQueue.push(fallbackUrl);
       }
     }
 
-    const hasAllKeySignals =
+    const hasEssentialSignals = () =>
+      emailCandidates.length > 0 &&
       allInstagramCandidates.length > 0 &&
-      emailCandidates.some((e) => e.status === 'Verified Business Email') &&
       Boolean(bestPhone) &&
-      Boolean(bestContactPerson) &&
-      Boolean(contactPageUrl);
+      Boolean(contactPageUrl || anyPageSucceeded);
 
-    // 3. Inspect top 5 contact/about subpages in parallel while budget remains
-    const remainingBudgetMs = inspectDeadline - Date.now();
-    if (!hasAllKeySignals && remainingBudgetMs > 300 && subpageQueue.length > 0) {
-      const topSubpages = subpageQueue.slice(0, 5);
-      const subpageTimeout = Math.min(3000, Math.max(1000, remainingBudgetMs));
+    // 3. Inspect top 6 prioritized subpages with bounded per-host concurrency (2 at a time)
+    // so shared WordPress/PHP hosts do not throttle or time out from a 5-request burst.
+    const topSubpages = subpageQueue.slice(0, 6);
+    for (let i = 0; i < topSubpages.length; i += 2) {
+      if (hasEssentialSignals()) break;
+      const remainingBudgetMs = inspectDeadline - Date.now();
+      if (remainingBudgetMs <= 350) break;
+
+      const pair = topSubpages.slice(i, i + 2);
+      const subpageTimeout = Math.min(4200, Math.max(1200, remainingBudgetMs));
       const settled = await Promise.allSettled(
-        topSubpages.map((subUrl) =>
-          this.fetchAndParsePage(subUrl, normalizedRoot, targetHint?.companyName, subpageTimeout).then(
+        pair.map((subUrl) =>
+          this.fetchAndParsePage(subUrl, effectiveRoot, targetHint?.companyName, subpageTimeout).then(
             (res) => ({ url: subUrl, res })
           )
         )
@@ -1141,7 +1207,7 @@ export class InstagramDiscoveryService {
 
       for (const item of settled) {
         if (item.status === 'fulfilled') {
-          processPageResult(item.value.url, item.value.res);
+          processPageResult(item.value.url, item.value.res, false);
         }
       }
     }
@@ -1155,7 +1221,7 @@ export class InstagramDiscoveryService {
       allInstagramCandidates,
       targetHint?.fullName,
       targetHint?.companyName,
-      normalizedRoot
+      effectiveRoot
     );
 
     if (
@@ -1165,9 +1231,14 @@ export class InstagramDiscoveryService {
       !bestPhone &&
       !bestContactPerson &&
       !bestAddress &&
-      lastError
+      (homepageError || lastError)
     ) {
-      return { fetchError: lastError };
+      const primaryErr = homepageError || lastError;
+      return {
+        fetchError: primaryErr,
+        websiteFetchStatus: homepageFetchStatus || `FAILED (${primaryErr})`,
+        finalUrl: effectiveRoot
+      };
     }
 
     return {
@@ -1188,7 +1259,9 @@ export class InstagramDiscoveryService {
       linkedInUrl: bestLinkedInUrl,
       otherSocialUrls: otherSocialSet.size > 0 ? Array.from(otherSocialSet) : undefined,
       contactPageUrl: isGenuineContactPageUrl(contactPageUrl) ? contactPageUrl : undefined,
-      sourcePageUrl: chosenEmail?.sourceUrl || phoneSourceUrl || sourcePageUrl || contactPageUrl
+      sourcePageUrl: chosenEmail?.sourceUrl || phoneSourceUrl || sourcePageUrl || contactPageUrl,
+      websiteFetchStatus: homepageFetchStatus || 'HTTP 200 OK',
+      finalUrl: effectiveRoot
     };
   }
 
@@ -1295,7 +1368,7 @@ export class InstagramDiscoveryService {
     url: string,
     websiteUrl?: string,
     companyName?: string,
-    timeoutMs = 4500
+    timeoutMs = 5000
   ): Promise<WebsiteInspectionResult & { html?: string }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1304,40 +1377,57 @@ export class InstagramDiscoveryService {
       const response = await fetch(url, {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9'
         },
         redirect: 'follow',
         signal: controller.signal
       });
-      clearTimeout(timer);
+
+      const finalUrl = response.url || url;
 
       if (!response.ok) {
-        return { fetchError: `HTTP status ${response.status} ${response.statusText}` };
+        const statusStr = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+        return {
+          fetchError: `HTTP status ${response.status} ${response.statusText}`.trim(),
+          websiteFetchStatus: statusStr,
+          finalUrl
+        };
       }
       const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('text/html') && !contentType.includes('text/plain')) {
-        return { fetchError: `Non-HTML content type (${contentType})` };
+      if (contentType && !contentType.includes('text/html') && !contentType.includes('text/plain') && !contentType.includes('application/xhtml+xml')) {
+        return {
+          fetchError: `Non-HTML content type (${contentType})`,
+          websiteFetchStatus: `NON_HTML (${contentType.split(';')[0]})`,
+          finalUrl
+        };
       }
 
-      // Limit response buffer to ~1MB
+      // Allow up to 8MB so modern SSR frameworks (Wix, Elementor, Next.js) keep footer/contact mailto links intact
       const textBuffer = await response.text();
-      const html = textBuffer.length > 1024 * 1024 ? textBuffer.substring(0, 1024 * 1024) : textBuffer;
+      const maxHtmlBytes = 8 * 1024 * 1024;
+      const html = textBuffer.length > maxHtmlBytes ? textBuffer.substring(0, maxHtmlBytes) : textBuffer;
 
-      const parsed = this.parseContactBundleFromHtml(html, websiteUrl || url, companyName);
+      const parsed = this.parseContactBundleFromHtml(html, finalUrl || websiteUrl || url, companyName);
 
       return {
         ...parsed,
+        websiteFetchStatus: `HTTP ${response.status} OK`,
+        finalUrl,
         html
       };
     } catch (err: any) {
+      const isTimeout = err?.name === 'AbortError';
+      const msg = isTimeout
+        ? `Connection timed out after ${timeoutMs}ms`
+        : err?.message || 'Network connection failed';
+      return {
+        fetchError: msg,
+        websiteFetchStatus: isTimeout ? `TIMEOUT (${timeoutMs}ms)` : `NETWORK_ERROR (${msg.slice(0, 60)})`
+      };
+    } finally {
       clearTimeout(timer);
-      const msg =
-        err.name === 'AbortError'
-          ? `Connection timed out after ${timeoutMs}ms`
-          : err.message || 'Network connection failed';
-      return { fetchError: msg };
     }
   }
 
@@ -1598,11 +1688,8 @@ export class InstagramDiscoveryService {
     const regex = /<a\b[^>]*\bhref=["']([^"'\s<>]+)["']/gi;
     let match: RegExpExecArray | null;
 
-    const keywords = [
-      'contact', 'impressum', 'legal', 'privacy', 'about', 'team', 'leadership',
-      'people', 'reach', 'staff', 'office', 'offices', 'press', 'media', 'support',
-      'company', 'get-in-touch', 'find-us', 'inquiries', 'enquiries', 'our-story', 'who-we-are'
-    ];
+    const contactKeywordPattern =
+      /(?:^|[\/_-])(contact(?:-?us)?|impressum|legal|privacy(?:-?policy)?|about(?:-?us|(?=[a-z0-9-]*))?|team|our-team|leadership|people|reach(?:-?us)?|staff|office|offices|press|media|support|company|get-in-touch|find-us|inquiries|enquiries|our-story|who-we-are|connect)(?:$|[\/_-])/i;
 
     while ((match = regex.exec(html)) !== null) {
       const href = match[1];
@@ -1618,8 +1705,8 @@ export class InstagramDiscoveryService {
           if (/\.(css|js|mjs|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|pdf|zip|xml|json|mp4|mp3)$/i.test(pathLower)) {
             continue;
           }
-          // Skip app directories / category listings / blog archives
-          if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:apps|categories|integrations|templates|blog|news|articles|docs|marketplace|directory|tag|tags)\b/i.test(pathLower)) {
+          // Skip app directories / category listings / blog archives / service articles
+          if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:apps|categories|integrations|templates|blog|post|posts|news|articles|plans-and-packages|docs|marketplace|directory|tag|tags)\b/i.test(pathLower)) {
             continue;
           }
           // Skip foreign-language duplicates like /es/about, /fr/contact unless root URL is localized
@@ -1627,7 +1714,7 @@ export class InstagramDiscoveryService {
           if (langPrefixMatch && langPrefixMatch[1].toLowerCase() !== rootLang) {
             continue;
           }
-          if (keywords.some((kw) => pathLower.includes(kw))) {
+          if (contactKeywordPattern.test(pathLower)) {
             const clean = absoluteUrl.toString();
             if (!links.includes(clean) && clean !== rootUrl) {
               links.push(clean);
@@ -1767,7 +1854,7 @@ export class InstagramDiscoveryService {
       try {
         const siteHost = new URL(websiteUrl).hostname.replace(/^www\./, '').toLowerCase();
         if (domain === siteHost || siteHost.endsWith(`.${domain}`) || domain.endsWith(`.${siteHost}`)) {
-          score += 50;
+          score += 75;
         }
       } catch {}
     }
@@ -1777,7 +1864,7 @@ export class InstagramDiscoveryService {
     } else if (/^(legal|privacy|security)\b/.test(local)) {
       score += 12;
     }
-    if (/\b(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|aol\.com|icloud\.com)\b/.test(domain)) {
+    if (/\b(gmail\.com|yahoo\.com|yahoo\.co\.in|hotmail\.com|outlook\.com|aol\.com|icloud\.com)\b/.test(domain)) {
       score -= 20;
     }
     return score;
@@ -1837,13 +1924,15 @@ export class InstagramDiscoveryService {
       addEmail(cfEmail, true);
     }
 
-    // 2. mailto: links (including HTML-entity encoded e.g. &#109;&#97;&#105;&#108;&#116;&#111;&#58; and %40)
-    const hrefRegex = /href=["']([^"'>]+)["']/gi;
+    // 2. mailto: links (including HTML-entity encoded e.g. &#109;&#97;&#105;&#108;&#116;&#111;&#58; and %40, and JS onclick mailto strings)
+    const hrefRegex = /(?:href=|['"])([^"'>\n]*mailto:[^"'>\n]+|&#109;&#97;&#105;&#108;&#116;&#111;&#58;[^"'>\n]+)/gi;
     let match: RegExpExecArray | null;
     while ((match = hrefRegex.exec(html)) !== null) {
-      const decodedEntities = this.decodeHtmlEntities(match[1]).trim();
-      if (!/^mailto:/i.test(decodedEntities)) continue;
-      const rawAddress = decodedEntities.replace(/^mailto:/i, '');
+      const rawCaptured = match[1].replace(/^["']|["']$/g, '');
+      const decodedEntities = this.decodeHtmlEntities(rawCaptured).trim();
+      const mailtoIdx = decodedEntities.toLowerCase().indexOf('mailto:');
+      if (mailtoIdx === -1) continue;
+      const rawAddress = decodedEntities.slice(mailtoIdx + 7);
       try {
         const decodedUri = decodeURIComponent(rawAddress);
         addEmail(decodedUri, true);
@@ -1928,13 +2017,19 @@ export class InstagramDiscoveryService {
       lower.includes('example.com') ||
       lower.includes('example.org') ||
       lower.includes('example.net') ||
+      lower.includes('example.edu') ||
       lower.includes('wixpress.com') ||
       lower.includes('sentry.io') ||
       lower.includes('sentry-next.') ||
       lower.includes('domain.com') ||
       lower.includes('yourdomain.') ||
+      lower.includes('yoursite.') ||
       lower.includes('yourname') ||
       lower.includes('email.com') ||
+      domain === 'government.com' ||
+      domain === 'company.com' ||
+      domain === 'business.com' ||
+      domain === 'website.com' ||
       /^(noreply|no-reply|donotreply|do-not-reply|mailer-daemon|user|name|test|demo)$/.test(local) ||
       /\.(png|jpe?g|gif|svg|webp|ico|js|css|woff2?|ttf|eot|map|pdf)$/i.test(lower)
     ) {

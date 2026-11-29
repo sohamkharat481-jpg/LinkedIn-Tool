@@ -50,10 +50,12 @@ function isSupportedProvider(type?: string): type is SupportedLeadProvider {
 
 export class ServerLeadProviderService {
   static getDiagnostics() {
+    const hasSalesPilot = Boolean(process.env.SALESPILOT_MAPS_API_URL?.trim());
     return {
-      ActiveProvider: 'Wikidata',
+      ActiveProvider: hasSalesPilot ? 'SalesPilot Maps API' : 'Wikidata',
+      SecondaryProvider: 'Wikidata',
       Runtime: process.env.VERCEL ? 'Vercel Serverless' : 'Node.js Server',
-      Deployment: process.env.APP_URL || 'Unknown deployment',
+      Deployment: process.env.APP_URL || process.env.VERCEL_URL || 'Local / Unknown deployment',
     };
   }
 

@@ -17,6 +17,7 @@ if (process.env.VITE_SUPABASE_ANON_KEY?.startsWith('your-') || process.env.VITE_
 
 import express from 'express';
 import { apiRouter } from './apiHandler';
+import { getServerBuildVersionInfo } from '../shared/buildInfo';
 
 const app = express();
 
@@ -45,6 +46,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'LinkedIn Lead Finder API',
+    version: getServerBuildVersionInfo(),
     timestamp: new Date().toISOString()
   });
 });
@@ -53,6 +55,7 @@ app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'LinkedIn Lead Finder API',
+    version: getServerBuildVersionInfo(),
     timestamp: new Date().toISOString()
   });
 });

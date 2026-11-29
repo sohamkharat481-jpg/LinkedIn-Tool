@@ -1,4 +1,11 @@
-import { DeduplicationResult, LeadFilter, RawLead } from '../types';
+import {
+  DeduplicationResult,
+  InstagramFollowerStatus,
+  InstagramProfileStatus,
+  LeadFilter,
+  PerLeadEnrichmentDiagnostic,
+  RawLead
+} from '../types';
 import { isOfficialBusinessWebsiteUrl } from './leadNormalizer';
 
 export function normalizeLinkedInUrl(url: string): string {
@@ -255,17 +262,19 @@ export function filterAndDeduplicateLeads(
     followerCountUnavailable: 0
   };
 
-  const recordSecondaryMissingContact = (
+  const collectLeadSecondaryIssues = (
     rawLead: RawLead,
     primaryReason: Exclude<keyof typeof exclusionBreakdown, 'totalExcluded'>,
     contactCheck: MandatoryContactCheckResult
-  ) => {
+  ): string[] => {
+    const list: string[] = [];
     if (
       primaryReason !== 'missingEmail' &&
       primaryReason !== 'invalidEmail' &&
       (contactCheck.missingEmail || contactCheck.invalidEmail)
     ) {
       secondaryIssues.alsoMissingEmail++;
+      list.push(contactCheck.invalidEmail ? 'invalidEmail' : 'missingEmail');
     }
     if (
       primaryReason !== 'missingPhone' &&
@@ -273,6 +282,7 @@ export function filterAndDeduplicateLeads(
       (contactCheck.missingPhone || contactCheck.invalidPhone)
     ) {
       secondaryIssues.alsoMissingPhone++;
+      list.push(contactCheck.invalidPhone ? 'invalidPhone' : 'missingPhone');
     }
     if (
       primaryReason !== 'missingWebsite' &&
@@ -280,16 +290,85 @@ export function filterAndDeduplicateLeads(
       (contactCheck.missingWebsite || contactCheck.invalidWebsite)
     ) {
       secondaryIssues.alsoMissingWebsite++;
+      list.push(contactCheck.invalidWebsite ? 'invalidWebsite' : 'missingWebsite');
     }
     if (rawLead.enrichmentError || (rawLead.leadType === 'business' && !rawLead.enrichedAt)) {
       secondaryIssues.enrichmentIncomplete++;
+      list.push(rawLead.enrichmentError || 'enrichmentIncomplete');
     }
+    return list;
   };
 
-  // Step 1: Evaluate candidates for record validity, mandatory contact requirements, and follower range
-  const qualifyingBeforeDedupe: RawLead[] = [];
+  const perLeadDiagnostics: PerLeadEnrichmentDiagnostic[] = candidates.map((rawLead) => {
+    const hasInstagramProfile =
+      rawLead.instagramProfileStatus === 'PROFILE_FOUND' ||
+      (Boolean(rawLead.instagramProfileUrl || rawLead.instagramUsername) &&
+        rawLead.instagramProfileStatus !== 'NOT_FOUND');
 
-  for (const rawLead of candidates) {
+    const followers = getLeadFollowerCount(rawLead);
+    const instagramDiscoveryStatus: InstagramProfileStatus =
+      rawLead.instagramProfileStatus ||
+      (hasInstagramProfile ? 'PROFILE_FOUND' : rawLead.enrichedAt ? 'NOT_FOUND' : 'NOT_CHECKED');
+
+    const followerExtractionStatus: InstagramFollowerStatus =
+      followers !== undefined
+        ? 'RETRIEVED'
+        : rawLead.instagramFollowerStatus ||
+          (hasInstagramProfile ? 'FOLLOWER_COUNT_UNAVAILABLE' : 'NOT_CHECKED');
+
+    const website = (rawLead.businessWebsite || (rawLead as any).business_website || (rawLead as any).website || '').trim() || undefined;
+    const websiteFetchStatus =
+      rawLead.websiteFetchStatus ||
+      (rawLead.websiteFetchError
+        ? `FAILED (${rawLead.websiteFetchError})`
+        : !website
+        ? 'NO_WEBSITE'
+        : rawLead.enrichedAt
+        ? 'HTTP 200 OK'
+        : 'NOT_FETCHED');
+
+    const extractedEmail = (rawLead.businessEmail || (rawLead as any).business_email || (rawLead as any).email || '').trim() || undefined;
+    const emailExtractionStatus =
+      rawLead.emailExtractionStatus ||
+      (extractedEmail
+        ? rawLead.emailSourceUrl
+          ? 'EXTRACTED_FROM_WEBSITE'
+          : 'PROVIDED'
+        : rawLead.websiteFetchError
+        ? 'WEBSITE_FETCH_FAILED'
+        : !website
+        ? 'SKIPPED_NO_WEBSITE'
+        : rawLead.enrichedAt
+        ? 'NOT_FOUND_ON_INSPECTED_PAGES'
+        : 'NOT_CHECKED');
+
+    return {
+      businessName: rawLead.companyName || rawLead.fullName || 'Unknown Business',
+      website,
+      websiteFetchStatus,
+      emailExtractionStatus,
+      extractedEmail,
+      emailSourceUrl: rawLead.emailSourceUrl,
+      instagramProfileUrl:
+        rawLead.instagramProfileUrl ||
+        (rawLead.instagramUsername ? `https://www.instagram.com/${rawLead.instagramUsername}/` : undefined),
+      instagramDiscoveryStatus,
+      followerCount: followers,
+      followerExtractionStatus,
+      followerFailureReason: rawLead.instagramFollowerErrorReason,
+      finalQualificationStatus: 'QUALIFIED',
+      exactRejectionReason: null,
+      durationMs: rawLead.enrichmentDurationMs
+    };
+  });
+
+  // Step 1: Evaluate candidates for record validity, mandatory contact requirements, and follower range
+  const qualifyingBeforeDedupe: Array<{ lead: RawLead; origIdx: number }> = [];
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const rawLead = candidates[idx];
+    const diag = perLeadDiagnostics[idx];
+
     const hasInstagramProfile =
       rawLead.instagramProfileStatus === 'PROFILE_FOUND' ||
       (Boolean(rawLead.instagramProfileUrl || rawLead.instagramUsername) &&
@@ -300,7 +379,10 @@ export function filterAndDeduplicateLeads(
 
     if (!isValidLeadRecord(rawLead)) {
       exclusionBreakdown.otherErrors++;
-      recordSecondaryMissingContact(rawLead, 'otherErrors', checkMandatoryContactInfo(rawLead));
+      const sec = collectLeadSecondaryIssues(rawLead, 'otherErrors', checkMandatoryContactInfo(rawLead));
+      diag.finalQualificationStatus = 'EXCLUDED';
+      diag.exactRejectionReason = 'otherErrors';
+      if (sec.length > 0) diag.secondaryIssues = sec;
       continue;
     }
 
@@ -330,45 +412,57 @@ export function filterAndDeduplicateLeads(
         primaryReason = 'invalidEmail';
       }
       exclusionBreakdown[primaryReason]++;
-      recordSecondaryMissingContact(rawLead, primaryReason, contactCheck);
+      const sec = collectLeadSecondaryIssues(rawLead, primaryReason, contactCheck);
+      diag.finalQualificationStatus = 'EXCLUDED';
+      diag.exactRejectionReason = primaryReason;
+      if (sec.length > 0) diag.secondaryIssues = sec;
       continue;
     }
 
     if (isFollowerActive) {
       if (!hasInstagramProfile) {
         exclusionBreakdown.instagramNotFound++;
+        diag.finalQualificationStatus = 'EXCLUDED';
+        diag.exactRejectionReason = 'instagramNotFound';
         continue;
       }
 
       const followers = getLeadFollowerCount(rawLead);
       if (followers === undefined || Number.isNaN(followers)) {
         exclusionBreakdown.instagramFollowersUnavailable++;
+        diag.finalQualificationStatus = 'EXCLUDED';
+        diag.exactRejectionReason = 'instagramFollowersUnavailable';
         continue;
       }
 
       if (followers < minFollowers) {
         exclusionBreakdown.instagramFollowersBelowMin++;
+        diag.finalQualificationStatus = 'EXCLUDED';
+        diag.exactRejectionReason = 'instagramFollowersBelowMin';
         continue;
       }
 
       if (followers > maxFollowers) {
         exclusionBreakdown.instagramFollowersAboveMax++;
+        diag.finalQualificationStatus = 'EXCLUDED';
+        diag.exactRejectionReason = 'instagramFollowersAboveMax';
         continue;
       }
     }
 
-    qualifyingBeforeDedupe.push(rawLead);
+    qualifyingBeforeDedupe.push({ lead: rawLead, origIdx: idx });
   }
 
   const validRecordsCount = qualifyingBeforeDedupe.length;
   console.log(`[Dedupe Diagnostic] Found ${validRecordsCount} qualifying records before dedupe`);
 
   // Step 2: Deduplication across qualifying leads
-  const uniqueUrlLeadsMap = new Map<string, RawLead>();
+  const uniqueUrlLeadsMap = new Map<string, { lead: RawLead; origIdx: number }>();
   let duplicateProfilesRemoved = 0;
   let duplicateBusinessesRemoved = 0;
 
-  for (const rawLead of qualifyingBeforeDedupe) {
+  for (const entry of qualifyingBeforeDedupe) {
+    const rawLead = entry.lead;
     const normalizedUrl = normalizeProfileUrl(rawLead.profileUrl);
     const dedupeKey = normalizedUrl || generatePersonCompositeKey(rawLead);
     const normalizedLead = {
@@ -378,20 +472,25 @@ export function filterAndDeduplicateLeads(
 
     if (uniqueUrlLeadsMap.has(dedupeKey)) {
       exclusionBreakdown.duplicate++;
+      perLeadDiagnostics[entry.origIdx].finalQualificationStatus = 'EXCLUDED';
+      perLeadDiagnostics[entry.origIdx].exactRejectionReason = 'duplicate';
       if (rawLead.leadType === 'business') duplicateBusinessesRemoved++;
       else duplicateProfilesRemoved++;
     } else {
-      uniqueUrlLeadsMap.set(dedupeKey, normalizedLead);
+      uniqueUrlLeadsMap.set(dedupeKey, { lead: normalizedLead, origIdx: entry.origIdx });
     }
   }
 
   const uniquePeopleMap = new Map<string, RawLead>();
   let duplicatePeopleRemoved = 0;
 
-  for (const lead of uniqueUrlLeadsMap.values()) {
+  for (const entry of uniqueUrlLeadsMap.values()) {
+    const lead = entry.lead;
     const compositeKey = generatePersonCompositeKey(lead);
     if (uniquePeopleMap.has(compositeKey)) {
       exclusionBreakdown.duplicate++;
+      perLeadDiagnostics[entry.origIdx].finalQualificationStatus = 'EXCLUDED';
+      perLeadDiagnostics[entry.origIdx].exactRejectionReason = 'duplicate';
       if (lead.leadType === 'business') duplicateBusinessesRemoved++;
       else duplicatePeopleRemoved++;
     } else {
@@ -475,6 +574,7 @@ export function filterAndDeduplicateLeads(
       exclusionBreakdown.instagramFollowersAboveMax,
     finalUniqueLeads,
     exclusionBreakdown,
-    searchReport
+    searchReport,
+    perLeadDiagnostics
   };
 }
