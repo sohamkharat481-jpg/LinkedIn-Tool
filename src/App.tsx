@@ -336,6 +336,23 @@ export default function App() {
       const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
       await loadWorkspaceData(activeWorkspace.id, nextMeta);
     }
+
+    try {
+      await SupabaseDataService.saveSearchRecord(
+        activeWorkspace.id,
+        targetClient.id,
+        targetClient.name,
+        filters,
+        candidatesFound,
+        searchResult.metrics?.validRecordsCount ?? leads.length,
+        searchResult.metrics?.totalDuplicatesRemoved ?? 0,
+        leads.length,
+        user?.email || 'user'
+      );
+      await loadWorkspaceData(activeWorkspace.id);
+    } catch (e) {
+      console.warn('[Search History] Failed to save search record:', e);
+    }
     
     return { 
         uniqueLeads: leads, 
@@ -395,6 +412,34 @@ export default function App() {
       const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
       const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
       await loadWorkspaceData(activeWorkspace.id, nextMeta);
+    }
+
+    try {
+      const bizFilters: LeadFilter = {
+        jobTitles: [params.niche],
+        industry: params.category ? [params.category] : [],
+        country: params.country,
+        city: params.city,
+        minInstagramFollowers: params.minInstagramFollowers,
+        maxInstagramFollowers: params.maxInstagramFollowers,
+        seniority: [],
+        companySize: [],
+        maxLeads: params.maxResults || 20
+      };
+      await SupabaseDataService.saveSearchRecord(
+        activeWorkspace.id,
+        targetClient.id,
+        targetClient.name,
+        bizFilters,
+        candidatesFound,
+        payload.metrics?.validRecordsCount ?? leads.length,
+        payload.metrics?.duplicatesRemoved ?? 0,
+        leads.length,
+        user?.email || 'user'
+      );
+      await loadWorkspaceData(activeWorkspace.id);
+    } catch (e) {
+      console.warn('[Search History] Failed to save business search record:', e);
     }
 
     return {
