@@ -402,3 +402,349 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
   }
 });
 
+test('12. Instagram PROFILE_FOUND is distinguished from FOLLOWER_COUNT_UNAVAILABLE with error reason & timestamp', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.startsWith('https://dietstudio.co.in')) {
+      return new Response(
+        '<html><body><a href="mailto:care@dietstudio.co.in">Email</a><a href="https://instagram.com/dietstudio_in/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.includes('instagram.com/dietstudio_in')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://www.instagram.com/accounts/login/' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await InstagramDiscoveryService.discoverForLead({
+      fullName: 'Diet Studio Clinic',
+      companyName: 'Diet Studio Clinic',
+      businessWebsite: 'https://dietstudio.co.in'
+    });
+
+    assert.equal(res.instagramUsername, 'dietstudio_in');
+    assert.equal(res.instagramProfileStatus, 'PROFILE_FOUND');
+    assert.equal(res.instagramFollowerStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
+    assert.equal(res.instagramFollowers, undefined);
+    assert.equal(res.instagramFollowersSource, undefined);
+    assert.ok(res.instagramFollowersRetrievedAt);
+    assert.match(res.instagramFollowerErrorReason || '', /accounts\/login|auth wall/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('13. Reliable Instagram follower count stores source & timestamp (Instagram public profile & Website JSON-LD InteractionCounter)', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const { mergeEnrichmentIntoLead } = await import('../src/server/leadEnrichmentService');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.startsWith('https://pubcount.co')) {
+      return new Response(
+        '<html><body><a href="mailto:hello@pubcount.co">Mail</a><a href="https://www.instagram.com/pubcount_ig/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.includes('instagram.com/pubcount_ig')) {
+      return new Response(
+        '<html><head><meta property="og:title" content="@pubcount_ig" /><script>window._sharedData={"followers_count":1840};</script></head></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.startsWith('https://jsonldcount.co')) {
+      return new Response(
+        `<html><head><script type="application/ld+json">{
+          "@context":"https://schema.org",
+          "@type":"Organization",
+          "name":"JsonLd Clinic",
+          "email":"info@jsonldcount.co",
+          "sameAs":["https://www.instagram.com/jsonldcount_ig/"],
+          "interactionStatistic":{
+            "@type":"InteractionCounter",
+            "interactionType":"https://schema.org/FollowAction",
+            "interactionService":{"@type":"WebSite","name":"Instagram","url":"https://www.instagram.com/jsonldcount_ig/"},
+            "userInteractionCount":925
+          }
+        }</script></head><body></body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.includes('instagram.com/jsonldcount_ig')) {
+      return new Response('<html><head><title>Instagram</title></head><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const r1 = await InstagramDiscoveryService.discoverForLead({
+      fullName: 'PubCount Clinic',
+      companyName: 'PubCount Clinic',
+      businessWebsite: 'https://pubcount.co'
+    });
+    assert.equal(r1.instagramProfileStatus, 'PROFILE_FOUND');
+    assert.equal(r1.instagramFollowerStatus, 'RETRIEVED');
+    assert.equal(r1.instagramFollowers, 1840);
+    assert.equal(r1.instagramFollowersSource, 'Instagram Public Profile');
+    assert.ok(r1.instagramFollowersRetrievedAt);
+
+    const r2 = await InstagramDiscoveryService.discoverForLead({
+      fullName: 'JsonLd Clinic',
+      companyName: 'JsonLd Clinic',
+      businessWebsite: 'https://jsonldcount.co'
+    });
+    assert.equal(r2.instagramProfileStatus, 'PROFILE_FOUND');
+    assert.equal(r2.instagramFollowerStatus, 'RETRIEVED');
+    assert.equal(r2.instagramFollowers, 925);
+    assert.equal(r2.instagramFollowersSource, 'Website JSON-LD (InteractionCounter)');
+    assert.ok(r2.instagramFollowersRetrievedAt);
+
+    const merged = mergeEnrichmentIntoLead(
+      { ...baseLead, businessEmail: undefined, instagramFollowers: undefined },
+      r2
+    );
+    assert.equal(merged.instagramFollowerStatus, 'RETRIEVED');
+    assert.equal(merged.instagramFollowers, 925);
+    assert.equal(merged.instagramFollowersSource, 'Website JSON-LD (InteractionCounter)');
+    assert.ok(merged.instagramFollowersRetrievedAt);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('14. Business email found on /contact (even across www. subdomain & entity-encoded mailto) preserves emailSourceUrl', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const { mergeEnrichmentIntoLead } = await import('../src/server/leadEnrichmentService');
+  const { normalizeLeadRecord } = await import('../src/services/leadNormalizer');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://fitclinic.co.in/' || urlStr === 'https://fitclinic.co.in') {
+      return new Response(
+        '<html><body><nav><a href="https://www.fitclinic.co.in/contact-us">Contact Us</a></nav></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr === 'https://www.fitclinic.co.in/contact-us') {
+      return new Response(
+        '<html><body><a href="&#109;&#97;&#105;&#108;&#116;&#111;&#58;appointments&#64;fitclinic.co.in">Book</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await InstagramDiscoveryService.discoverForLead({
+      fullName: 'Fit Clinic',
+      companyName: 'Fit Clinic',
+      businessWebsite: 'https://fitclinic.co.in'
+    });
+
+    assert.equal(res.discoveredEmail, 'appointments@fitclinic.co.in');
+    assert.equal(res.discoveredEmailSourceUrl, 'https://www.fitclinic.co.in/contact-us');
+    assert.equal(res.contactPageUrl, 'https://www.fitclinic.co.in/contact-us');
+
+    const merged = mergeEnrichmentIntoLead(
+      { ...baseLead, businessEmail: undefined, businessWebsite: 'https://fitclinic.co.in' },
+      res
+    );
+    assert.equal(merged.emailSourceUrl, 'https://www.fitclinic.co.in/contact-us');
+
+    const normalized = normalizeLeadRecord(merged);
+    assert.equal(normalized.emailSourceUrl, 'https://www.fitclinic.co.in/contact-us');
+    assert.equal(normalized.businessEmail, 'appointments@fitclinic.co.in');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('15. Email parsing handles \\u0040 hydration JSON, itemprop="email", and multi-dot obfuscation, and returns undefined when absent', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+
+  const hydHtml = '<script>window.__DATA__={"contactEmail":"desk\\u0040clinic.co.in"};</script>';
+  assert.equal(InstagramDiscoveryService.parseEmailFromHtml(hydHtml, 'https://clinic.co.in'), 'desk@clinic.co.in');
+
+  const microHtml = '<span itemprop="email" content="hello@clinic.co.in">Email</span>';
+  assert.equal(InstagramDiscoveryService.parseEmailFromHtml(microHtml, 'https://clinic.co.in'), 'hello@clinic.co.in');
+
+  const obfHtml = '<p>Reach us: nutrition [at] wellness [dot] co [dot] in</p>';
+  assert.equal(InstagramDiscoveryService.parseEmailFromHtml(obfHtml, 'https://wellness.co.in'), 'nutrition@wellness.co.in');
+
+  const emptyHtml = '<html><body><p>Call us at +91 98200 11223. No email published.</p></body></html>';
+  assert.equal(InstagramDiscoveryService.parseEmailFromHtml(emptyHtml, 'https://wellness.co.in'), undefined);
+});
+
+test('16. Summary metrics and Detailed exclusion diagnostics reconcile identically while tracking secondary issues separately', () => {
+  const candidates: RawLead[] = [
+    // 1. Missing Website AND also missing email -> primary: missingWebsite, secondary: alsoMissingEmail
+    {
+      ...baseLead,
+      profileUrl: 'https://maps.google.com/?cid=1',
+      businessWebsite: undefined,
+      businessEmail: undefined,
+      instagramFollowers: undefined,
+      enrichedAt: '2026-11-29T00:00:00.000Z'
+    },
+    // 2. Enrichment timed out AND also missing email -> primary: otherErrors, secondary: alsoMissingEmail + enrichmentIncomplete
+    {
+      ...baseLead,
+      profileUrl: 'https://maps.google.com/?cid=2',
+      businessEmail: undefined,
+      instagramFollowers: undefined,
+      enrichmentError: 'Enrichment timed out before completion'
+    },
+    // 3. Genuine missing email after completed enrichment -> primary: missingEmail
+    {
+      ...baseLead,
+      profileUrl: 'https://maps.google.com/?cid=3',
+      businessEmail: undefined,
+      instagramFollowers: undefined,
+      enrichedAt: '2026-11-29T00:00:00.000Z'
+    },
+    // 4. Genuine missing phone -> primary: missingPhone
+    {
+      ...baseLead,
+      profileUrl: 'https://maps.google.com/?cid=4',
+      businessPhone: undefined,
+      instagramFollowers: undefined,
+      enrichedAt: '2026-11-29T00:00:00.000Z'
+    },
+    // 5. Qualifying lead with IG profile found, no follower count
+    {
+      ...baseLead,
+      profileUrl: 'https://maps.google.com/?cid=5',
+      instagramUsername: 'dietdivine_official',
+      instagramProfileUrl: 'https://www.instagram.com/dietdivine_official/',
+      instagramProfileStatus: 'PROFILE_FOUND',
+      instagramFollowerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+      instagramFollowers: undefined,
+      enrichedAt: '2026-11-29T00:00:00.000Z'
+    }
+  ];
+
+  const res = filterAndDeduplicateLeads(candidates, {
+    jobTitles: ['Dietitian'],
+    industry: [],
+    country: 'India',
+    seniority: [],
+    companySize: [],
+    maxLeads: 50
+  });
+
+  // Primary Summary MUST equal Detailed Breakdown identically
+  assert.equal(res.searchReport.missingEmail, res.exclusionBreakdown.missingEmail);
+  assert.equal(res.searchReport.missingEmail, 1);
+  assert.equal(res.searchReport.missingPhone, res.exclusionBreakdown.missingPhone);
+  assert.equal(res.searchReport.missingPhone, 1);
+  assert.equal(res.searchReport.missingWebsite, res.exclusionBreakdown.missingWebsite);
+  assert.equal(res.searchReport.missingWebsite, 1);
+  assert.equal(res.exclusionBreakdown.otherErrors, 1);
+  assert.equal(res.finalUniqueLeads.length, 1);
+  assert.equal(res.searchReport.reconciled, true);
+  assert.equal(res.searchReport.reconciledSummaryMatchesDetailed, true);
+
+  // Secondary missing fields tracked separately
+  assert.equal(res.searchReport.secondaryIssues?.alsoMissingEmail, 2);
+  assert.equal(res.searchReport.secondaryIssues?.enrichmentIncomplete, 1);
+  assert.equal(res.searchReport.instagramProfileFound, 1);
+  assert.equal(res.searchReport.followerCountRetrieved, 0);
+  assert.equal(res.searchReport.instagramFollowersUnavailable, 1);
+});
+
+test('17. Batch of 20 businesses completes enrichment for all 20 without dropping chunks 3-5', async () => {
+  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
+  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
+  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const originalFetch = globalThis.fetch;
+
+  SalesPilotMapsProvider.resetDiagnostics();
+  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
+  process.env.SALESPILOT_MAPS_API_KEY = 'test_m2m_key_20';
+
+  const mock20 = Array.from({ length: 20 }, (_, i) => ({
+    businessName: `Diet Clinic ${i + 1}`,
+    address: `${i + 1} Wellness Rd, Mumbai, India`,
+    phone: `+91 98200 100${String(i).padStart(2, '0')}`,
+    website: `https://nutriclinic${i + 1}.co.in`,
+    category: 'Clinical Dietitian',
+    sourceReference: `https://maps.google.com/?cid=${2000 + i}`
+  }));
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
+      return new Response(JSON.stringify({ results: mock20 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    const m = urlStr.match(/https:\/\/(nutriclinic\d+\.co\.in)(\/.*)?/);
+    if (m) {
+      const host = m[1];
+      const path = m[2] || '/';
+      if (path === '/' || path === '') {
+        return new Response(`<html><body><a href="https://${host}/contact">Contact</a></body></html>`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' }
+        });
+      }
+      if (path === '/contact') {
+        return new Response(
+          `<html><body><a href="mailto:care@${host}">Mail</a><a href="https://instagram.com/${host.split('.')[0]}_ig/">IG</a></body></html>`,
+          { status: 200, headers: { 'Content-Type': 'text/html' } }
+        );
+      }
+    }
+    if (urlStr.includes('instagram.com/')) {
+      return new Response('<html><head><title>Instagram</title></head><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const result = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+      niche: 'Clinical Dietitian',
+      country: 'India',
+      maxResults: 20,
+      enrichContacts: true
+    });
+
+    assert.equal(result.searchReport.candidatesDiscovered, 20);
+    assert.equal(result.searchReport.successfullyEnriched, 20);
+    assert.equal(result.searchReport.instagramProfileFound, 20);
+    assert.equal(result.searchReport.followerCountRetrieved, 0);
+    assert.equal(result.searchReport.instagramFollowersUnavailable, 20);
+    assert.equal(result.leads.length, 20);
+    assert.equal(result.exclusionBreakdown.otherErrors, 0);
+    assert.equal(result.searchReport.reconciled, true);
+    assert.equal(result.leads[19].emailSourceUrl, 'https://nutriclinic20.co.in/contact');
+    assert.equal(result.leads[19].instagramProfileStatus, 'PROFILE_FOUND');
+    assert.equal(result.leads[19].instagramFollowerStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
+    else delete process.env.SALESPILOT_MAPS_API_URL;
+    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    SalesPilotMapsProvider.resetDiagnostics();
+  }
+});
+
+

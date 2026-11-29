@@ -134,6 +134,9 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     ...lead,
     businessWebsite: nextWebsite,
     businessEmail: nextEmail,
+    emailSourceUrl: enrichment.discoveredEmail
+      ? enrichment.discoveredEmailSourceUrl || lead.emailSourceUrl
+      : lead.emailSourceUrl,
     businessPhone: nextPhone,
     contactPerson: nextContactPerson,
     contactPageUrl: nextContactPageUrl,
@@ -168,10 +171,28 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     instagramVerificationEvidence: nextInstagramEvidence,
     instagramDiscoverySource: nextInstagramSource,
     instagramLastCheckedAt: enrichment.instagramLastCheckedAt || lead.instagramLastCheckedAt,
+    instagramProfileStatus:
+      shouldKeepExistingInstagram && !isLookupFailed
+        ? lead.instagramProfileStatus
+        : enrichment.instagramProfileStatus || lead.instagramProfileStatus,
+    instagramFollowerStatus:
+      shouldKeepExistingInstagram && !isLookupFailed
+        ? lead.instagramFollowerStatus
+        : enrichment.instagramFollowerStatus || lead.instagramFollowerStatus,
     instagramFollowers:
       enrichment.instagramFollowers !== undefined
         ? enrichment.instagramFollowers
         : (lead as any).instagramFollowers,
+    instagramFollowersSource:
+      enrichment.instagramFollowers !== undefined
+        ? enrichment.instagramFollowersSource
+        : lead.instagramFollowersSource,
+    instagramFollowersRetrievedAt:
+      enrichment.instagramFollowersRetrievedAt || lead.instagramFollowersRetrievedAt,
+    instagramFollowerErrorReason:
+      enrichment.instagramFollowers !== undefined
+        ? undefined
+        : enrichment.instagramFollowerErrorReason || lead.instagramFollowerErrorReason,
     connectionsOrFollowers:
       enrichment.instagramFollowers !== undefined
         ? `${enrichment.instagramFollowers.toLocaleString()} followers`
@@ -190,9 +211,9 @@ export class LeadEnrichmentService {
   ): Promise<T[]> {
     if (!Array.isArray(leads) || leads.length === 0) return [];
 
-    const maxLeads = options.maxLeadsToEnrich ?? 12;
-    const concurrency = options.concurrency ?? 4;
-    const totalBudgetMs = options.totalBudgetMs ?? 7000;
+    const maxLeads = options.maxLeadsToEnrich ?? 25;
+    const concurrency = options.concurrency ?? 6;
+    const totalBudgetMs = options.totalBudgetMs ?? 18000;
     const deadline = Date.now() + totalBudgetMs;
 
     const output = [...leads];
@@ -246,7 +267,7 @@ export class LeadEnrichmentService {
           const lead = output[leadIdx];
           try {
             const remainingMs = Math.max(1000, deadline - Date.now());
-            const inspectBudgetMs = Math.min(3800, Math.max(1200, remainingMs - 2500));
+            const inspectBudgetMs = Math.min(4500, Math.max(1500, remainingMs - 1500));
             const result = await Promise.race<InstagramDiscoveryResult | null>([
               InstagramDiscoveryService.discoverForLead(
                 {
@@ -262,7 +283,7 @@ export class LeadEnrichmentService {
                 },
                 { inspectBudgetMs }
               ),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 7500)))
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 8000)))
             ]);
 
             if (result) {

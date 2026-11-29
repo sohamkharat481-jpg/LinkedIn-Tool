@@ -475,6 +475,12 @@ export function normalizeLeadRecord(
     source.discoveredEmail,
     source.email
   );
+  const emailSourceUrl = pickNonEmpty(
+    overrides.emailSourceUrl,
+    source.emailSourceUrl,
+    source.email_source_url,
+    source.discoveredEmailSourceUrl
+  );
   const contactPerson = pickNonEmpty(
     overrides.contactPerson,
     source.contactPerson,
@@ -580,6 +586,7 @@ export function normalizeLeadRecord(
     latitude: pickNumber(overrides.latitude, source.latitude),
     longitude: pickNumber(overrides.longitude, source.longitude),
     businessEmail,
+    emailSourceUrl,
     linkedInProfileUrl,
     contactPerson,
     contactPageUrl,
@@ -677,6 +684,36 @@ export function normalizeLeadRecord(
       overrides.instagramLastCheckedAt,
       source.instagramLastCheckedAt,
       source.instagram_last_checked_at
+    ),
+    instagramProfileStatus: pickNonEmpty(
+      overrides.instagramProfileStatus,
+      source.instagramProfileStatus,
+      source.instagram_profile_status
+    ) as any,
+    instagramFollowerStatus: pickNonEmpty(
+      overrides.instagramFollowerStatus,
+      source.instagramFollowerStatus,
+      source.instagram_follower_status
+    ) as any,
+    instagramFollowers: pickNumber(
+      overrides.instagramFollowers,
+      source.instagramFollowers,
+      source.instagram_followers
+    ),
+    instagramFollowersSource: pickNonEmpty(
+      overrides.instagramFollowersSource,
+      source.instagramFollowersSource,
+      source.instagram_followers_source
+    ),
+    instagramFollowersRetrievedAt: pickNonEmpty(
+      overrides.instagramFollowersRetrievedAt,
+      source.instagramFollowersRetrievedAt,
+      source.instagram_followers_retrieved_at
+    ),
+    instagramFollowerErrorReason: pickNonEmpty(
+      overrides.instagramFollowerErrorReason,
+      source.instagramFollowerErrorReason,
+      source.instagram_follower_error_reason
     ),
     relevanceScore: pickNumber(
       overrides.relevanceScore,

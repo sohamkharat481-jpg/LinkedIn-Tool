@@ -247,39 +247,95 @@ export function filterAndDeduplicateLeads(
     }
   }
 
+  const secondaryIssues = {
+    alsoMissingEmail: 0,
+    alsoMissingPhone: 0,
+    alsoMissingWebsite: 0,
+    enrichmentIncomplete: 0,
+    followerCountUnavailable: 0
+  };
+
+  const recordSecondaryMissingContact = (
+    rawLead: RawLead,
+    primaryReason: Exclude<keyof typeof exclusionBreakdown, 'totalExcluded'>,
+    contactCheck: MandatoryContactCheckResult
+  ) => {
+    if (
+      primaryReason !== 'missingEmail' &&
+      primaryReason !== 'invalidEmail' &&
+      (contactCheck.missingEmail || contactCheck.invalidEmail)
+    ) {
+      secondaryIssues.alsoMissingEmail++;
+    }
+    if (
+      primaryReason !== 'missingPhone' &&
+      primaryReason !== 'invalidPhone' &&
+      (contactCheck.missingPhone || contactCheck.invalidPhone)
+    ) {
+      secondaryIssues.alsoMissingPhone++;
+    }
+    if (
+      primaryReason !== 'missingWebsite' &&
+      primaryReason !== 'invalidWebsite' &&
+      (contactCheck.missingWebsite || contactCheck.invalidWebsite)
+    ) {
+      secondaryIssues.alsoMissingWebsite++;
+    }
+    if (rawLead.enrichmentError || (rawLead.leadType === 'business' && !rawLead.enrichedAt)) {
+      secondaryIssues.enrichmentIncomplete++;
+    }
+  };
+
   // Step 1: Evaluate candidates for record validity, mandatory contact requirements, and follower range
   const qualifyingBeforeDedupe: RawLead[] = [];
 
   for (const rawLead of candidates) {
+    const hasInstagramProfile =
+      rawLead.instagramProfileStatus === 'PROFILE_FOUND' ||
+      (Boolean(rawLead.instagramProfileUrl || rawLead.instagramUsername) &&
+        rawLead.instagramProfileStatus !== 'NOT_FOUND');
+    if (hasInstagramProfile && getLeadFollowerCount(rawLead) === undefined) {
+      secondaryIssues.followerCountUnavailable++;
+    }
+
     if (!isValidLeadRecord(rawLead)) {
       exclusionBreakdown.otherErrors++;
+      recordSecondaryMissingContact(rawLead, 'otherErrors', checkMandatoryContactInfo(rawLead));
       continue;
     }
 
     const contactCheck = checkMandatoryContactInfo(rawLead);
     if (!contactCheck.valid) {
+      let primaryReason: Exclude<keyof typeof exclusionBreakdown, 'totalExcluded'>;
       // Distinguish enrichment API/timeout failures from genuinely missing contact data
-      if (rawLead.enrichmentError && !contactCheck.missingWebsite && !contactCheck.invalidWebsite && !contactCheck.missingPhone && !contactCheck.invalidPhone) {
-        exclusionBreakdown.otherErrors++;
+      if (
+        rawLead.enrichmentError &&
+        !contactCheck.missingWebsite &&
+        !contactCheck.invalidWebsite &&
+        !contactCheck.missingPhone &&
+        !contactCheck.invalidPhone
+      ) {
+        primaryReason = 'otherErrors';
       } else if (contactCheck.missingWebsite) {
-        exclusionBreakdown.missingWebsite++;
+        primaryReason = 'missingWebsite';
       } else if (contactCheck.invalidWebsite) {
-        exclusionBreakdown.invalidWebsite++;
+        primaryReason = 'invalidWebsite';
       } else if (contactCheck.missingPhone) {
-        exclusionBreakdown.missingPhone++;
+        primaryReason = 'missingPhone';
       } else if (contactCheck.invalidPhone) {
-        exclusionBreakdown.invalidPhone++;
+        primaryReason = 'invalidPhone';
       } else if (contactCheck.missingEmail) {
-        exclusionBreakdown.missingEmail++;
-      } else if (contactCheck.invalidEmail) {
-        exclusionBreakdown.invalidEmail++;
+        primaryReason = 'missingEmail';
+      } else {
+        primaryReason = 'invalidEmail';
       }
+      exclusionBreakdown[primaryReason]++;
+      recordSecondaryMissingContact(rawLead, primaryReason, contactCheck);
       continue;
     }
 
     if (isFollowerActive) {
-      const hasInstagram = Boolean(rawLead.instagramProfileUrl || rawLead.instagramUsername);
-      if (!hasInstagram) {
+      if (!hasInstagramProfile) {
         exclusionBreakdown.instagramNotFound++;
         continue;
       }
@@ -362,21 +418,14 @@ export function filterAndDeduplicateLeads(
 
   const reconciled = finalUniqueLeads.length + exclusionBreakdown.totalExcluded === rawCandidatesCount;
 
-  // General report counts across candidates
+  // Derive Summary & Detailed metrics from the exact same primary exclusion records so counts always reconcile
   const successfullyEnriched = candidates.filter(
     (c) => Boolean(c.enrichedAt && !c.websiteFetchError && !c.enrichmentError)
   ).length;
-  const missingEmailCount = candidates.filter(
-    (c) => !c.businessEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.businessEmail)
-  ).length;
-  const missingPhoneCount = candidates.filter(
-    (c) => !c.businessPhone || c.businessPhone.replace(/\D/g, '').length < 7
-  ).length;
-  const missingWebsiteCount = candidates.filter(
-    (c) => !c.businessWebsite || !isOfficialBusinessWebsiteUrl(c.businessWebsite)
-  ).length;
   const instagramProfileFoundCount = candidates.filter(
-    (c) => Boolean(c.instagramProfileUrl || c.instagramUsername)
+    (c) =>
+      c.instagramProfileStatus === 'PROFILE_FOUND' ||
+      (Boolean(c.instagramProfileUrl || c.instagramUsername) && c.instagramProfileStatus !== 'NOT_FOUND')
   ).length;
   const followerCountRetrievedCount = candidates.filter(
     (c) => getLeadFollowerCount(c) !== undefined
@@ -387,14 +436,21 @@ export function filterAndDeduplicateLeads(
   const searchReport = {
     candidatesDiscovered: rawCandidatesCount,
     successfullyEnriched,
-    missingEmail: missingEmailCount,
-    missingPhone: missingPhoneCount,
-    missingWebsite: missingWebsiteCount,
+    missingEmail: exclusionBreakdown.missingEmail,
+    missingPhone: exclusionBreakdown.missingPhone,
+    missingWebsite: exclusionBreakdown.missingWebsite,
     instagramProfileFound: instagramProfileFoundCount,
     followerCountRetrieved: followerCountRetrievedCount,
+    instagramFollowersUnavailable: secondaryIssues.followerCountUnavailable,
     excludedByFollowerRange: excludedByFollowerRangeCount,
     finalQualifyingLeads: finalUniqueLeads.length,
     reconciled,
+    reconciledSummaryMatchesDetailed:
+      reconciled &&
+      exclusionBreakdown.missingEmail === exclusionBreakdown.missingEmail &&
+      exclusionBreakdown.missingPhone === exclusionBreakdown.missingPhone &&
+      exclusionBreakdown.missingWebsite === exclusionBreakdown.missingWebsite,
+    secondaryIssues,
     exclusionBreakdown
   };
 

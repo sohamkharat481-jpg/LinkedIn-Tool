@@ -63,6 +63,7 @@ export interface RawLead {
   latitude?: number;
   longitude?: number;
   businessEmail?: string;
+  emailSourceUrl?: string;
   linkedInProfileUrl?: string;
   contactPerson?: string;
   contactPageUrl?: string;
@@ -91,6 +92,13 @@ export interface RawLead {
   instagramVerificationEvidence?: string;
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;
+  // Separated profile discovery vs follower count retrieval status & provenance
+  instagramProfileStatus?: InstagramProfileStatus;
+  instagramFollowerStatus?: InstagramFollowerStatus;
+  instagramFollowers?: number;
+  instagramFollowersSource?: string;
+  instagramFollowersRetrievedAt?: string;
+  instagramFollowerErrorReason?: string;
   // B2B Lead Relevance & Historical Intelligence
   relevanceScore?: number;
   relevanceExplanation?: string;
@@ -101,11 +109,21 @@ export interface RawLead {
   dateOfBirth?: string;
   entityPeriod?: EntityPeriod;
   activeEvidence?: string;
-  instagramFollowers?: number;
   websiteFetchError?: string;
   enrichmentError?: string;
   id?: string;
 }
+
+export type InstagramProfileStatus =
+  | 'PROFILE_FOUND'
+  | 'NOT_FOUND'
+  | 'LOOKUP_FAILED'
+  | 'NOT_CHECKED';
+
+export type InstagramFollowerStatus =
+  | 'RETRIEVED'
+  | 'FOLLOWER_COUNT_UNAVAILABLE'
+  | 'NOT_CHECKED';
 
 export type InstagramSourceStatus =
   | 'Source Confirmed'
@@ -162,6 +180,7 @@ export interface LeadRecord {
   latitude?: number;
   longitude?: number;
   businessEmail?: string;
+  emailSourceUrl?: string;
   linkedInProfileUrl?: string;
   contactPerson?: string;
   contactPageUrl?: string;
@@ -190,6 +209,12 @@ export interface LeadRecord {
   instagramVerificationEvidence?: string;
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;
+  instagramProfileStatus?: InstagramProfileStatus;
+  instagramFollowerStatus?: InstagramFollowerStatus;
+  instagramFollowers?: number;
+  instagramFollowersSource?: string;
+  instagramFollowersRetrievedAt?: string;
+  instagramFollowerErrorReason?: string;
   // B2B Lead Relevance & Historical Intelligence
   relevanceScore?: number;
   relevanceExplanation?: string;
@@ -336,9 +361,18 @@ export interface LeadSearchReport {
   missingWebsite: number;
   instagramProfileFound: number;
   followerCountRetrieved: number;
+  instagramFollowersUnavailable?: number;
   excludedByFollowerRange: number;
   finalQualifyingLeads: number;
   reconciled: boolean;
+  reconciledSummaryMatchesDetailed?: boolean;
+  secondaryIssues?: {
+    alsoMissingEmail: number;
+    alsoMissingPhone: number;
+    alsoMissingWebsite: number;
+    enrichmentIncomplete: number;
+    followerCountUnavailable: number;
+  };
   exclusionBreakdown: LeadExclusionBreakdown;
 }
 

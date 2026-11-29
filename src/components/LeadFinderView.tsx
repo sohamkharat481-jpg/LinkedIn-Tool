@@ -436,7 +436,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Find Potential Customers</h1>
           <p className="text-xs text-gray-500 mt-1">
-            Discover relevant public B2B leads via Manual Filters or LinkedIn Profile Mode.
+            Discover verified businesses via SalesPilot Maps API, Manual Filters, or LinkedIn Profile Mode.
           </p>
         </div>
 

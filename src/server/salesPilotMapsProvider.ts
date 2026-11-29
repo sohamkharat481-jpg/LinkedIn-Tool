@@ -516,8 +516,8 @@ export class SalesPilotMapsProvider {
     const enrichedLeads = shouldEnrich
       ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
           maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
-          concurrency: enrichOptions.concurrency ?? 4,
-          totalBudgetMs: enrichOptions.totalBudgetMs ?? 15000
+          concurrency: enrichOptions.concurrency ?? 6,
+          totalBudgetMs: enrichOptions.totalBudgetMs ?? 22000
         })
       : rawLeads;
 

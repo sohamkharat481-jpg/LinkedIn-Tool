@@ -10,7 +10,9 @@
  */
 
 import {
+  InstagramFollowerStatus,
   InstagramPlatformStatus,
+  InstagramProfileStatus,
   InstagramSourceStatus,
   InstagramVerificationStatus
 } from '../types';
@@ -45,6 +47,9 @@ export interface InstagramCandidateMatch {
 export interface WebsiteInspectionResult {
   username?: string;
   instagramCandidates?: InstagramCandidateMatch[];
+  instagramFollowersFromWebsite?: number;
+  instagramFollowersSource?: string;
+  instagramFollowersRetrievedAt?: string;
   email?: string;
   emailVerifiedStatus?: 'Verified Business Email' | 'Unverified Public Email';
   emailSourceUrl?: string;
@@ -71,6 +76,12 @@ export interface InstagramDiscoveryResult {
   instagramVerificationEvidence: string;
   instagramDiscoverySource: string;
   instagramLastCheckedAt: string;
+  instagramProfileStatus?: InstagramProfileStatus;
+  instagramFollowerStatus?: InstagramFollowerStatus;
+  instagramFollowers?: number;
+  instagramFollowersSource?: string;
+  instagramFollowersRetrievedAt?: string;
+  instagramFollowerErrorReason?: string;
   discoveredEmail?: string;
   discoveredEmailStatus?: 'Verified Business Email' | 'Unverified Public Email';
   discoveredEmailSourceUrl?: string;
@@ -86,7 +97,6 @@ export interface InstagramDiscoveryResult {
   discoveredLinkedInUrl?: string;
   otherSocialUrls?: string[];
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed';
-  instagramFollowers?: number;
   websiteFetchError?: string;
   enrichmentSource?: string;
   enrichedAt?: string;
@@ -126,6 +136,7 @@ export class InstagramDiscoveryService {
     let wikidataPhone: string | undefined;
     let wikidataSocials: string[] = [];
     let wikidataInsta: { username: string; attributedTo: string; source: string } | null = null;
+    let wikidataFollowerInfo: { count: number; source: string; retrievedAt?: string } | undefined;
 
     // Preserve rejected social URLs from pre-existing businessWebsite (e.g. facebook.com) into otherSocialUrls instead of website column
     if (rawExistingWebsite && !officialWebsite && /^https?:\/\//i.test(rawExistingWebsite)) {
@@ -159,6 +170,13 @@ export class InstagramDiscoveryService {
                   ? `${resolvedCompanyName || 'employer'} linked to ${target.fullName} (${qid})`
                   : `${target.fullName} (${qid})`,
                 source: wd.instagramFromEmployer ? 'Wikidata Employer (P108/P2003)' : 'Wikidata (P2003)'
+              };
+            }
+            if (wd.instagramFollowers !== undefined) {
+              wikidataFollowerInfo = {
+                count: wd.instagramFollowers,
+                source: wd.instagramFollowersSource || 'Wikidata (P8687)',
+                retrievedAt: wd.instagramFollowersRetrievedAt || checkedAt
               };
             }
           }
@@ -271,6 +289,59 @@ export class InstagramDiscoveryService {
       enrichedAt: checkedAt
     };
 
+    const resolveFollowerMetadata = (platformCheck: {
+      status: InstagramPlatformStatus;
+      checkedAt: string;
+      details: string;
+      followerCount?: number;
+      followerStatus?: InstagramFollowerStatus;
+      followerSource?: string;
+      followerRetrievedAt?: string;
+      followerFailureReason?: string;
+    }) => {
+      if (platformCheck.followerCount !== undefined) {
+        return {
+          instagramFollowerStatus: 'RETRIEVED' as InstagramFollowerStatus,
+          instagramFollowers: platformCheck.followerCount,
+          instagramFollowersSource: platformCheck.followerSource || 'Instagram Public Profile',
+          instagramFollowersRetrievedAt: platformCheck.followerRetrievedAt || platformCheck.checkedAt,
+          instagramFollowerErrorReason: undefined
+        };
+      }
+      if (inspection.instagramFollowersFromWebsite !== undefined) {
+        return {
+          instagramFollowerStatus: 'RETRIEVED' as InstagramFollowerStatus,
+          instagramFollowers: inspection.instagramFollowersFromWebsite,
+          instagramFollowersSource:
+            inspection.instagramFollowersSource || 'Website JSON-LD (InteractionCounter)',
+          instagramFollowersRetrievedAt: inspection.instagramFollowersRetrievedAt || checkedAt,
+          instagramFollowerErrorReason: undefined
+        };
+      }
+      if (wikidataFollowerInfo !== undefined) {
+        return {
+          instagramFollowerStatus: 'RETRIEVED' as InstagramFollowerStatus,
+          instagramFollowers: wikidataFollowerInfo.count,
+          instagramFollowersSource: wikidataFollowerInfo.source,
+          instagramFollowersRetrievedAt: wikidataFollowerInfo.retrievedAt || checkedAt,
+          instagramFollowerErrorReason: undefined
+        };
+      }
+      return {
+        instagramFollowerStatus: (shouldCheckPlatform
+          ? 'FOLLOWER_COUNT_UNAVAILABLE'
+          : 'NOT_CHECKED') as InstagramFollowerStatus,
+        instagramFollowers: undefined,
+        instagramFollowersSource: undefined,
+        instagramFollowersRetrievedAt: platformCheck.followerRetrievedAt || checkedAt,
+        instagramFollowerErrorReason:
+          platformCheck.followerFailureReason ||
+          (shouldCheckPlatform
+            ? 'Public follower count unavailable from Instagram or website metadata'
+            : 'Follower count lookup skipped')
+      };
+    };
+
     // Priority A: Source-confirmed Wikidata Instagram P2003
     if (wikidataInsta) {
       const platformCheck = shouldCheckPlatform
@@ -278,7 +349,9 @@ export class InstagramDiscoveryService {
         : {
             status: 'Not Checked' as InstagramPlatformStatus,
             checkedAt,
-            details: 'Not checked directly against Instagram.com'
+            details: 'Not checked directly against Instagram.com',
+            followerStatus: 'NOT_CHECKED' as InstagramFollowerStatus,
+            followerRetrievedAt: checkedAt
           };
       const combinedStatus: InstagramVerificationStatus =
         platformCheck.status === 'Not Found (404)'
@@ -286,6 +359,10 @@ export class InstagramDiscoveryService {
           : platformCheck.status === 'Platform Verified'
           ? 'Verified'
           : 'Source Confirmed';
+
+      const followerMeta = resolveFollowerMetadata(platformCheck);
+      const profileStatus: InstagramProfileStatus =
+        platformCheck.status === 'Not Found (404)' ? 'NOT_FOUND' : 'PROFILE_FOUND';
 
       return {
         instagramUsername: wikidataInsta.username,
@@ -297,7 +374,8 @@ export class InstagramDiscoveryService {
         instagramVerificationEvidence: `Source: Confirmed via ${wikidataInsta.source} linked to ${wikidataInsta.attributedTo}. Platform: ${platformCheck.details}.`,
         instagramDiscoverySource: wikidataInsta.source,
         instagramLastCheckedAt: checkedAt,
-        instagramFollowers: platformCheck.followerCount,
+        instagramProfileStatus: profileStatus,
+        ...followerMeta,
         ...enrichmentFields
       };
     }
@@ -314,6 +392,8 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Website lookup failed (${inspection.fetchError}) inspecting official website (${validWebsite})`,
           instagramDiscoverySource: 'Official Business Website Inspection',
           instagramLastCheckedAt: checkedAt,
+          instagramProfileStatus: 'LOOKUP_FAILED',
+          instagramFollowerStatus: 'NOT_CHECKED',
           websiteFetchError: inspection.fetchError,
           ...enrichmentFields
         };
@@ -331,7 +411,9 @@ export class InstagramDiscoveryService {
           : {
               status: 'Not Checked' as InstagramPlatformStatus,
               checkedAt,
-              details: 'Not checked directly against Instagram.com'
+              details: 'Not checked directly against Instagram.com',
+              followerStatus: 'NOT_CHECKED' as InstagramFollowerStatus,
+              followerRetrievedAt: checkedAt
             };
 
         const combinedStatus: InstagramVerificationStatus =
@@ -343,6 +425,10 @@ export class InstagramDiscoveryService {
               : 'Source Confirmed'
             : ownership.status;
 
+        const followerMeta = resolveFollowerMetadata(platformCheck);
+        const profileStatus: InstagramProfileStatus =
+          platformCheck.status === 'Not Found (404)' ? 'NOT_FOUND' : 'PROFILE_FOUND';
+
         return {
           instagramUsername: inspection.username,
           instagramProfileUrl: `https://www.instagram.com/${inspection.username}/`,
@@ -353,7 +439,8 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Source: ${ownership.reason} (source: ${inspection.sourcePageUrl || validWebsite}). Platform: ${platformCheck.details}.`,
           instagramDiscoverySource: 'Official Business Website',
           instagramLastCheckedAt: checkedAt,
-          instagramFollowers: platformCheck.followerCount,
+          instagramProfileStatus: profileStatus,
+          ...followerMeta,
           ...enrichmentFields
         };
       }
@@ -372,6 +459,8 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Candidate handle @${candidateHandle} provided for manual review (not found on official website ${validWebsite}).`,
           instagramDiscoverySource: 'Manual / Candidate Suggestion',
           instagramLastCheckedAt: checkedAt,
+          instagramProfileStatus: 'NOT_CHECKED',
+          instagramFollowerStatus: 'NOT_CHECKED',
           ...enrichmentFields
         };
       }
@@ -386,6 +475,8 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Contact details extracted from official website (${contactPageUrl || validWebsite}), but no Instagram profile found`,
           instagramDiscoverySource: 'Official Business Website Inspection',
           instagramLastCheckedAt: checkedAt,
+          instagramProfileStatus: 'NOT_FOUND',
+          instagramFollowerStatus: 'NOT_CHECKED',
           ...enrichmentFields
         };
       }
@@ -399,6 +490,8 @@ export class InstagramDiscoveryService {
         instagramVerificationEvidence: `No public Instagram business link or contact info found on inspected official website (${validWebsite}) or in Wikidata records for "${target.fullName}"`,
         instagramDiscoverySource: 'Official Business Website Inspection',
         instagramLastCheckedAt: checkedAt,
+        instagramProfileStatus: 'NOT_FOUND',
+        instagramFollowerStatus: 'NOT_CHECKED',
         ...enrichmentFields
       };
     }
@@ -412,7 +505,16 @@ export class InstagramDiscoveryService {
           : {
               status: 'Not Checked' as InstagramPlatformStatus,
               checkedAt,
-              details: 'Candidate handle not yet verified on Instagram.com'
+              details: 'Candidate handle not yet verified on Instagram.com',
+              followerStatus: 'NOT_CHECKED' as InstagramFollowerStatus,
+              followerRetrievedAt: checkedAt
+            };
+      const followerMeta =
+        options.checkPlatform === true
+          ? resolveFollowerMetadata(platformCheck)
+          : {
+              instagramFollowerStatus: 'NOT_CHECKED' as InstagramFollowerStatus,
+              instagramFollowers: undefined
             };
       return {
         instagramUsername: cleanHandle,
@@ -424,7 +526,13 @@ export class InstagramDiscoveryService {
         instagramVerificationEvidence: `Candidate handle @${cleanHandle} provided for manual review before outreach. Platform: ${platformCheck.details}.`,
         instagramDiscoverySource: 'Manual / Candidate Suggestion',
         instagramLastCheckedAt: checkedAt,
-        instagramFollowers: platformCheck.followerCount,
+        instagramProfileStatus:
+          options.checkPlatform === true
+            ? platformCheck.status === 'Not Found (404)'
+              ? 'NOT_FOUND'
+              : 'PROFILE_FOUND'
+            : 'NOT_CHECKED',
+        ...followerMeta,
         ...enrichmentFields
       };
     }
@@ -439,8 +547,28 @@ export class InstagramDiscoveryService {
       instagramVerificationEvidence: `No public Instagram business profile found in Wikidata records or on official website for "${target.fullName}"`,
       instagramDiscoverySource: 'Inspection Engine',
       instagramLastCheckedAt: checkedAt,
+      instagramProfileStatus: 'NOT_FOUND',
+      instagramFollowerStatus: 'NOT_CHECKED',
       ...enrichmentFields
     };
+  }
+
+  private static parseFormattedFollowerNumber(rawNum: string, suffix = ''): number | undefined {
+    const cleanedRaw = rawNum.trim();
+    if (!cleanedRaw) return undefined;
+    // Handle comma decimals with shorthand suffix like "15,5k" vs thousands separators "1,250"
+    const normalizedNumStr =
+      suffix && /^\d+,\d{1,2}$/.test(cleanedRaw)
+        ? cleanedRaw.replace(',', '.')
+        : cleanedRaw.replace(/,/g, '');
+    const num = parseFloat(normalizedNumStr);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    const mult = suffix.toLowerCase();
+    let multiplier = 1;
+    if (mult === 'k') multiplier = 1000;
+    else if (mult === 'm') multiplier = 1000000;
+    else if (mult === 'b') multiplier = 1000000000;
+    return Math.round(num * multiplier);
   }
 
   /**
@@ -451,53 +579,57 @@ export class InstagramDiscoveryService {
   public static extractFollowerCountFromHtml(body: string): number | undefined {
     if (!body || typeof body !== 'string') return undefined;
 
+    const followerLabelRegex =
+      /([0-9][0-9.,]*)\s*([kKmMbB]?)\s+(?:Followers?|abonn[eé]s|seguidores|seguaci)/i;
+    const labeledFollowerRegex =
+      /Followers?\s*[:\-]\s*([0-9][0-9.,]*)\s*([kKmMbB]?)/i;
+
     // 1. og:description or name="description" pattern: "1,234 Followers" or "1.2M Followers"
     const metaDescMatch =
       body.match(/<meta[^>]+(?:property=["']og:description["']|name=["']description["'])[^>]+content=["']([^"']+)["']/i) ||
       body.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property=["']og:description["']|name=["']description["'])/i);
 
     if (metaDescMatch?.[1]) {
-      const followerMatch = metaDescMatch[1].match(/([0-9.,]+)\s*([kKmMbB]?)\s+Followers/i);
+      const desc = this.decodeHtmlEntities(metaDescMatch[1]);
+      const followerMatch = desc.match(followerLabelRegex) || desc.match(labeledFollowerRegex);
       if (followerMatch) {
-        const numStr = followerMatch[1].replace(/,/g, '');
-        const num = parseFloat(numStr);
-        if (!Number.isNaN(num)) {
-          const mult = followerMatch[2].toLowerCase();
-          let multiplier = 1;
-          if (mult === 'k') multiplier = 1000;
-          else if (mult === 'm') multiplier = 1000000;
-          else if (mult === 'b') multiplier = 1000000000;
-          return Math.round(num * multiplier);
-        }
+        const parsed = this.parseFormattedFollowerNumber(followerMatch[1], followerMatch[2] || '');
+        if (parsed !== undefined) return parsed;
       }
     }
 
     // 2. Direct description or text match in body
-    const directMatch = body.match(/([0-9.,]+)\s*([kKmMbB]?)\s+Followers/i);
+    const directMatch = body.match(followerLabelRegex) || body.match(labeledFollowerRegex);
     if (directMatch) {
-      const numStr = directMatch[1].replace(/,/g, '');
-      const num = parseFloat(numStr);
-      if (!Number.isNaN(num)) {
-        const mult = directMatch[2].toLowerCase();
-        let multiplier = 1;
-        if (mult === 'k') multiplier = 1000;
-        else if (mult === 'm') multiplier = 1000000;
-        else if (mult === 'b') multiplier = 1000000000;
-        return Math.round(num * multiplier);
-      }
+      const parsed = this.parseFormattedFollowerNumber(directMatch[1], directMatch[2] || '');
+      if (parsed !== undefined) return parsed;
     }
 
-    // 3. JSON metadata / script tags: "edge_followed_by":{"count":1234} or "follower_count":1234
-    const edgeMatch = body.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
+    // 3. JSON metadata / script tags: "edge_followed_by":{"count":1234}, "followed_by":{"count":1234}, "follower_count":1234
+    const edgeMatch =
+      body.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i) ||
+      body.match(/"followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
     if (edgeMatch?.[1]) {
       const count = parseInt(edgeMatch[1], 10);
       if (!Number.isNaN(count)) return count;
     }
 
-    const countMatch = body.match(/"follower_count"\s*:\s*(\d+)/i);
+    const countMatch =
+      body.match(/"follower_count"\s*:\s*(\d+)/i) ||
+      body.match(/"followers_count"\s*:\s*(\d+)/i) ||
+      body.match(/"followersCount"\s*:\s*(\d+)/i);
     if (countMatch?.[1]) {
       const count = parseInt(countMatch[1], 10);
       if (!Number.isNaN(count)) return count;
+    }
+
+    // 4. Schema.org InteractionCounter + FollowAction on Instagram profile page
+    if (/FollowAction/i.test(body)) {
+      const interactionMatch = body.match(/"userInteractionCount"\s*:\s*"?(\d+)"?/i);
+      if (interactionMatch?.[1]) {
+        const count = parseInt(interactionMatch[1], 10);
+        if (!Number.isNaN(count)) return count;
+      }
     }
 
     return undefined;
@@ -511,19 +643,32 @@ export class InstagramDiscoveryService {
   public static async verifyInstagramPlatform(
     username: string,
     options: { timeoutMs?: number } = {}
-  ): Promise<{ status: InstagramPlatformStatus; checkedAt: string; details: string; followerCount?: number }> {
+  ): Promise<{
+    status: InstagramPlatformStatus;
+    checkedAt: string;
+    details: string;
+    followerCount?: number;
+    followerStatus: 'RETRIEVED' | 'FOLLOWER_COUNT_UNAVAILABLE';
+    followerSource?: string;
+    followerRetrievedAt: string;
+    followerFailureReason?: string;
+  }> {
     const checkedAt = new Date().toISOString();
     const clean = username.trim().replace(/^@/, '');
     if (!/^[a-zA-Z0-9._]{2,30}$/.test(clean) || RESERVED_INSTAGRAM_PATHS.has(clean.toLowerCase())) {
+      const reason = `Invalid Instagram handle format (@${clean})`;
       return {
         status: 'Platform Check Failed',
         checkedAt,
-        details: `Invalid Instagram handle format (@${clean})`
+        details: reason,
+        followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+        followerRetrievedAt: checkedAt,
+        followerFailureReason: reason
       };
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 2000);
 
     try {
       const res = await fetch(`https://www.instagram.com/${clean}/`, {
@@ -531,7 +676,8 @@ export class InstagramDiscoveryService {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9'
         },
         signal: controller.signal
       });
@@ -541,29 +687,44 @@ export class InstagramDiscoveryService {
         return {
           status: 'Not Found (404)',
           checkedAt,
-          details: `Instagram.com returned HTTP 404 for @${clean}`
+          details: `Instagram.com returned HTTP 404 for @${clean}`,
+          followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+          followerRetrievedAt: checkedAt,
+          followerFailureReason: `Instagram returned HTTP 404 for @${clean}`
         };
       }
       if (res.status === 429) {
         return {
           status: 'Unverified (Rate Limited)',
           checkedAt,
-          details: `Instagram.com returned HTTP 429 rate limit during platform check for @${clean}`
+          details: `Instagram.com returned HTTP 429 rate limit during platform check for @${clean}`,
+          followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+          followerRetrievedAt: checkedAt,
+          followerFailureReason: 'Instagram rate-limited unauthenticated server request (HTTP 429)'
         };
       }
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location') || '';
+        const isLogin = loc.includes('login');
         return {
           status: 'Unverified (Login Wall / SPA)',
           checkedAt,
-          details: `Instagram.com redirected HTTP ${res.status} (${loc.includes('login') ? 'accounts/login' : loc || 'redirect'}) without public profile metadata`
+          details: `Instagram.com redirected HTTP ${res.status} (${isLogin ? 'accounts/login' : loc || 'redirect'}) without public profile metadata`,
+          followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+          followerRetrievedAt: checkedAt,
+          followerFailureReason: isLogin
+            ? 'Instagram redirected to accounts/login auth wall without exposing public follower count'
+            : `Instagram redirected (HTTP ${res.status}) without exposing public follower count`
         };
       }
       if (!res.ok) {
         return {
           status: 'Platform Check Failed',
           checkedAt,
-          details: `Instagram.com returned HTTP ${res.status} ${res.statusText}`
+          details: `Instagram.com returned HTTP ${res.status} ${res.statusText}`,
+          followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+          followerRetrievedAt: checkedAt,
+          followerFailureReason: `Instagram returned HTTP ${res.status} ${res.statusText}`
         };
       }
 
@@ -579,12 +740,20 @@ export class InstagramDiscoveryService {
         Boolean(ogUrlMatch?.[1] && ogUrlMatch[1].toLowerCase().includes(`/${cleanLower}`)) ||
         Boolean(canonicalMatch?.[1] && canonicalMatch[1].toLowerCase().includes(`/${cleanLower}`));
 
+      const hasFollowers = followerCount !== undefined;
+
       if (hasExplicitProfileMeta) {
         return {
           status: 'Platform Verified',
           checkedAt,
-          details: `Instagram.com HTTP 200 returned explicit profile metadata for @${clean}${followerCount ? ` (${followerCount.toLocaleString()} followers)` : ''}`,
-          followerCount
+          details: `Instagram.com HTTP 200 returned explicit profile metadata for @${clean}${hasFollowers ? ` (${followerCount!.toLocaleString()} followers)` : ''}`,
+          followerCount,
+          followerStatus: hasFollowers ? 'RETRIEVED' : 'FOLLOWER_COUNT_UNAVAILABLE',
+          followerSource: hasFollowers ? 'Instagram Public Profile' : undefined,
+          followerRetrievedAt: checkedAt,
+          followerFailureReason: hasFollowers
+            ? undefined
+            : 'Instagram profile metadata omitted numeric follower count'
         };
       }
 
@@ -592,14 +761,24 @@ export class InstagramDiscoveryService {
         status: 'Unverified (Login Wall / SPA)',
         checkedAt,
         details: `Instagram.com returned anonymous HTTP 200 SPA shell without public profile metadata for @${clean}; authenticated session required for platform confirmation`,
-        followerCount
+        followerCount,
+        followerStatus: hasFollowers ? 'RETRIEVED' : 'FOLLOWER_COUNT_UNAVAILABLE',
+        followerSource: hasFollowers ? 'Instagram Public Profile' : undefined,
+        followerRetrievedAt: checkedAt,
+        followerFailureReason: hasFollowers
+          ? undefined
+          : 'Instagram returned anonymous SPA shell without public follower metadata (auth wall)'
       };
     } catch (err: any) {
       clearTimeout(timer);
+      const errMsg = err?.name === 'AbortError' ? 'Timed out' : err?.message || 'Network failure';
       return {
         status: 'Platform Check Failed',
         checkedAt,
-        details: `Instagram.com check error: ${err?.name === 'AbortError' ? 'Timed out' : err?.message || 'Network failure'}`
+        details: `Instagram.com check error: ${errMsg}`,
+        followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
+        followerRetrievedAt: checkedAt,
+        followerFailureReason: `Instagram lookup failed: ${errMsg}`
       };
     }
   }
@@ -776,7 +955,7 @@ export class InstagramDiscoveryService {
 
   /**
    * Deep website inspection: Scrapes homepage, discovers contact/legal/privacy/about/team/press/impressum links,
-   * and probes fallback contact paths across up to 6 pages for email, phone, contact person, address,
+   * and probes fallback contact/about paths in parallel for email, phone, contact person, address,
    * contact page URL, socials & Instagram.
    */
   public static async inspectWebsiteDeep(
@@ -800,8 +979,6 @@ export class InstagramDiscoveryService {
       }
     })();
 
-    const visitedUrls = new Set<string>();
-    const urlsToVisit: string[] = [normalizedRoot];
     const allInstagramCandidates: InstagramCandidateMatch[] = [];
     const emailCandidates: Array<{
       email: string;
@@ -817,59 +994,23 @@ export class InstagramDiscoveryService {
     let bestCity: string | undefined;
     let bestCountry: string | undefined;
     let bestLinkedInUrl: string | undefined;
+    let websiteFollowers: number | undefined;
+    let websiteFollowersSource: string | undefined;
+    let websiteFollowersRetrievedAt: string | undefined;
     const otherSocialSet = new Set<string>();
     let contactPageUrl: string | undefined;
     let sourcePageUrl: string | undefined;
     let lastError: string | undefined;
-
-    const maxPages = 6;
-    let pagesInspected = 0;
-    let queuedFallbacks = false;
     let anyPageSucceeded = false;
 
-    while (urlsToVisit.length > 0 && pagesInspected < maxPages) {
-      if (pagesInspected > 0 && Date.now() >= inspectDeadline) {
-        break;
-      }
-      const currentUrl = urlsToVisit.shift()!;
-      if (visitedUrls.has(currentUrl)) continue;
-      visitedUrls.add(currentUrl);
-      pagesInspected++;
-
-      const pageResult = await this.fetchAndParsePage(currentUrl, normalizedRoot, targetHint?.companyName);
-
-      if (currentUrl === normalizedRoot && !queuedFallbacks) {
-        queuedFallbacks = true;
-        if (pageResult.html) {
-          const discoveredLinks = this.extractContactSubpageLinks(pageResult.html, normalizedRoot);
-          for (const link of discoveredLinks) {
-            if (!contactPageUrl && isGenuineContactPageUrl(link)) {
-              contactPageUrl = link;
-            }
-            if (!visitedUrls.has(link) && !urlsToVisit.includes(link) && urlsToVisit.length < 8) {
-              urlsToVisit.push(link);
-            }
-          }
-        }
-        // Probe high-signal fallback contact/legal/about/press paths if queue still has room
-        const commonPaths = ['/contact', '/contact-us', '/about', '/legal', '/impressum', '/press'];
-        for (const path of commonPaths) {
-          const fallbackUrl = `${rootOrigin}${path}`;
-          if (
-            !visitedUrls.has(fallbackUrl) &&
-            !urlsToVisit.some((u) => u.replace(/\/+$/, '') === fallbackUrl) &&
-            urlsToVisit.length < 7
-          ) {
-            urlsToVisit.push(fallbackUrl);
-          }
-        }
-      }
-
+    const processPageResult = (
+      currentUrl: string,
+      pageResult: WebsiteInspectionResult & { html?: string }
+    ) => {
       if (pageResult.fetchError) {
         lastError = pageResult.fetchError;
-        continue;
+        return;
       }
-
       anyPageSucceeded = true;
 
       if (isGenuineContactPageUrl(currentUrl) && (!contactPageUrl || /contact|impressum/i.test(currentUrl))) {
@@ -879,6 +1020,12 @@ export class InstagramDiscoveryService {
       if (pageResult.instagramCandidates && pageResult.instagramCandidates.length > 0) {
         allInstagramCandidates.push(...pageResult.instagramCandidates);
         if (!sourcePageUrl) sourcePageUrl = currentUrl;
+      }
+
+      if (pageResult.instagramFollowersFromWebsite !== undefined && websiteFollowers === undefined) {
+        websiteFollowers = pageResult.instagramFollowersFromWebsite;
+        websiteFollowersSource = pageResult.instagramFollowersSource;
+        websiteFollowersRetrievedAt = pageResult.instagramFollowersRetrievedAt;
       }
 
       if (pageResult.email) {
@@ -923,16 +1070,79 @@ export class InstagramDiscoveryService {
           otherSocialSet.add(sUrl);
         }
       }
+    };
 
-      // Stop early only once we already found Instagram + verified email + phone + contactPerson + genuine contactPageUrl
-      if (
-        allInstagramCandidates.length > 0 &&
-        emailCandidates.some((e) => e.status === 'Verified Business Email') &&
-        bestPhone &&
-        bestContactPerson &&
-        contactPageUrl
-      ) {
-        break;
+    // 1. Fetch homepage first with bounded timeout so subpages get parallel execution time
+    const homepageTimeout = Math.min(3500, Math.max(1500, Math.round(budgetMs * 0.65)));
+    const homepageResult = await this.fetchAndParsePage(
+      normalizedRoot,
+      normalizedRoot,
+      targetHint?.companyName,
+      homepageTimeout
+    );
+    processPageResult(normalizedRoot, homepageResult);
+
+    // 2. Collect discovered subpages + high-signal fallback contact/about/team paths
+    const subpageQueue: string[] = [];
+    const seenUrls = new Set<string>([normalizedRoot, normalizedRoot.replace(/\/+$/, '')]);
+
+    if (homepageResult.html) {
+      const discoveredLinks = this.extractContactSubpageLinks(homepageResult.html, normalizedRoot);
+      for (const link of discoveredLinks) {
+        if (!contactPageUrl && isGenuineContactPageUrl(link)) {
+          contactPageUrl = link;
+        }
+        const normLink = link.replace(/\/+$/, '');
+        if (!seenUrls.has(link) && !seenUrls.has(normLink)) {
+          seenUrls.add(link);
+          seenUrls.add(normLink);
+          subpageQueue.push(link);
+        }
+      }
+    }
+
+    const commonPaths = [
+      '/contact',
+      '/contact-us',
+      '/about',
+      '/about-us',
+      '/get-in-touch',
+      '/team',
+      '/impressum',
+      '/legal'
+    ];
+    for (const path of commonPaths) {
+      const fallbackUrl = `${rootOrigin}${path}`;
+      if (!seenUrls.has(fallbackUrl)) {
+        seenUrls.add(fallbackUrl);
+        subpageQueue.push(fallbackUrl);
+      }
+    }
+
+    const hasAllKeySignals =
+      allInstagramCandidates.length > 0 &&
+      emailCandidates.some((e) => e.status === 'Verified Business Email') &&
+      Boolean(bestPhone) &&
+      Boolean(bestContactPerson) &&
+      Boolean(contactPageUrl);
+
+    // 3. Inspect top 5 contact/about subpages in parallel while budget remains
+    const remainingBudgetMs = inspectDeadline - Date.now();
+    if (!hasAllKeySignals && remainingBudgetMs > 300 && subpageQueue.length > 0) {
+      const topSubpages = subpageQueue.slice(0, 5);
+      const subpageTimeout = Math.min(3000, Math.max(1000, remainingBudgetMs));
+      const settled = await Promise.allSettled(
+        topSubpages.map((subUrl) =>
+          this.fetchAndParsePage(subUrl, normalizedRoot, targetHint?.companyName, subpageTimeout).then(
+            (res) => ({ url: subUrl, res })
+          )
+        )
+      );
+
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          processPageResult(item.value.url, item.value.res);
+        }
       }
     }
 
@@ -963,6 +1173,9 @@ export class InstagramDiscoveryService {
     return {
       username: bestUsername,
       instagramCandidates: allInstagramCandidates.length > 0 ? allInstagramCandidates : undefined,
+      instagramFollowersFromWebsite: websiteFollowers,
+      instagramFollowersSource: websiteFollowersSource,
+      instagramFollowersRetrievedAt: websiteFollowersRetrievedAt,
       email: chosenEmail?.email,
       emailVerifiedStatus: chosenEmail?.status,
       emailSourceUrl: chosenEmail?.sourceUrl,
@@ -1081,17 +1294,19 @@ export class InstagramDiscoveryService {
   private static async fetchAndParsePage(
     url: string,
     websiteUrl?: string,
-    companyName?: string
+    companyName?: string,
+    timeoutMs = 4500
   ): Promise<WebsiteInspectionResult & { html?: string }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9'
         },
         redirect: 'follow',
         signal: controller.signal
@@ -1120,7 +1335,7 @@ export class InstagramDiscoveryService {
       clearTimeout(timer);
       const msg =
         err.name === 'AbortError'
-          ? 'Connection timed out after 6500ms'
+          ? `Connection timed out after ${timeoutMs}ms`
           : err.message || 'Network connection failed';
       return { fetchError: msg };
     }
@@ -1148,6 +1363,9 @@ export class InstagramDiscoveryService {
     return {
       username,
       instagramCandidates: instagramCandidates.length > 0 ? instagramCandidates : undefined,
+      instagramFollowersFromWebsite: jsonLd.instagramFollowers,
+      instagramFollowersSource: jsonLd.instagramFollowersSource,
+      instagramFollowersRetrievedAt: jsonLd.instagramFollowersRetrievedAt,
       email: bestEmailResult?.email,
       emailVerifiedStatus: bestEmailResult?.status,
       phone,
@@ -1174,6 +1392,9 @@ export class InstagramDiscoveryService {
     city?: string;
     country?: string;
     sameAsUrls: string[];
+    instagramFollowers?: number;
+    instagramFollowersSource?: string;
+    instagramFollowersRetrievedAt?: string;
   } {
     const result: {
       email?: string;
@@ -1183,25 +1404,90 @@ export class InstagramDiscoveryService {
       city?: string;
       country?: string;
       sameAsUrls: string[];
+      instagramFollowers?: number;
+      instagramFollowersSource?: string;
+      instagramFollowersRetrievedAt?: string;
     } = { sameAsUrls: [] };
 
     const scriptRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
     let match: RegExpExecArray | null;
+    const visited = new Set<any>();
+
+    const extractInteractionFollowerCount = (stat: any, nodeContextUrls: string[]) => {
+      if (!stat || typeof stat !== 'object') return;
+      if (Array.isArray(stat)) {
+        stat.forEach((s) => extractInteractionFollowerCount(s, nodeContextUrls));
+        return;
+      }
+      const typeStr = String(stat['@type'] || '').toLowerCase();
+      const interactionType = JSON.stringify(stat.interactionType || '').toLowerCase();
+      if (!typeStr.includes('interactioncounter') && !interactionType.includes('followaction')) return;
+
+      const serviceUrls = [
+        stat.url,
+        stat.interactionService?.url,
+        stat.interactionService?.sameAs,
+        stat.interactionService?.name,
+        stat.name,
+        ...nodeContextUrls
+      ]
+        .flat()
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => v.toLowerCase());
+
+      // Strict scoping: only accept if explicitly scoped to Instagram
+      const isInstagramScoped =
+        serviceUrls.some((s) => s.includes('instagram.com') || s.includes('instagr.am') || s === 'instagram') &&
+        !serviceUrls.some((s) =>
+          s === stat.interactionService?.name?.toLowerCase() &&
+          (s.includes('facebook') || s.includes('twitter') || s.includes('youtube') || s.includes('linkedin'))
+        );
+
+      const explicitStatInstagram = [stat.url, stat.interactionService?.url, stat.interactionService?.sameAs, stat.interactionService?.name, stat.name]
+        .flat()
+        .some((v) => typeof v === 'string' && /instagram/i.test(v));
+
+      if (!isInstagramScoped && !explicitStatInstagram) return;
+      // Avoid attributing Facebook/Twitter stats on an Organization node that happens to list sameAs Instagram
+      if (!explicitStatInstagram && nodeContextUrls.some((u) => !u.includes('instagram') && /facebook|twitter|x\.com|youtube|linkedin/i.test(u))) {
+        return;
+      }
+
+      const rawCount = stat.userInteractionCount;
+      const numeric =
+        typeof rawCount === 'number'
+          ? Math.round(rawCount)
+          : typeof rawCount === 'string' && /^\d+$/.test(rawCount.trim())
+          ? parseInt(rawCount.trim(), 10)
+          : NaN;
+
+      if (Number.isFinite(numeric) && numeric >= 0 && result.instagramFollowers === undefined) {
+        result.instagramFollowers = numeric;
+        result.instagramFollowersSource = 'Website JSON-LD (InteractionCounter)';
+        result.instagramFollowersRetrievedAt = new Date().toISOString();
+      }
+    };
 
     const visitNode = (node: any) => {
       if (!node || typeof node !== 'object') return;
+      if (visited.has(node)) return;
+      visited.add(node);
+
       if (Array.isArray(node)) {
         node.forEach(visitNode);
         return;
       }
 
-      if (typeof node.email === 'string' && !result.email) {
-        const cleaned = this.decodeHtmlEntities(node.email)
-          .replace(/^mailto:/i, '')
-          .trim()
-          .toLowerCase();
-        if (cleaned.includes('@') && !this.isInvalidOrPlaceholderEmail(cleaned)) {
-          result.email = cleaned;
+      const rawEmails = Array.isArray(node.email) ? node.email : [node.email];
+      for (const rawEmail of rawEmails) {
+        if (typeof rawEmail === 'string' && !result.email) {
+          const cleaned = this.decodeHtmlEntities(rawEmail)
+            .replace(/^mailto:/i, '')
+            .trim()
+            .toLowerCase();
+          if (cleaned.includes('@') && !this.isInvalidOrPlaceholderEmail(cleaned)) {
+            result.email = cleaned;
+          }
         }
       }
       if (typeof node.telephone === 'string' && !result.phone) {
@@ -1211,14 +1497,24 @@ export class InstagramDiscoveryService {
         }
       }
 
+      const nodeContextUrls: string[] = [];
+      if (typeof node['@id'] === 'string') nodeContextUrls.push(node['@id']);
+      if (typeof node.url === 'string') nodeContextUrls.push(node.url);
+
       if (typeof node.sameAs === 'string' && /^https?:\/\//i.test(node.sameAs)) {
         result.sameAsUrls.push(node.sameAs.trim());
+        nodeContextUrls.push(node.sameAs.trim());
       } else if (Array.isArray(node.sameAs)) {
         for (const s of node.sameAs) {
           if (typeof s === 'string' && /^https?:\/\//i.test(s)) {
             result.sameAsUrls.push(s.trim());
+            nodeContextUrls.push(s.trim());
           }
         }
+      }
+
+      if (node.interactionStatistic) {
+        extractInteractionFollowerCount(node.interactionStatistic, nodeContextUrls);
       }
 
       const typeStr = String(node['@type'] || '').toLowerCase();
@@ -1243,6 +1539,13 @@ export class InstagramDiscoveryService {
       if (node.employee) visitNode(node.employee);
       if (node.member) visitNode(node.member);
       if (node.author && typeof node.author === 'object') visitNode(node.author);
+      if (node.mainEntity) visitNode(node.mainEntity);
+      if (node.mainEntityOfPage) visitNode(node.mainEntityOfPage);
+      if (node.department) visitNode(node.department);
+      if (node.subOrganization) visitNode(node.subOrganization);
+      if (node.parentOrganization) visitNode(node.parentOrganization);
+      if (node.publisher) visitNode(node.publisher);
+      if (node.itemListElement) visitNode(node.itemListElement);
 
       if (node.address && typeof node.address === 'object') {
         const a = node.address;
@@ -1286,6 +1589,8 @@ export class InstagramDiscoveryService {
   public static extractContactSubpageLinks(html: string, rootUrl: string): string[] {
     if (!html || typeof html !== 'string') return [];
     const rootParsed = new URL(rootUrl);
+    const normHost = (h: string) => h.toLowerCase().replace(/^www\./, '');
+    const rootHostNorm = normHost(rootParsed.hostname);
     const rootLangMatch = rootParsed.pathname.match(/^\/([a-z]{2}(?:-[a-z]{2})?)\//i);
     const rootLang = rootLangMatch ? rootLangMatch[1].toLowerCase() : null;
     const links: string[] = [];
@@ -1295,7 +1600,8 @@ export class InstagramDiscoveryService {
 
     const keywords = [
       'contact', 'impressum', 'legal', 'privacy', 'about', 'team', 'leadership',
-      'people', 'reach', 'staff', 'office', 'offices', 'press', 'media', 'support', 'company'
+      'people', 'reach', 'staff', 'office', 'offices', 'press', 'media', 'support',
+      'company', 'get-in-touch', 'find-us', 'inquiries', 'enquiries', 'our-story', 'who-we-are'
     ];
 
     while ((match = regex.exec(html)) !== null) {
@@ -1306,7 +1612,7 @@ export class InstagramDiscoveryService {
       try {
         const absoluteUrl = new URL(href, rootUrl);
         absoluteUrl.hash = '';
-        if (absoluteUrl.hostname.toLowerCase() === rootParsed.hostname.toLowerCase()) {
+        if (normHost(absoluteUrl.hostname) === rootHostNorm) {
           const pathLower = absoluteUrl.pathname.toLowerCase();
           // Skip static assets & document downloads
           if (/\.(css|js|mjs|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|pdf|zip|xml|json|mp4|mp3)$/i.test(pathLower)) {
@@ -1331,14 +1637,14 @@ export class InstagramDiscoveryService {
       } catch {}
     }
 
-    // Prioritize /contact & /impressum, then /legal & /privacy, then /press & /about & /team
+    // Prioritize /contact & /impressum, then /about & /team, then /legal & /privacy
     return links.sort((a, b) => {
       const score = (u: string) =>
-        /contact|impressum/i.test(u)
+        /contact|get-in-touch|impressum|enquir|inquir/i.test(u)
           ? 0
-          : /legal|privacy/i.test(u)
+          : /about|team|leadership|our-story|who-we-are|office/i.test(u)
           ? 1
-          : /about|team|leadership|press|office/i.test(u)
+          : /press|legal|privacy/i.test(u)
           ? 2
           : 3;
       return score(a) - score(b);
@@ -1531,15 +1837,18 @@ export class InstagramDiscoveryService {
       addEmail(cfEmail, true);
     }
 
-    // 2. mailto: links (decode entities and %40 first)
-    const mailtoRegex = /href=["']mailto:([^"'>]+)["']/gi;
+    // 2. mailto: links (including HTML-entity encoded e.g. &#109;&#97;&#105;&#108;&#116;&#111;&#58; and %40)
+    const hrefRegex = /href=["']([^"'>]+)["']/gi;
     let match: RegExpExecArray | null;
-    while ((match = mailtoRegex.exec(html)) !== null) {
+    while ((match = hrefRegex.exec(html)) !== null) {
+      const decodedEntities = this.decodeHtmlEntities(match[1]).trim();
+      if (!/^mailto:/i.test(decodedEntities)) continue;
+      const rawAddress = decodedEntities.replace(/^mailto:/i, '');
       try {
-        const decodedUri = decodeURIComponent(match[1]);
+        const decodedUri = decodeURIComponent(rawAddress);
         addEmail(decodedUri, true);
       } catch {
-        addEmail(match[1], true);
+        addEmail(rawAddress, true);
       }
     }
 
@@ -1548,10 +1857,27 @@ export class InstagramDiscoveryService {
       addEmail(jsonLdEmail, true);
     }
 
-    // 4. Structured hydration JSON fields ("email": "...", "contactEmail": "...", "supportEmail": "...")
-    const hydrationRegex = /"(?:email|contactEmail|supportEmail|pressEmail|businessEmail)"\s*:\s*"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12})"/gi;
+    // 3b. Microdata itemprop="email", business:contact_data:email meta tags, and data-email attributes
+    const metaEmailPatterns = [
+      /<meta[^>]+property=["']business:contact_data:email["'][^>]+content=["']([^"']+)["']/gi,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']business:contact_data:email["']/gi,
+      /itemprop=["']email["'][^>]*content=["']([^"']+)["']/gi,
+      /itemprop=["']email["'][^>]*>([^<]{4,120})</gi,
+      /data-email=["']([^"']+)["']/gi
+    ];
+    for (const pat of metaEmailPatterns) {
+      let mMeta: RegExpExecArray | null;
+      while ((mMeta = pat.exec(html)) !== null) {
+        if (mMeta[1]) addEmail(mMeta[1], true);
+      }
+    }
+
+    // 4. Structured hydration JSON fields (unescape \u0040 first)
+    const hydrationNormalized = html.replace(/\\u0040/gi, '@');
+    const hydrationRegex =
+      /"(?:email|contactEmail|supportEmail|pressEmail|businessEmail|publicEmail|officeEmail|inquiryEmail|clinicEmail)"\s*:\s*"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12})"/gi;
     let mHyd: RegExpExecArray | null;
-    while ((mHyd = hydrationRegex.exec(html)) !== null) {
+    while ((mHyd = hydrationRegex.exec(hydrationNormalized)) !== null) {
       if (mHyd[1]) addEmail(mHyd[1], true);
     }
 
@@ -1570,11 +1896,13 @@ export class InstagramDiscoveryService {
       addEmail(m, false);
     }
 
-    // 6. Explicit obfuscated visible emails: "info [at] company [dot] com" or "info(at)company.com"
-    const obfRegex = /\b([a-zA-Z0-9._%+-]{2,40})\s*(?:\[at\]|\(at\)|\{at\})\s*([a-zA-Z0-9.-]{2,60})\s*(?:\[dot\]|\(dot\)|\{dot\}|\.)\s*([a-zA-Z]{2,12})\b/gi;
+    // 6. Explicit obfuscated visible emails including multi-dot TLDs: "info [at] clinic [dot] co [dot] in"
+    const obfRegex =
+      /\b([a-zA-Z0-9._%+-]{2,40})\s*(?:\[at\]|\(at\)|\{at\})\s*([a-zA-Z0-9-]+(?:\s*(?:\[dot\]|\(dot\)|\{dot\}|\.)\s*[a-zA-Z0-9-]+)+)\b/gi;
     let mObf: RegExpExecArray | null;
     while ((mObf = obfRegex.exec(visibleText)) !== null) {
-      addEmail(`${mObf[1]}@${mObf[2]}.${mObf[3]}`, false);
+      const normalizedDomain = mObf[2].replace(/\s*(?:\[dot\]|\(dot\)|\{dot\}|\.)\s*/gi, '.');
+      addEmail(`${mObf[1]}@${normalizedDomain}`, false);
     }
 
     if (candidates.length === 0) return undefined;

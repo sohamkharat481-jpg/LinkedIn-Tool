@@ -327,20 +327,31 @@ export default function App() {
     
     const searchResult = await response.json();
     const leads = searchResult.leads || [];
+    const candidatesFound = searchResult.metrics?.rawCandidatesCount ?? leads.length;
 
-    // Save discovered leads to the selected client
-    const saveRes = await SupabaseDataService.saveLeadsForClient(activeWorkspace.id, targetClient.id, leads);
-    const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
-    const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
-    await loadWorkspaceData(activeWorkspace.id, nextMeta);
+    // Save discovered qualifying leads to the selected client
+    if (leads.length > 0) {
+      const saveRes = await SupabaseDataService.saveLeadsForClient(activeWorkspace.id, targetClient.id, leads);
+      const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
+      const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+      await loadWorkspaceData(activeWorkspace.id, nextMeta);
+    }
     
     return { 
         uniqueLeads: leads, 
-        candidatesFound: searchResult.metrics.rawCandidatesCount, 
-        duplicatesRemoved: searchResult.metrics.totalDuplicatesRemoved, 
-        finalCount: searchResult.metrics.finalLeadCount, 
+        candidatesFound, 
+        duplicatesRemoved: searchResult.metrics?.totalDuplicatesRemoved ?? 0, 
+        finalCount: searchResult.metrics?.finalLeadCount ?? leads.length, 
         persistenceStatus: 'confirmed' as any, 
-        persistenceMessage: `Successfully persisted ${leads.length} leads to ${targetClient.name}.`
+        persistenceMessage:
+          leads.length > 0
+            ? `Successfully persisted ${leads.length} qualifying leads to ${targetClient.name}.`
+            : candidatesFound > 0
+            ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria. See the exclusion breakdown below.`
+            : 'No candidates matched the provided search filters.',
+        metrics: searchResult.metrics,
+        exclusionBreakdown: searchResult.exclusionBreakdown,
+        searchReport: searchResult.searchReport
     };
   };
 
@@ -354,6 +365,8 @@ export default function App() {
       radiusMeters?: number;
       maxResults?: number;
       enrichContacts?: boolean;
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
     },
     targetClient: Client
   ) => {
@@ -371,6 +384,7 @@ export default function App() {
     }
 
     const leads: RawLead[] = payload.leads || [];
+    const candidatesFound = payload.metrics?.businessesRetrieved ?? leads.length;
     if (leads.length > 0) {
       const saveRes = await SupabaseDataService.saveLeadsForClient(
         activeWorkspace.id,
@@ -384,13 +398,15 @@ export default function App() {
 
     return {
       uniqueLeads: leads,
-      candidatesFound: payload.metrics?.businessesRetrieved ?? leads.length,
+      candidatesFound,
       duplicatesRemoved: payload.metrics?.duplicatesRemoved ?? 0,
       finalCount: payload.metrics?.finalLeadCount ?? leads.length,
       persistenceStatus: 'confirmed' as any,
       persistenceMessage:
         leads.length > 0
           ? `Successfully persisted ${leads.length} SalesPilot Maps business leads to ${targetClient.name}.`
+          : candidatesFound > 0
+          ? `0 of ${candidatesFound} discovered businesses met all mandatory contact and follower criteria. See the exclusion breakdown below.`
           : 'No businesses matched the provided SalesPilot Maps query.',
       metrics: payload.metrics,
       exclusionBreakdown: payload.exclusionBreakdown,
