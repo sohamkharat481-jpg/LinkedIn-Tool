@@ -7,7 +7,8 @@ import {
   RawLead,
   SearchHistoryRecord,
   Workspace,
-  ProviderStatusInfo
+  ProviderStatusInfo,
+  LeadProviderConfig
 } from './types';
 import { normalizeLeadRecord } from './services/leadNormalizer';
 import { SupabaseDataService } from './services/supabaseDataService';
@@ -96,20 +97,71 @@ export default function App() {
     checkGoogleStatus();
   }, [user]);
 
-  // Provider State
-  const [providerStatus] = useState<ProviderStatusInfo>({
+  // Provider State: SalesPilot Maps API is the primary business discovery provider
+  const [providerConfig, setProviderConfig] = useState<LeadProviderConfig>({
+    providerType: 'salespilot-maps'
+  });
+  const [providerStatus, setProviderStatus] = useState<ProviderStatusInfo>({
     configured: true,
-    providerName: 'Wikidata Query Service',
+    providerName: 'SalesPilot Maps API',
     status: 'Connected',
-    message: 'Active and ready.',
+    message: 'Primary business discovery provider active and ready.',
     isMock: false,
     endpointStatus: 'OK',
-    authStatus: 'Public',
+    authStatus: 'API Key Configured',
     lastSuccessfulRequest: 'None',
     lastError: 'None',
     responseTimeMs: 0,
     isExternal: true
   });
+
+  const refreshProviderStatus = async (overrideType?: LeadProviderConfig['providerType']) => {
+    const activeType = overrideType || providerConfig.providerType;
+    if (activeType === 'salespilot-maps') {
+      try {
+        const res = await fetch(apiUrl('/api/salespilot-maps/diagnostics'));
+        const diag = res.ok ? await res.json() : null;
+        if (diag && diag.providerName) {
+          setProviderStatus((prev) => ({
+            ...prev,
+            configured: Boolean(diag.endpointConfigured),
+            providerName: diag.providerName,
+            status:
+              diag.connectionStatus === 'Connected'
+                ? 'Connected'
+                : diag.connectionStatus === 'Not Configured'
+                ? 'Not Configured'
+                : 'Error',
+            endpointStatus: diag.endpointConfigured ? 'OK' : 'Not Configured',
+            authStatus: diag.authStatus || prev.authStatus,
+            responseTimeMs: diag.lastResponseTimeMs || 0,
+            lastError: diag.lastError || 'None',
+            lastSuccessfulRequest: diag.lastSuccessTimestamp || 'None',
+            message: diag.endpointConfigured
+              ? `Connected to ${diag.endpointOrigin || 'SalesPilot Maps API'}`
+              : 'SalesPilot Maps endpoint not configured'
+          }));
+        }
+      } catch (err) {
+        console.warn('[Provider Diagnostic] Failed to query SalesPilot Maps status:', err);
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch(apiUrl('/api/provider-status'));
+      const statusData = res.ok ? await res.json() : null;
+      if (statusData && statusData.providerName) {
+        setProviderStatus(statusData);
+      }
+    } catch (err) {
+      console.warn('[Provider Diagnostic] Failed to query Wikidata status:', err);
+    }
+  };
+
+  useEffect(() => {
+    refreshProviderStatus(providerConfig.providerType);
+  }, [providerConfig.providerType]);
 
   // Modal & Strict Export Session Tracking State
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -339,7 +391,10 @@ export default function App() {
       persistenceMessage:
         leads.length > 0
           ? `Successfully persisted ${leads.length} SalesPilot Maps business leads to ${targetClient.name}.`
-          : 'No businesses matched the provided SalesPilot Maps query.'
+          : 'No businesses matched the provided SalesPilot Maps query.',
+      metrics: payload.metrics,
+      exclusionBreakdown: payload.exclusionBreakdown,
+      searchReport: payload.searchReport
     };
   };
 
@@ -479,7 +534,7 @@ export default function App() {
                     setIsExportModalOpen(true);
                   }}
                   providerStatus={providerStatus}
-                  providerType="wikidata"
+                  providerType="salespilot-maps"
                 />
               </div>
             </div>
@@ -574,10 +629,12 @@ export default function App() {
               workspaces={workspaces}
               activeWorkspace={activeWorkspace}
               onCreateWorkspace={async () => ({} as any)}
-              providerConfig={{ providerType: 'wikidata' }}
-              onUpdateProviderConfig={() => {}}
+              providerConfig={providerConfig}
+              onUpdateProviderConfig={(cfg) =>
+                setProviderConfig((prev) => ({ ...prev, ...cfg }))
+              }
               providerStatus={providerStatus}
-              onRefreshProviderStatus={() => {}}
+              onRefreshProviderStatus={() => refreshProviderStatus(providerConfig.providerType)}
               clients={clients}
               activeClient={activeClient}
               onSelectClient={handleSelectClient}

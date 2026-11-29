@@ -98,6 +98,26 @@ apiRouter.get('/diagnostics', async (_req: Request, res: Response) => {
 
 apiRouter.get('/provider-status', (req: Request, res: Response) => {
   try {
+    const requestedType = typeof req.query?.providerType === 'string' ? req.query.providerType : 'salespilot-maps';
+    if (requestedType === 'salespilot-maps') {
+      const diag = SalesPilotMapsProvider.getDiagnostics();
+      res.json({
+        configured: diag.endpointConfigured,
+        providerName: diag.providerName,
+        status: diag.connectionStatus,
+        message: diag.endpointConfigured
+          ? `SalesPilot Maps API configured (${diag.endpointOrigin}).`
+          : 'SALESPILOT_MAPS_API_URL is not configured.',
+        isMock: false,
+        endpointStatus: diag.endpointConfigured ? 'OK' : 'Not Configured',
+        authStatus: diag.authStatus,
+        lastSuccessfulRequest: diag.lastSuccessTimestamp || 'None yet',
+        lastError: diag.lastError || 'None',
+        responseTimeMs: diag.lastResponseTimeMs || 'N/A',
+        isExternal: true
+      });
+      return;
+    }
     const statusInfo = ServerLeadProviderService.getStatus();
     res.json(statusInfo);
   } catch (error: any) {
@@ -109,6 +129,41 @@ apiRouter.get('/provider-status', (req: Request, res: Response) => {
 
 apiRouter.post('/provider-status/test', async (req: Request, res: Response) => {
   try {
+    const requestedType = req.body?.providerType || 'salespilot-maps';
+    if (requestedType === 'salespilot-maps') {
+      const endpointCheck = SalesPilotMapsProvider.validateEndpointUrl();
+      const diag = SalesPilotMapsProvider.getDiagnostics();
+      const status = !endpointCheck.valid
+        ? 'Not Configured'
+        : diag.connectionStatus === 'Error'
+        ? 'Error'
+        : 'Connected';
+      res.status(endpointCheck.valid ? 200 : 503).json({
+        success: endpointCheck.valid && status !== 'Error',
+        httpStatus: endpointCheck.valid ? 200 : 503,
+        configured: endpointCheck.valid,
+        provider: diag.providerName,
+        providerName: diag.providerName,
+        status,
+        endpoint: diag.endpointOrigin,
+        endpointStatus: endpointCheck.valid ? 'OK' : 'Not Configured',
+        authStatus: diag.authStatus,
+        placesReturned: diag.lastBusinessesRetrieved,
+        responseTime: `${diag.lastResponseTimeMs || 0}ms`,
+        responseTimeMs: diag.lastResponseTimeMs || 0,
+        message: endpointCheck.valid
+          ? `SalesPilot Maps API endpoint validated (${diag.endpointOrigin}).`
+          : endpointCheck.error || 'SALESPILOT_MAPS_API_URL is not configured.',
+        sanitizedProviderError: diag.lastError,
+        lastSuccessfulRequest: diag.lastSuccessTimestamp || 'None yet',
+        lastError: diag.lastError || 'None',
+        timestamp: new Date().toISOString(),
+        isExternal: true,
+        isMock: false
+      });
+      return;
+    }
+
     const result = await ServerLeadProviderService.testConnection();
     res.json(result);
   } catch (error: any) {
@@ -135,18 +190,16 @@ const executeLeadSearch = async (
 
   try {
     const rawCandidates: RawLead[] = await ServerLeadProviderService.fetchCandidateLeads(filters);
-    const dedupeResult = filterAndDeduplicateLeads(rawCandidates, filters);
-
-    // Enrich discovered leads that have official websites with contact & Instagram data (bounded time/concurrency)
     const { LeadEnrichmentService } = await import('./leadEnrichmentService');
-    const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(dedupeResult.finalUniqueLeads, {
-      maxLeadsToEnrich: 12,
+    const enrichedCandidates = await LeadEnrichmentService.enrichLeadsBatch(rawCandidates, {
+      maxLeadsToEnrich: Math.min(rawCandidates.length, 25),
       concurrency: 4,
-      totalBudgetMs: 6500
+      totalBudgetMs: 8000
     });
+    const dedupeResult = filterAndDeduplicateLeads(enrichedCandidates, filters);
 
     console.log(
-      `[Diagnostic] Deduplication Pipeline: Raw Candidates: ${dedupeResult.rawCandidatesCount}, Valid Records: ${dedupeResult.validRecordsCount}, Duplicates Removed: ${dedupeResult.totalDuplicatesRemoved}, Final Unique Leads: ${enrichedLeads.length}`
+      `[Diagnostic] Deduplication Pipeline: Raw Candidates: ${dedupeResult.rawCandidatesCount}, Valid Records: ${dedupeResult.validRecordsCount}, Duplicates Removed: ${dedupeResult.totalDuplicatesRemoved}, Final Unique Leads: ${dedupeResult.finalUniqueLeads.length}`
     );
 
     return {
@@ -165,7 +218,7 @@ const executeLeadSearch = async (
           duplicatePeopleRemoved: dedupeResult.duplicatePeopleRemoved,
           duplicateBusinessesRemoved: dedupeResult.duplicateBusinessesRemoved,
           totalDuplicatesRemoved: dedupeResult.totalDuplicatesRemoved,
-          finalLeadCount: enrichedLeads.length,
+          finalLeadCount: dedupeResult.finalUniqueLeads.length,
           totalBusinessesDiscovered: dedupeResult.totalBusinessesDiscovered,
           leadsMeetingMandatoryRequirements: dedupeResult.leadsMeetingMandatoryRequirements,
           excludedMissingEmail: dedupeResult.excludedMissingEmail,
@@ -173,7 +226,9 @@ const executeLeadSearch = async (
           excludedMissingWebsite: dedupeResult.excludedMissingWebsite,
           excludedInstagramFollowers: dedupeResult.excludedInstagramFollowers
         },
-        leads: enrichedLeads
+        exclusionBreakdown: dedupeResult.exclusionBreakdown,
+        searchReport: dedupeResult.searchReport,
+        leads: dedupeResult.finalUniqueLeads
       }
     };
   } catch (error: any) {
@@ -456,6 +511,8 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       leads: result.leads,
       count: result.leads.length,
       metrics: result.metrics,
+      exclusionBreakdown: result.exclusionBreakdown,
+      searchReport: result.searchReport,
       diagnostics: result.diagnostics
     });
   } catch (err: any) {

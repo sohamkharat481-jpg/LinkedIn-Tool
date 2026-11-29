@@ -1,6 +1,17 @@
 import React, { useState } from 'react';
-import { Client, LeadFilter, LeadProviderConfig, SeniorityLevel, CompanySizeRange, RawLead, SearchProgressState, ProviderStatusInfo } from '../types';
-import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet } from 'lucide-react';
+import {
+  Client,
+  LeadFilter,
+  LeadProviderConfig,
+  SeniorityLevel,
+  CompanySizeRange,
+  RawLead,
+  SearchProgressState,
+  ProviderStatusInfo,
+  LeadExclusionBreakdown,
+  LeadSearchReport
+} from '../types';
+import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
 
@@ -15,6 +26,9 @@ interface LeadFinderViewProps {
     finalCount: number;
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
+    exclusionBreakdown?: LeadExclusionBreakdown;
+    searchReport?: LeadSearchReport;
+    metrics?: any;
   }>;
   onExecuteBusinessSearch?: (
     params: {
@@ -26,6 +40,8 @@ interface LeadFinderViewProps {
       radiusMeters?: number;
       maxResults?: number;
       enrichContacts?: boolean;
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
     },
     targetClient: Client
   ) => Promise<{
@@ -35,6 +51,9 @@ interface LeadFinderViewProps {
     finalCount: number;
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
+    exclusionBreakdown?: LeadExclusionBreakdown;
+    searchReport?: LeadSearchReport;
+    metrics?: any;
   }>;
   onNavigateToLeads: () => void;
   onNavigateToSettings: () => void;
@@ -152,6 +171,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
     uniqueLeads?: RawLead[];
+    metrics?: any;
+    exclusionBreakdown?: LeadExclusionBreakdown;
+    searchReport?: LeadSearchReport;
   } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -301,7 +323,10 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         finalCount: result.finalCount,
         persistenceStatus: result.persistenceStatus,
         persistenceMessage: result.persistenceMessage,
-        uniqueLeads: result.uniqueLeads
+        uniqueLeads: result.uniqueLeads,
+        metrics: result.metrics,
+        exclusionBreakdown: result.exclusionBreakdown,
+        searchReport: result.searchReport
       });
     } catch (err: any) {
       setSearchError(err.message || 'An error occurred while finding leads.');
@@ -370,7 +395,10 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           duplicatesRemoved: data.metrics?.duplicatesRemoved ?? 0,
           finalCount: data.metrics?.finalLeadCount ?? (data.leads || []).length,
           persistenceStatus: 'confirmed' as LeadPersistenceStatus,
-          persistenceMessage: `Discovered ${(data.leads || []).length} businesses via SalesPilot Maps API.`
+          persistenceMessage: `Discovered ${(data.leads || []).length} businesses via SalesPilot Maps API.`,
+          metrics: data.metrics,
+          exclusionBreakdown: data.exclusionBreakdown,
+          searchReport: data.searchReport
         };
       }
 
@@ -1331,6 +1359,144 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 <p className="text-base font-bold text-emerald-700">{searchResultSummary.finalCount}</p>
               </div>
             </div>
+
+            {/* 1. Enrichment and Filtering Report */}
+            {searchResultSummary.searchReport && (() => {
+              const report = searchResultSummary.searchReport;
+              return (
+                <div className="bg-white/95 rounded-xl p-4 border border-emerald-200/80 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-gray-100 pb-2">
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-emerald-600" />
+                      <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                        Enrichment & Filtering Report
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                      Discovery Pipeline Status
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-center text-xs">
+                    <div className="p-2.5 rounded-lg bg-gray-50 border border-gray-200">
+                      <p className="text-[10px] uppercase font-bold text-gray-600">Candidates Discovered</p>
+                      <p className="text-sm font-extrabold text-gray-900 mt-0.5">{report.candidatesDiscovered}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200">
+                      <p className="text-[10px] uppercase font-bold text-blue-800">Successfully Enriched</p>
+                      <p className="text-sm font-extrabold text-blue-700 mt-0.5">{report.successfullyEnriched}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-emerald-50/80 border border-emerald-200">
+                      <p className="text-[10px] uppercase font-bold text-emerald-800">Final Qualifying Leads</p>
+                      <p className="text-sm font-extrabold text-emerald-700 mt-0.5">{report.finalQualifyingLeads}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-purple-50/70 border border-purple-200">
+                      <p className="text-[10px] uppercase font-bold text-purple-800">Instagram Profile Found</p>
+                      <p className="text-sm font-extrabold text-purple-700 mt-0.5">{report.instagramProfileFound}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-pink-50/70 border border-pink-200">
+                      <p className="text-[10px] uppercase font-bold text-pink-800">Follower Count Retrieved</p>
+                      <p className="text-sm font-extrabold text-pink-700 mt-0.5">{report.followerCountRetrieved}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200">
+                      <p className="text-[10px] uppercase font-bold text-amber-800">Excluded by Follower Range</p>
+                      <p className="text-sm font-extrabold text-amber-700 mt-0.5">{report.excludedByFollowerRange}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200">
+                      <p className="text-[10px] uppercase font-bold text-rose-800">Missing Email</p>
+                      <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingEmail}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200">
+                      <p className="text-[10px] uppercase font-bold text-rose-800">Missing Phone</p>
+                      <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingPhone}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 col-span-2 sm:col-span-1">
+                      <p className="text-[10px] uppercase font-bold text-rose-800">Missing Website</p>
+                      <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingWebsite}</p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 2. Detailed Exclusion Diagnostics & Mathematical Reconciliation */}
+            {searchResultSummary.exclusionBreakdown && (() => {
+              const breakdown = searchResultSummary.exclusionBreakdown;
+              const totalDiscovered = searchResultSummary.candidatesFound;
+              const qualifying = searchResultSummary.finalCount;
+              const isReconciled = qualifying + breakdown.totalExcluded === totalDiscovered;
+
+              const items = [
+                { label: 'Missing Business Email', count: breakdown.missingEmail },
+                { label: 'Invalid Email', count: breakdown.invalidEmail },
+                { label: 'Missing Phone Number', count: breakdown.missingPhone },
+                { label: 'Invalid Phone', count: breakdown.invalidPhone },
+                { label: 'Missing Official Website', count: breakdown.missingWebsite },
+                { label: 'Invalid or Inaccessible Website', count: breakdown.invalidWebsite },
+                { label: 'Instagram Profile Not Found', count: breakdown.instagramNotFound },
+                { label: 'Instagram Follower Count Unavailable', count: breakdown.instagramFollowersUnavailable },
+                { label: 'Instagram Follower Count Below Minimum', count: breakdown.instagramFollowersBelowMin },
+                { label: 'Instagram Follower Count Above Maximum', count: breakdown.instagramFollowersAboveMax },
+                { label: 'Duplicate', count: breakdown.duplicate },
+                { label: 'Other Errors', count: breakdown.otherErrors }
+              ];
+
+              return (
+                <div className="bg-white/95 rounded-xl p-4 border border-amber-200/80 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-gray-100 pb-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600" />
+                      <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                        Detailed Exclusion Diagnostics
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+                          isReconciled
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-rose-50 text-rose-800 border-rose-200'
+                        }`}
+                      >
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        Reconciled: {qualifying} Qualified + {breakdown.totalExcluded} Excluded = {totalDiscovered} Processed
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-gray-600">
+                    Exact breakdown of candidates excluded at each validation step. Every candidate processed is accounted for.
+                  </p>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-xs">
+                    {items.map((item) => (
+                      <div
+                        key={item.label}
+                        className={`p-2.5 rounded-lg border transition-all ${
+                          item.count > 0
+                            ? 'bg-amber-50/60 border-amber-200'
+                            : 'bg-gray-50/40 border-gray-100 text-gray-400'
+                        }`}
+                      >
+                        <p className={`text-[10px] font-semibold uppercase leading-tight ${item.count > 0 ? 'text-gray-800' : 'text-gray-400'}`}>
+                          {item.label}
+                        </p>
+                        <p className={`text-sm font-extrabold mt-1 ${item.count > 0 ? 'text-amber-700' : 'text-gray-400'}`}>
+                          {item.count}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
+                    <span className="font-bold text-gray-700">Total Excluded Candidates:</span>
+                    <span className="font-extrabold text-amber-800 bg-amber-50 px-3 py-1 rounded-lg border border-amber-200">
+                      {breakdown.totalExcluded} Candidates Excluded
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* B2B Prospect Intelligence Breakdown */}
             {leads.length > 0 && (

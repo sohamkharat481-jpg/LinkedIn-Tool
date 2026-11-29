@@ -10,7 +10,7 @@
  */
 
 import crypto from 'node:crypto';
-import { RawLead } from '../types';
+import { LeadExclusionBreakdown, LeadSearchReport, RawLead } from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import {
   isValidHttpUrl,
@@ -77,7 +77,15 @@ export interface SalesPilotDiscoveryPipelineResult {
     validRecordsCount: number;
     duplicatesRemoved: number;
     finalLeadCount: number;
+    totalBusinessesDiscovered?: number;
+    leadsMeetingMandatoryRequirements?: number;
+    excludedMissingEmail?: number;
+    excludedMissingPhone?: number;
+    excludedMissingWebsite?: number;
+    excludedInstagramFollowers?: number;
   };
+  exclusionBreakdown: LeadExclusionBreakdown;
+  searchReport: LeadSearchReport;
   diagnostics: SalesPilotMapsDiagnostics;
 }
 
@@ -491,8 +499,8 @@ export class SalesPilotMapsProvider {
   }
 
   /**
-   * Discovers businesses via SalesPilot Maps API, deduplicates records, and runs
-   * existing LinkedIn-Tool contact/Instagram/LinkedIn enrichment when enabled.
+   * Discovers businesses via SalesPilot Maps API, enriches websites for public contact/social data,
+   * then strictly enforces mandatory contact validation, follower range filtering, and deduplication.
    */
   static async discoverAndEnrichBusinesses(
     params: SalesPilotMapsSearchParams,
@@ -500,7 +508,21 @@ export class SalesPilotMapsProvider {
   ): Promise<SalesPilotDiscoveryPipelineResult> {
     const businesses = await this.searchBusinesses(params);
     const rawLeads = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
-    const deduped = filterAndDeduplicateLeads(rawLeads, {
+
+    // CRITICAL: Website inspection & contact/social enrichment MUST complete BEFORE mandatory validation!
+    // Google Maps places data supplies business name, address, phone, website, but NOT public email or Instagram.
+    // Public business email and Instagram profiles are discovered during website inspection.
+    const shouldEnrich = params.enrichContacts !== false;
+    const enrichedLeads = shouldEnrich
+      ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
+          maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
+          concurrency: enrichOptions.concurrency ?? 4,
+          totalBudgetMs: enrichOptions.totalBudgetMs ?? 15000
+        })
+      : rawLeads;
+
+    // NOW evaluate mandatory contact requirements, follower range filtering, and deduplication on enriched leads!
+    const deduped = filterAndDeduplicateLeads(enrichedLeads, {
       minInstagramFollowers: params.minInstagramFollowers,
       maxInstagramFollowers: params.maxInstagramFollowers,
       jobTitles: [],
@@ -511,24 +533,23 @@ export class SalesPilotMapsProvider {
       maxLeads: params.maxResults || 50
     });
 
-    const shouldEnrich = params.enrichContacts !== false;
-    const enrichedLeads = shouldEnrich
-      ? await LeadEnrichmentService.enrichLeadsBatch(deduped.finalUniqueLeads, {
-          maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.min(deduped.finalUniqueLeads.length, 15),
-          concurrency: enrichOptions.concurrency ?? 4,
-          totalBudgetMs: enrichOptions.totalBudgetMs ?? 8000
-        })
-      : deduped.finalUniqueLeads;
-
     return {
       businesses,
-      leads: enrichedLeads,
+      leads: deduped.finalUniqueLeads,
       metrics: {
         businessesRetrieved: businesses.length,
         validRecordsCount: deduped.validRecordsCount,
-        duplicatesRemoved: deduped.totalDuplicatesRemoved + deduped.duplicateBusinessesRemoved,
-        finalLeadCount: enrichedLeads.length
+        duplicatesRemoved: deduped.totalDuplicatesRemoved,
+        finalLeadCount: deduped.finalUniqueLeads.length,
+        totalBusinessesDiscovered: deduped.totalBusinessesDiscovered,
+        leadsMeetingMandatoryRequirements: deduped.leadsMeetingMandatoryRequirements,
+        excludedMissingEmail: deduped.excludedMissingEmail,
+        excludedMissingPhone: deduped.excludedMissingPhone,
+        excludedMissingWebsite: deduped.excludedMissingWebsite,
+        excludedInstagramFollowers: deduped.excludedInstagramFollowers
       },
+      exclusionBreakdown: deduped.exclusionBreakdown,
+      searchReport: deduped.searchReport,
       diagnostics: this.getDiagnostics()
     };
   }

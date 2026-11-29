@@ -165,7 +165,8 @@ test('SalesPilot Maps API routes handle discovery, enrichment, verification stat
 
     assert.equal(okJson.success, true);
     assert.equal(okJson.provider, 'SalesPilot Maps API');
-    assert.equal(okJson.count, 2);
+    assert.equal(okJson.count, 1);
+    assert.equal(okJson.businesses.length, 2);
     assert.deepEqual(capturedRequestBody, {
       query: 'Clinical Dietitian',
       location: 'Mumbai, Maharashtra, India'
@@ -187,13 +188,18 @@ test('SalesPilot Maps API routes handle discovery, enrichment, verification stat
     assert.equal(enrichedLead.contactVerificationStatus, 'Available');
     assert.equal(enrichedLead.linkedInProfileUrl, 'https://www.linkedin.com/in/dr-ananya-mehta');
 
-    const sparseLead = okJson.leads.find((l: any) => l.companyName === 'PureBalance Nutrition Center');
-    assert.ok(sparseLead);
-    assert.equal(sparseLead.businessWebsite, undefined);
-    assert.equal(sparseLead.businessPhone, undefined);
-    assert.equal(sparseLead.businessEmail, undefined);
-    assert.equal(sparseLead.contactVerificationStatus, 'Not listed');
-    assert.equal(sparseLead.instagramVerificationStatus, 'Not Found');
+    // Sparse candidate without phone or website is excluded from qualifying leads and never fabricated
+    const excludedSparseInLeads = okJson.leads.find((l: any) => l.companyName === 'PureBalance Nutrition Center');
+    assert.equal(excludedSparseInLeads, undefined);
+    const rawSparseBusiness = okJson.businesses.find((b: any) => b.businessName === 'PureBalance Nutrition Center');
+    assert.ok(rawSparseBusiness);
+    assert.equal(rawSparseBusiness.website, undefined);
+    assert.equal(rawSparseBusiness.phone, undefined);
+    assert.equal(okJson.exclusionBreakdown.missingWebsite, 1);
+    assert.equal(okJson.exclusionBreakdown.totalExcluded, 1);
+    assert.equal(okJson.searchReport.candidatesDiscovered, 2);
+    assert.equal(okJson.searchReport.finalQualifyingLeads, 1);
+    assert.equal(okJson.searchReport.reconciled, true);
 
     // Diagnostics updated
     const diagRes = await originalFetch(`${baseUrl}/api/salespilot-maps/diagnostics`);

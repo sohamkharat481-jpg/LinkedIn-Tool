@@ -52,7 +52,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   activeClient,
   onSelectClient
 }) => {
-  const [providerType, setProviderType] = useState<LeadProviderConfig['providerType']>('wikidata');
+  const [providerType, setProviderType] = useState<LeadProviderConfig['providerType']>(
+    providerConfig?.providerType || 'salespilot-maps'
+  );
+  useEffect(() => {
+    if (providerConfig?.providerType) {
+      setProviderType(providerConfig.providerType);
+    }
+  }, [providerConfig?.providerType]);
   // Health check test state
   const [isTestingHealth, setIsTestingHealth] = useState(false);
   const [healthTestResult, setHealthTestResult] = useState<ProviderStatusInfo | null>(null);
@@ -513,7 +520,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <h2 className="text-base font-bold text-gray-900">Lead Discovery Data Provider</h2>
               <p className="text-xs text-gray-500">
-                Select a provider for public LinkedIn search results.
+                Select the active provider for business discovery and lead enrichment.
               </p>
             </div>
           </div>
@@ -531,7 +538,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
               >
-                <option value="wikidata">Wikidata</option>
+                <option value="salespilot-maps">SalesPilot Maps API (Primary Business Discovery)</option>
+                <option value="wikidata">Wikidata SPARQL Query Service (Secondary / B2B Entities)</option>
               </select>
             </label>
 
@@ -543,7 +551,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Server-configured provider credentials
                   </h3>
                   <p className="text-xs text-blue-800">
-                    Wikidata does not require an API key and is automatically configured.
+                    {providerType === 'salespilot-maps'
+                      ? 'SalesPilot Maps API uses server-configured endpoint and M2M credentials (SALESPILOT_MAPS_API_URL / SALESPILOT_MAPS_API_KEY) with automated website contact and Instagram follower enrichment.'
+                      : 'Wikidata does not require an API key and is automatically configured.'}
                   </p>
                 </div>
               </div>

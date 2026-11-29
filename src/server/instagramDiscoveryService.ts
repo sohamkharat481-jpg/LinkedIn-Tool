@@ -86,6 +86,8 @@ export interface InstagramDiscoveryResult {
   discoveredLinkedInUrl?: string;
   otherSocialUrls?: string[];
   contactVerificationStatus?: 'Available' | 'Not found' | 'Not listed';
+  instagramFollowers?: number;
+  websiteFetchError?: string;
   enrichmentSource?: string;
   enrichedAt?: string;
 }
@@ -110,7 +112,7 @@ export class InstagramDiscoveryService {
    */
   static async discoverForLead(
     target: InstagramDiscoveryTarget,
-    options: { checkPlatform?: boolean } = {}
+    options: { checkPlatform?: boolean; inspectBudgetMs?: number } = {}
   ): Promise<InstagramDiscoveryResult> {
     const checkedAt = new Date().toISOString();
     const shouldCheckPlatform = options.checkPlatform !== false;
@@ -201,10 +203,14 @@ export class InstagramDiscoveryService {
     const validWebsite =
       officialWebsite && isOfficialBusinessWebsiteUrl(officialWebsite) ? officialWebsite : undefined;
     if (validWebsite) {
-      inspection = await this.inspectWebsiteDeep(validWebsite, {
-        fullName: target.fullName,
-        companyName: resolvedCompanyName
-      });
+      inspection = await this.inspectWebsiteDeep(
+        validWebsite,
+        {
+          fullName: target.fullName,
+          companyName: resolvedCompanyName
+        },
+        options.inspectBudgetMs ?? 4500
+      );
     }
 
     const email = inspection.email || wikidataEmail;
@@ -291,6 +297,7 @@ export class InstagramDiscoveryService {
         instagramVerificationEvidence: `Source: Confirmed via ${wikidataInsta.source} linked to ${wikidataInsta.attributedTo}. Platform: ${platformCheck.details}.`,
         instagramDiscoverySource: wikidataInsta.source,
         instagramLastCheckedAt: checkedAt,
+        instagramFollowers: platformCheck.followerCount,
         ...enrichmentFields
       };
     }
@@ -307,6 +314,7 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Website lookup failed (${inspection.fetchError}) inspecting official website (${validWebsite})`,
           instagramDiscoverySource: 'Official Business Website Inspection',
           instagramLastCheckedAt: checkedAt,
+          websiteFetchError: inspection.fetchError,
           ...enrichmentFields
         };
       }
@@ -345,6 +353,7 @@ export class InstagramDiscoveryService {
           instagramVerificationEvidence: `Source: ${ownership.reason} (source: ${inspection.sourcePageUrl || validWebsite}). Platform: ${platformCheck.details}.`,
           instagramDiscoverySource: 'Official Business Website',
           instagramLastCheckedAt: checkedAt,
+          instagramFollowers: platformCheck.followerCount,
           ...enrichmentFields
         };
       }
@@ -415,6 +424,7 @@ export class InstagramDiscoveryService {
         instagramVerificationEvidence: `Candidate handle @${cleanHandle} provided for manual review before outreach. Platform: ${platformCheck.details}.`,
         instagramDiscoverySource: 'Manual / Candidate Suggestion',
         instagramLastCheckedAt: checkedAt,
+        instagramFollowers: platformCheck.followerCount,
         ...enrichmentFields
       };
     }
@@ -434,13 +444,74 @@ export class InstagramDiscoveryService {
   }
 
   /**
+   * Parses public numeric Instagram follower counts from HTML meta tags or structured data.
+   * Supports patterns: "1,234 Followers", "15.5k Followers", "1.2M Followers", "follower_count": 1234.
+   * Never guesses or fabricates follower counts.
+   */
+  public static extractFollowerCountFromHtml(body: string): number | undefined {
+    if (!body || typeof body !== 'string') return undefined;
+
+    // 1. og:description or name="description" pattern: "1,234 Followers" or "1.2M Followers"
+    const metaDescMatch =
+      body.match(/<meta[^>]+(?:property=["']og:description["']|name=["']description["'])[^>]+content=["']([^"']+)["']/i) ||
+      body.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property=["']og:description["']|name=["']description["'])/i);
+
+    if (metaDescMatch?.[1]) {
+      const followerMatch = metaDescMatch[1].match(/([0-9.,]+)\s*([kKmMbB]?)\s+Followers/i);
+      if (followerMatch) {
+        const numStr = followerMatch[1].replace(/,/g, '');
+        const num = parseFloat(numStr);
+        if (!Number.isNaN(num)) {
+          const mult = followerMatch[2].toLowerCase();
+          let multiplier = 1;
+          if (mult === 'k') multiplier = 1000;
+          else if (mult === 'm') multiplier = 1000000;
+          else if (mult === 'b') multiplier = 1000000000;
+          return Math.round(num * multiplier);
+        }
+      }
+    }
+
+    // 2. Direct description or text match in body
+    const directMatch = body.match(/([0-9.,]+)\s*([kKmMbB]?)\s+Followers/i);
+    if (directMatch) {
+      const numStr = directMatch[1].replace(/,/g, '');
+      const num = parseFloat(numStr);
+      if (!Number.isNaN(num)) {
+        const mult = directMatch[2].toLowerCase();
+        let multiplier = 1;
+        if (mult === 'k') multiplier = 1000;
+        else if (mult === 'm') multiplier = 1000000;
+        else if (mult === 'b') multiplier = 1000000000;
+        return Math.round(num * multiplier);
+      }
+    }
+
+    // 3. JSON metadata / script tags: "edge_followed_by":{"count":1234} or "follower_count":1234
+    const edgeMatch = body.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
+    if (edgeMatch?.[1]) {
+      const count = parseInt(edgeMatch[1], 10);
+      if (!Number.isNaN(count)) return count;
+    }
+
+    const countMatch = body.match(/"follower_count"\s*:\s*(\d+)/i);
+    if (countMatch?.[1]) {
+      const count = parseInt(countMatch[1], 10);
+      if (!Number.isNaN(count)) return count;
+    }
+
+    return undefined;
+  }
+
+  /**
    * Directly checks Instagram.com for an authentic profile response vs login-wall SPA shell / 404 / 429.
+   * Extracts legitimate follower count if publicly exposed.
    * Never fabricates platform verification when Instagram returns an unauthenticated SPA shell without profile metadata.
    */
   public static async verifyInstagramPlatform(
     username: string,
     options: { timeoutMs?: number } = {}
-  ): Promise<{ status: InstagramPlatformStatus; checkedAt: string; details: string }> {
+  ): Promise<{ status: InstagramPlatformStatus; checkedAt: string; details: string; followerCount?: number }> {
     const checkedAt = new Date().toISOString();
     const clean = username.trim().replace(/^@/, '');
     if (!/^[a-zA-Z0-9._]{2,30}$/.test(clean) || RESERVED_INSTAGRAM_PATHS.has(clean.toLowerCase())) {
@@ -497,6 +568,7 @@ export class InstagramDiscoveryService {
       }
 
       const body = (await res.text()).slice(0, 262144);
+      const followerCount = this.extractFollowerCountFromHtml(body);
       const ogTitleMatch = body.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
       const ogUrlMatch = body.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
       const canonicalMatch = body.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i);
@@ -511,14 +583,16 @@ export class InstagramDiscoveryService {
         return {
           status: 'Platform Verified',
           checkedAt,
-          details: `Instagram.com HTTP 200 returned explicit profile metadata for @${clean}`
+          details: `Instagram.com HTTP 200 returned explicit profile metadata for @${clean}${followerCount ? ` (${followerCount.toLocaleString()} followers)` : ''}`,
+          followerCount
         };
       }
 
       return {
         status: 'Unverified (Login Wall / SPA)',
         checkedAt,
-        details: `Instagram.com returned anonymous HTTP 200 SPA shell without public profile metadata for @${clean}; authenticated session required for platform confirmation`
+        details: `Instagram.com returned anonymous HTTP 200 SPA shell without public profile metadata for @${clean}; authenticated session required for platform confirmation`,
+        followerCount
       };
     } catch (err: any) {
       clearTimeout(timer);
@@ -707,12 +781,15 @@ export class InstagramDiscoveryService {
    */
   public static async inspectWebsiteDeep(
     websiteUrl: string,
-    targetHint?: { fullName?: string; companyName?: string }
+    targetHint?: { fullName?: string; companyName?: string },
+    budgetMs = 4500
   ): Promise<WebsiteInspectionResult> {
     const normalizedRoot = this.sanitizeAndNormalizeUrl(websiteUrl);
     if (!normalizedRoot) {
       return { fetchError: 'Invalid or unsafe website URL' };
     }
+
+    const inspectDeadline = Date.now() + budgetMs;
 
     const rootOrigin = (() => {
       try {
@@ -751,6 +828,9 @@ export class InstagramDiscoveryService {
     let anyPageSucceeded = false;
 
     while (urlsToVisit.length > 0 && pagesInspected < maxPages) {
+      if (pagesInspected > 0 && Date.now() >= inspectDeadline) {
+        break;
+      }
       const currentUrl = urlsToVisit.shift()!;
       if (visitedUrls.has(currentUrl)) continue;
       visitedUrls.add(currentUrl);

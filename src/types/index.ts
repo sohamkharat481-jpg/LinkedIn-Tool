@@ -102,6 +102,8 @@ export interface RawLead {
   entityPeriod?: EntityPeriod;
   activeEvidence?: string;
   instagramFollowers?: number;
+  websiteFetchError?: string;
+  enrichmentError?: string;
   id?: string;
 }
 
@@ -305,9 +307,39 @@ export interface SearchProgressState {
 }
 
 export interface LeadProviderConfig {
-  providerType: 'wikidata' | 'apollo';
+  providerType: 'salespilot-maps' | 'wikidata' | 'apollo';
   apiKey?: string;
   customEndpoint?: string;
+}
+
+export interface LeadExclusionBreakdown {
+  missingEmail: number;
+  missingPhone: number;
+  missingWebsite: number;
+  invalidEmail: number;
+  invalidPhone: number;
+  invalidWebsite: number;
+  instagramNotFound: number;
+  instagramFollowersUnavailable: number;
+  instagramFollowersBelowMin: number;
+  instagramFollowersAboveMax: number;
+  duplicate: number;
+  otherErrors: number;
+  totalExcluded: number;
+}
+
+export interface LeadSearchReport {
+  candidatesDiscovered: number;
+  successfullyEnriched: number;
+  missingEmail: number;
+  missingPhone: number;
+  missingWebsite: number;
+  instagramProfileFound: number;
+  followerCountRetrieved: number;
+  excludedByFollowerRange: number;
+  finalQualifyingLeads: number;
+  reconciled: boolean;
+  exclusionBreakdown: LeadExclusionBreakdown;
 }
 
 export interface DeduplicationResult {
@@ -324,6 +356,8 @@ export interface DeduplicationResult {
   excludedMissingWebsite?: number;
   excludedInstagramFollowers?: number;
   finalUniqueLeads: RawLead[];
+  exclusionBreakdown: LeadExclusionBreakdown;
+  searchReport: LeadSearchReport;
 }
 
 export interface GoogleSheetExportResult {

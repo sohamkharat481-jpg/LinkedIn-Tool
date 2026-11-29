@@ -104,6 +104,32 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     ? 'Not found'
     : 'Not listed';
 
+  const websiteVerificationStatus = enrichment.websiteFetchError
+    ? 'NOT_FOUND'
+    : nextWebsite
+    ? enrichment.enrichedAt && !isLookupFailed
+      ? 'VERIFIED'
+      : lead.websiteVerificationStatus || 'FOUND_NOT_VERIFIED'
+    : 'NOT_FOUND';
+
+  const emailVerificationStatus = enrichment.discoveredEmail
+    ? enrichment.discoveredEmailStatus === 'Verified Business Email'
+      ? 'VERIFIED'
+      : 'FOUND_NOT_VERIFIED'
+    : nextEmail
+    ? lead.emailVerificationStatus || 'FOUND_NOT_VERIFIED'
+    : 'NOT_FOUND';
+
+  const phoneVerificationStatus = nextPhone
+    ? lead.businessPhone && enrichment.discoveredPhone
+      ? 'VERIFIED'
+      : lead.phoneVerificationStatus || 'FOUND_NOT_VERIFIED'
+    : 'NOT_FOUND';
+
+  const linkedInVerificationStatus = nextLinkedIn
+    ? lead.linkedInVerificationStatus || 'FOUND_NOT_VERIFIED'
+    : 'NOT_FOUND';
+
   return {
     ...lead,
     businessWebsite: nextWebsite,
@@ -118,6 +144,13 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     otherSocialUrls: mergedSocials.length > 0 ? mergedSocials : undefined,
     contactSource: nextContactPageUrl || lead.contactSource || enrichment.enrichmentSource,
     contactVerificationStatus: resolvedContactStatus,
+    websiteVerificationStatus,
+    emailVerificationStatus,
+    phoneVerificationStatus,
+    linkedInVerificationStatus,
+    lastVerifiedAt: enrichment.enrichedAt || lead.lastVerifiedAt,
+    websiteFetchError: enrichment.websiteFetchError,
+    enrichmentError: undefined,
     enrichmentSource: enrichment.enrichmentSource || lead.enrichmentSource,
     enrichedAt: enrichment.enrichedAt || lead.enrichedAt,
     instagramUsername: nextInstagramUsername,
@@ -134,7 +167,15 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
     instagramPlatformCheckedAt: enrichment.instagramPlatformCheckedAt || lead.instagramPlatformCheckedAt,
     instagramVerificationEvidence: nextInstagramEvidence,
     instagramDiscoverySource: nextInstagramSource,
-    instagramLastCheckedAt: enrichment.instagramLastCheckedAt || lead.instagramLastCheckedAt
+    instagramLastCheckedAt: enrichment.instagramLastCheckedAt || lead.instagramLastCheckedAt,
+    instagramFollowers:
+      enrichment.instagramFollowers !== undefined
+        ? enrichment.instagramFollowers
+        : (lead as any).instagramFollowers,
+    connectionsOrFollowers:
+      enrichment.instagramFollowers !== undefined
+        ? `${enrichment.instagramFollowers.toLocaleString()} followers`
+        : lead.connectionsOrFollowers
   };
 }
 
@@ -171,7 +212,9 @@ export class LeadEnrichmentService {
         !l.businessEmail ||
         !l.businessPhone ||
         !l.contactPerson ||
-        !l.contactPageUrl;
+        !l.contactPageUrl ||
+        (hasWebsite && !l.enrichedAt) ||
+        (Boolean(l.instagramUsername) && (l as any).instagramFollowers === undefined);
       if (!needsEnrichment) continue;
       if (hasWebsite) {
         websiteIndices.push(i);
@@ -183,7 +226,17 @@ export class LeadEnrichmentService {
 
     for (let i = 0; i < candidateIndices.length; i += concurrency) {
       if (Date.now() >= deadline) {
-        console.warn('[Enrichment] Global search-time enrichment budget reached; returning partial enrichments.');
+        console.warn('[Enrichment] Global search-time enrichment budget reached; marking remaining unenriched candidates.');
+        for (let j = i; j < candidateIndices.length; j++) {
+          const remainingIdx = candidateIndices[j];
+          const remainingLead = output[remainingIdx];
+          if (!remainingLead.enrichedAt) {
+            output[remainingIdx] = {
+              ...remainingLead,
+              enrichmentError: 'Global enrichment time budget reached before completion'
+            };
+          }
+        }
         break;
       }
 
@@ -193,26 +246,39 @@ export class LeadEnrichmentService {
           const lead = output[leadIdx];
           try {
             const remainingMs = Math.max(1000, deadline - Date.now());
+            const inspectBudgetMs = Math.min(3800, Math.max(1200, remainingMs - 2500));
             const result = await Promise.race<InstagramDiscoveryResult | null>([
-              InstagramDiscoveryService.discoverForLead({
-                fullName: lead.fullName,
-                companyName: lead.companyName,
-                businessWebsite: lead.businessWebsite,
-                profileUrl: lead.profileUrl,
-                location: lead.location,
-                city: lead.businessCity,
-                country: lead.businessCountry,
-                businessCategory: lead.businessCategory,
-                currentUsername: lead.instagramUsername
-              }),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 5500)))
+              InstagramDiscoveryService.discoverForLead(
+                {
+                  fullName: lead.fullName,
+                  companyName: lead.companyName,
+                  businessWebsite: lead.businessWebsite,
+                  profileUrl: lead.profileUrl,
+                  location: lead.location,
+                  city: lead.businessCity,
+                  country: lead.businessCountry,
+                  businessCategory: lead.businessCategory,
+                  currentUsername: lead.instagramUsername
+                },
+                { inspectBudgetMs }
+              ),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remainingMs, 7500)))
             ]);
 
             if (result) {
               output[leadIdx] = mergeEnrichmentIntoLead(lead, result);
+            } else {
+              output[leadIdx] = {
+                ...lead,
+                enrichmentError: 'Enrichment timed out before completion'
+              };
             }
           } catch (err: any) {
             console.warn(`[Enrichment] Warning for "${lead.fullName}":`, err?.message || err);
+            output[leadIdx] = {
+              ...lead,
+              enrichmentError: err?.message || 'Enrichment request failed'
+            };
           }
         })
       );
