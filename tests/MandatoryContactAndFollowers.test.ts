@@ -1084,7 +1084,7 @@ test('24. Authorized Meta Instagram Graph API (business_discovery) retrieves fol
       );
     }
 
-    if (urlStr.includes('graph.facebook.com/v21.0/17841400000000001')) {
+    if (urlStr.includes('graph.facebook.com/v26.0/17841400000000001')) {
       if (urlStr.includes('clinic_qualified')) {
         return new Response(
           JSON.stringify({
@@ -1174,6 +1174,499 @@ test('24. Authorized Meta Instagram Graph API (business_discovery) retrieves fol
     SalesPilotMapsProvider.resetDiagnostics();
   }
 });
+
+test('25. Classifies Meta Graph API AUTH_ERROR, PERMISSION_ERROR, and RATE_LIMIT accurately in searchReport and diagnostics without leaking tokens', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
+
+  assert.equal(
+    InstagramDiscoveryService.classifyGraphApiError(
+      400,
+      { error: { code: 190, message: 'Error validating access token: The session is invalid because the user logged out.' } },
+      'Error validating access token: The session is invalid because the user logged out.'
+    ),
+    'AUTH_ERROR'
+  );
+  assert.equal(
+    InstagramDiscoveryService.classifyGraphApiError(
+      403,
+      { error: { code: 10, message: 'Application does not have permission for this action' } },
+      'Application does not have permission for this action'
+    ),
+    'PERMISSION_ERROR'
+  );
+  assert.equal(
+    InstagramDiscoveryService.classifyGraphApiError(
+      429,
+      { error: { code: 4, message: 'Application request limit reached' } },
+      'Application request limit reached'
+    ),
+    'RATE_LIMIT'
+  );
+
+  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
+  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const originalFetch = globalThis.fetch;
+
+  SalesPilotMapsProvider.resetDiagnostics();
+  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
+  process.env.SALESPILOT_MAPS_API_KEY = 'sp_key_diag';
+  process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_EXPIRED_SESSION_SECRET_TOKEN';
+  process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400000000002';
+
+  const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+  assert.equal(igDiag.configured, true);
+  assert.equal(igDiag.hasAccessToken, true);
+  assert.equal(igDiag.hasAccountId, true);
+  assert.equal(JSON.stringify(igDiag).includes('EAAG_EXPIRED_SESSION_SECRET_TOKEN'), false);
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              businessName: 'Clinic One',
+              phone: '+91 98200 20201',
+              website: 'https://clinic-one.in',
+              sourceReference: 'https://maps.google.com/?cid=901'
+            },
+            {
+              businessName: 'Clinic Two',
+              phone: '+91 98200 20202',
+              website: 'https://clinic-two.in',
+              sourceReference: 'https://maps.google.com/?cid=902'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.startsWith('https://clinic-one.in')) {
+      return new Response(
+        '<html><body><a href="mailto:hi@clinic-one.in">Email</a><a href="https://instagram.com/clinic_one_ig/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.startsWith('https://clinic-two.in')) {
+      return new Response(
+        '<html><body><a href="mailto:hi@clinic-two.in">Email</a><a href="https://instagram.com/clinic_two_ig/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.includes('graph.facebook.com')) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 190,
+            message:
+              'Error validating access token: The session is invalid because the user logged out. Token EAAG_EXPIRED_SESSION_SECRET_TOKEN'
+          }
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.includes('instagram.com/')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://www.instagram.com/accounts/login/' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const pipeline = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+      niche: 'Clinical Dietitian',
+      country: 'India',
+      enrichContacts: true,
+      minInstagramFollowers: 500,
+      maxInstagramFollowers: 2000
+    });
+
+    assert.equal(pipeline.leads.length, 0);
+    assert.equal(pipeline.searchReport.instagramProfileFound, 2);
+    assert.equal(pipeline.searchReport.followerCountRetrieved, 0);
+    assert.equal(pipeline.searchReport.followerApiRequestsAttempted, 2);
+    assert.equal(pipeline.searchReport.followerApiAuthFailures, 2);
+    assert.equal(pipeline.searchReport.followerApiPermissionFailures, 0);
+    assert.equal(pipeline.searchReport.followerApiRateLimits, 0);
+    assert.equal(pipeline.searchReport.followerApiStatus, 'AUTH_FAILED');
+    assert.match(pipeline.searchReport.followerApiFailureMessage || '', /session is invalid because the user logged out/i);
+    assert.equal(
+      JSON.stringify(pipeline).includes('EAAG_EXPIRED_SESSION_SECRET_TOKEN'),
+      false,
+      'Access token must never appear in pipeline output or diagnostics'
+    );
+    assert.equal(pipeline.perLeadDiagnostics[0].followerErrorCategory, 'AUTH_ERROR');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
+    else delete process.env.SALESPILOT_MAPS_API_URL;
+    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    SalesPilotMapsProvider.resetDiagnostics();
+    const { InstagramDiscoveryService: IgSvc } = await import('../src/server/instagramDiscoveryService');
+    IgSvc.resetGraphDiagnostics();
+  }
+});
+
+test('26. Secure Instagram Graph token-validation diagnostic verifies config, shows sanitized OAuthException 190, and only reports Connected after live business_discovery succeeds', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const prevIgVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
+  const originalFetch = globalThis.fetch;
+
+  InstagramDiscoveryService.resetGraphDiagnostics();
+
+  try {
+    // 1. Missing or placeholder credentials -> Not Configured (never Connected or Configured)
+    delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    const unconfiguredDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(unconfiguredDiag.configured, false);
+    assert.equal(unconfiguredDiag.hasAccessToken, false);
+    assert.equal(unconfiguredDiag.hasAccountId, false);
+    assert.equal(unconfiguredDiag.connectionStatus, 'Not Configured');
+
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'your-instagram-access-token';
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = 'your-instagram-business-account-id';
+    const placeholderDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(placeholderDiag.configured, false);
+    assert.equal(placeholderDiag.hasAccessToken, false);
+    assert.equal(placeholderDiag.hasAccountId, false);
+    assert.equal(placeholderDiag.accountIdMasked, null);
+    assert.equal(placeholderDiag.connectionStatus, 'Not Configured');
+    const placeholderVal = await InstagramDiscoveryService.validateGraphApiToken({ testUsername: 'instagram' });
+    assert.equal(placeholderVal.configured, false);
+    assert.equal(placeholderVal.connectionStatus, 'Not Configured');
+    assert.equal(placeholderVal.authenticated, false);
+    assert.match(placeholderVal.errorMessage || '', /placeholder detected/i);
+    InstagramDiscoveryService.resetGraphDiagnostics();
+
+    // 2. Credentials configured + custom Graph API version, not yet tested -> Not Tested (never Connected)
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE';
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400998877665';
+    process.env.INSTAGRAM_GRAPH_API_VERSION = 'v22.0';
+
+    const untestedDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(untestedDiag.configured, true);
+    assert.equal(untestedDiag.hasAccessToken, true);
+    assert.equal(untestedDiag.hasAccountId, true);
+    assert.equal(untestedDiag.accountIdValidFormat, true);
+    assert.equal(untestedDiag.accountIdMasked, '1784***7665');
+    assert.equal(untestedDiag.apiVersion, 'v22.0');
+    assert.equal(untestedDiag.connectionStatus, 'Not Tested');
+    assert.equal(JSON.stringify(untestedDiag).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'), false);
+
+    // 3. Meta Graph API returns OAuthException code 190 -> Authentication Failed + exact sanitized error
+    globalThis.fetch = (async () => {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message:
+              'Error validating access token: The session is invalid because the user logged out. access_token=EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE',
+            type: 'OAuthException',
+            code: 190
+          }
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const failedVal = await InstagramDiscoveryService.validateGraphApiToken({ testUsername: 'instagram' });
+    assert.equal(failedVal.configured, true);
+    assert.equal(failedVal.authenticated, false);
+    assert.equal(failedVal.connectionStatus, 'Authentication Failed');
+    assert.equal(failedVal.errorCode, 190);
+    assert.equal(failedVal.followerCountReturned, false);
+    assert.match(failedVal.errorMessage || '', /session is invalid because the user logged out/i);
+    assert.equal(
+      JSON.stringify(failedVal).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'),
+      false,
+      'Access token must strictly be redacted from validation response'
+    );
+    assert.equal(InstagramDiscoveryService.getGraphApiDiagnostics().connectionStatus, 'Authentication Failed');
+
+    // 4. Real Graph API auth + business_discovery succeeds -> Connected + follower_count returned
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      assert.ok(urlStr.includes('graph.facebook.com/v22.0/17841400998877665'));
+      if (urlStr.includes('fields=id,username,name,followers_count')) {
+        return new Response(
+          JSON.stringify({
+            id: '17841400998877665',
+            username: 'our_business_account',
+            name: 'Our Business Account',
+            followers_count: 1420
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('business_discovery.username(diet_creator_demo)')) {
+        return new Response(
+          JSON.stringify({
+            business_discovery: {
+              username: 'diet_creator_demo',
+              name: 'Diet Creator Demo',
+              followers_count: 1280
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const okVal = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: 'diet_creator_demo'
+    });
+    assert.equal(okVal.configured, true);
+    assert.equal(okVal.authenticated, true);
+    assert.equal(okVal.connectionStatus, 'Connected');
+    assert.equal(okVal.businessDiscoveryTested, true);
+    assert.equal(okVal.testedUsername, 'diet_creator_demo');
+    assert.equal(okVal.followerCountReturned, true);
+    assert.equal(okVal.followerCount, 1280);
+    assert.equal(okVal.accountProfile?.username, 'our_business_account');
+    assert.equal(okVal.errorMessage, null);
+    assert.equal(JSON.stringify(okVal).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'), false);
+
+    const postSuccessDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(postSuccessDiag.connectionStatus, 'Connected');
+    assert.equal(postSuccessDiag.authenticated, true);
+    assert.equal(postSuccessDiag.lastFollowerCountReturned, true);
+    assert.equal(postSuccessDiag.lastFollowerCount, 1280);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    if (prevIgVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevIgVersion;
+    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+    InstagramDiscoveryService.resetGraphDiagnostics();
+  }
+});
+
+test('27. Meta Graph API v26.0 validates both connected accounts (287 and 0 followers), tracks unavailable profiles vs permission errors, and supports IG Login fallback', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const prevIgVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
+  const originalFetch = globalThis.fetch;
+
+  InstagramDiscoveryService.resetGraphDiagnostics();
+  delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+
+  try {
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_REGENERATED_VALID_TOKEN_XYZ';
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      assert.ok(urlStr.includes('graph.facebook.com/v26.0/'), `Expected v26.0 default in ${urlStr}`);
+
+      if (urlStr.includes('/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
+        return new Response(
+          JSON.stringify({
+            id: '17841465081227107',
+            username: 'itz.lucifer_3080',
+            name: 'Lucifer Test',
+            followers_count: 287
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (urlStr.includes('/17841476666328800?') && urlStr.includes('fields=id,username,name,followers_count')) {
+        return new Response(
+          JSON.stringify({
+            id: '17841476666328800',
+            username: 'elite.waveio',
+            name: 'Elite Waveio',
+            followers_count: 0
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (urlStr.includes('business_discovery.username(itz.lucifer_3080)')) {
+        return new Response(
+          JSON.stringify({
+            business_discovery: {
+              username: 'itz.lucifer_3080',
+              followers_count: 287
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (urlStr.includes('business_discovery.username(elite.waveio)')) {
+        return new Response(
+          JSON.stringify({
+            business_discovery: {
+              username: 'elite.waveio',
+              followers_count: 0
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (urlStr.includes('business_discovery.username(personal_private_user)')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: 'Invalid user id',
+              type: 'IGApiException',
+              code: 803,
+              error_subcode: 2207013
+            }
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (urlStr.includes('business_discovery.username(restricted_target)')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: '(#10) Application does not have permission for this action',
+              type: 'OAuthException',
+              code: 10
+            }
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    // Account 1: 17841465081227107 (itz.lucifer_3080, 287 followers)
+    const acct1 = await InstagramDiscoveryService.validateGraphApiToken({
+      igBusinessAccountId: '17841465081227107',
+      testUsername: 'itz.lucifer_3080'
+    });
+    assert.equal(acct1.apiVersion, 'v26.0');
+    assert.equal(acct1.authenticated, true);
+    assert.equal(acct1.connectionStatus, 'Connected');
+    assert.equal(acct1.accountProfile?.username, 'itz.lucifer_3080');
+    assert.equal(acct1.accountProfile?.followersCount, 287);
+    assert.equal(acct1.followerCountReturned, true);
+    assert.equal(acct1.followerCount, 287);
+    assert.equal(JSON.stringify(acct1).includes('EAAG_REGENERATED_VALID_TOKEN_XYZ'), false);
+
+    // Account 2: 17841476666328800 (elite.waveio, 0 followers -> 0 is numeric and valid, never null)
+    const acct2 = await InstagramDiscoveryService.validateGraphApiToken({
+      igBusinessAccountId: '17841476666328800',
+      testUsername: 'elite.waveio'
+    });
+    assert.equal(acct2.apiVersion, 'v26.0');
+    assert.equal(acct2.authenticated, true);
+    assert.equal(acct2.connectionStatus, 'Connected');
+    assert.equal(acct2.accountProfile?.username, 'elite.waveio');
+    assert.equal(acct2.accountProfile?.followersCount, 0);
+    assert.equal(acct2.followerCountReturned, true);
+    assert.equal(acct2.followerCount, 0);
+
+    // Unavailable personal/private target profile -> NOT_FOUND / unavailableProfiles++ without invalidating token
+    const unavailLookup = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('personal_private_user');
+    assert.equal(unavailLookup.found, false);
+    assert.equal(unavailLookup.followerCount, undefined);
+    assert.equal(unavailLookup.errorCategory, 'NOT_FOUND');
+
+    // Permission-restricted external discovery -> PERMISSION_ERROR / permissionErrors++
+    const permLookup = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('restricted_target');
+    assert.equal(permLookup.found, false);
+    assert.equal(permLookup.errorCategory, 'PERMISSION_ERROR');
+
+    const statsDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.ok((statsDiag.runtimeStats?.apiSuccesses ?? 0) >= 2);
+    assert.ok((statsDiag.runtimeStats?.unavailableProfiles ?? 0) >= 1);
+    assert.ok((statsDiag.runtimeStats?.permissionErrors ?? 0) >= 1);
+
+    // Instagram Login token (IGAA...) authenticates connected account via graph.instagram.com
+    // while accurately reporting external business_discovery requires Facebook Login
+    InstagramDiscoveryService.resetGraphDiagnostics();
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'IGAA_INSTAGRAM_LOGIN_TEST_TOKEN';
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      assert.ok(urlStr.includes('graph.instagram.com/v26.0/17841465081227107'));
+      return new Response(
+        JSON.stringify({
+          id: '17841465081227107',
+          user_id: '17841465081227107',
+          username: 'itz.lucifer_3080',
+          followers_count: 287
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const igSelfCheck = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: 'itz.lucifer_3080'
+    });
+    assert.equal(igSelfCheck.endpointHost, 'graph.instagram.com');
+    assert.equal(igSelfCheck.authenticated, true);
+    assert.equal(igSelfCheck.connectionStatus, 'Connected');
+    assert.equal(igSelfCheck.followerCount, 287);
+
+    const igExternalCheck = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: 'external_business_prospect'
+    });
+    assert.equal(igExternalCheck.authenticated, true);
+    assert.equal(igExternalCheck.connectionStatus, 'Permission Error');
+    assert.equal(igExternalCheck.followerCountReturned, false);
+    assert.match(igExternalCheck.errorMessage || '', /Facebook Login token/i);
+
+    // Inclusive filter verification with verified 0 and 287 counts
+    const range0to500 = filterAndDeduplicateLeads(
+      [
+        { ...baseLead, companyName: 'Zero Followers', profileUrl: 'https://maps.google.com/?cid=7001', instagramUsername: 'elite.waveio', instagramFollowers: 0 },
+        { ...baseLead, companyName: 'Lucifer 287', profileUrl: 'https://maps.google.com/?cid=7002', instagramUsername: 'itz.lucifer_3080', instagramFollowers: 287 },
+        { ...baseLead, companyName: 'Null Count', profileUrl: 'https://maps.google.com/?cid=7003', instagramUsername: 'null_profile', instagramFollowers: undefined }
+      ],
+      {
+        minInstagramFollowers: 0,
+        maxInstagramFollowers: 500,
+        jobTitles: [],
+        industry: [],
+        country: 'India',
+        seniority: [],
+        companySize: [],
+        maxLeads: 20
+      }
+    );
+    assert.equal(range0to500.finalUniqueLeads.length, 2);
+    assert.equal(range0to500.exclusionBreakdown.instagramFollowersUnavailable, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    if (prevIgVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevIgVersion;
+    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+    InstagramDiscoveryService.resetGraphDiagnostics();
+  }
+});
+
+
+
 
 
 

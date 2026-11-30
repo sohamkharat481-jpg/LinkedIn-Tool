@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { LeadProviderConfig, Workspace, ProviderStatusInfo, Client, BuildVersionInfo } from '../types';
+import {
+  LeadProviderConfig,
+  Workspace,
+  ProviderStatusInfo,
+  Client,
+  BuildVersionInfo,
+  InstagramGraphDiagnostics,
+  InstagramGraphValidationResult
+} from '../types';
 import {
   Building2,
   Database,
@@ -100,6 +108,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [serverBuildVersion, setServerBuildVersion] = useState<BuildVersionInfo | null>(null);
   const clientBuildVersion = getClientBuildVersionInfo();
 
+  // Instagram Graph API Diagnostics & Token Validation state
+  const [igGraphDiag, setIgGraphDiag] = useState<InstagramGraphDiagnostics | null>(null);
+  const [igValidationResult, setIgValidationResult] = useState<InstagramGraphValidationResult | null>(null);
+  const [igTestUsername, setIgTestUsername] = useState('instagram');
+  const [igTestAccountId, setIgTestAccountId] = useState('');
+  const [isValidatingIgToken, setIsValidatingIgToken] = useState(false);
+
   const fetchServerBuildVersion = async () => {
     try {
       const res = await fetch(apiUrl('/api/version'));
@@ -181,10 +196,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const fetchIgGraphDiag = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/instagram-graph/diagnostics'));
+      if (res.ok) {
+        const data = await res.json();
+        setIgGraphDiag(data);
+      }
+    } catch {
+      // Ignore transient network error in settings view
+    }
+  };
+
+  const handleValidateIgGraphToken = async () => {
+    setIsValidatingIgToken(true);
+    setIgValidationResult(null);
+    try {
+      const payload: Record<string, string> = {
+        testUsername: igTestUsername.trim() || 'instagram'
+      };
+      if (igTestAccountId.trim()) {
+        payload.igBusinessAccountId = igTestAccountId.trim();
+      }
+      const res = await fetch(apiUrl('/api/instagram-graph/validate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      setIgValidationResult(data);
+      await fetchIgGraphDiag();
+    } catch (err: any) {
+      setIgValidationResult({
+        configured: Boolean(igGraphDiag?.configured),
+        hasAccessToken: Boolean(igGraphDiag?.hasAccessToken),
+        hasAccountId: Boolean(igGraphDiag?.hasAccountId),
+        accountIdValidFormat: Boolean(igGraphDiag?.accountIdValidFormat),
+        accountIdMasked: igGraphDiag?.accountIdMasked ?? null,
+        apiVersion: igGraphDiag?.apiVersion || 'v26.0',
+        endpointHost: igGraphDiag?.endpointHost || 'graph.facebook.com',
+        connectionStatus: 'Error',
+        authenticated: false,
+        businessDiscoveryTested: false,
+        businessDiscoveryAccessible: false,
+        testedUsername: igTestUsername.trim() || 'instagram',
+        followerCountReturned: false,
+        followerCount: null,
+        errorMessage: err?.message || 'Unable to reach Instagram Graph validation endpoint.',
+        checkedAt: new Date().toISOString(),
+        durationMs: 0
+      });
+    } finally {
+      setIsValidatingIgToken(false);
+    }
+  };
+
   useEffect(() => {
     fetchSupabaseDiag();
     fetchSalesPilotDiag();
     fetchServerBuildVersion();
+    fetchIgGraphDiag();
   }, []);
 
   const handleRunHealthCheck = async () => {
@@ -571,6 +642,192 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Instagram Graph API (Business Discovery) Token & Follower Retrieval Diagnostics Card */}
+      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-md border border-slate-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-pink-400" />
+            <div>
+              <h2 className="text-base font-bold">Instagram Graph API Diagnostics</h2>
+              <p className="text-xs text-slate-400">
+                Authorized Meta Graph API &amp; Business Discovery verification (secrets never exposed)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={igTestAccountId}
+              onChange={(e) => setIgTestAccountId(e.target.value)}
+              placeholder="Account ID (optional)"
+              aria-label="Optional numeric Instagram Business Account ID"
+              className="bg-slate-800 border border-slate-700 text-xs text-white rounded-xl px-3 py-2 w-40 focus:outline-none focus:border-pink-400 font-mono"
+            />
+            <input
+              type="text"
+              value={igTestUsername}
+              onChange={(e) => setIgTestUsername(e.target.value)}
+              placeholder="Public Business IG handle"
+              aria-label="Test Instagram username"
+              className="bg-slate-800 border border-slate-700 text-xs text-white rounded-xl px-3 py-2 w-44 focus:outline-none focus:border-pink-400"
+            />
+            <button
+              type="button"
+              onClick={handleValidateIgGraphToken}
+              disabled={isValidatingIgToken}
+              className="flex items-center gap-1.5 bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isValidatingIgToken ? 'animate-spin' : ''}`} />
+              {isValidatingIgToken ? 'Validating...' : 'Validate Token & Test Discovery'}
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const activeIg = igValidationResult || igGraphDiag;
+          const status = activeIg?.connectionStatus || 'Checking...';
+          const isConnected =
+            status === 'Connected' &&
+            Boolean(activeIg?.authenticated) &&
+            Boolean(
+              igValidationResult
+                ? igValidationResult.followerCountReturned
+                : igGraphDiag?.lastFollowerCountReturned
+            );
+
+          const statusColor = isConnected
+            ? 'text-emerald-400'
+            : status === 'Not Tested' || status === 'Not Configured'
+            ? 'text-amber-400'
+            : 'text-rose-400';
+
+          const errorText =
+            igValidationResult?.errorMessage || igGraphDiag?.lastError || null;
+          const activeAccountProfile =
+            igValidationResult?.accountProfile || igGraphDiag?.lastAccountProfile || null;
+          const runtimeStats = igGraphDiag?.runtimeStats;
+
+          return (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+                  <p className="text-[10px] uppercase font-bold text-slate-400">Access Token</p>
+                  <p
+                    className={`text-xs font-bold mt-1 ${
+                      activeIg?.hasAccessToken ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {activeIg ? (activeIg.hasAccessToken ? 'Configured (Hidden)' : 'Missing') : 'Checking...'}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+                  <p className="text-[10px] uppercase font-bold text-slate-400">Business Account ID</p>
+                  <p
+                    className={`text-xs font-bold mt-1 truncate ${
+                      activeIg?.hasAccountId && activeIg?.accountIdValidFormat
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  >
+                    {activeIg
+                      ? activeIg.hasAccountId
+                        ? `${activeIg.accountIdMasked || 'Configured'}${activeIg.accountIdValidFormat ? '' : ' (Invalid)'}`
+                        : 'Missing'
+                      : 'Checking...'}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+                  <p className="text-[10px] uppercase font-bold text-slate-400">Graph API Version</p>
+                  <p className="text-xs font-mono font-bold text-blue-300 mt-1">
+                    {activeIg?.apiVersion || 'v26.0'}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+                  <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
+                  <p className={`text-xs font-bold mt-1 ${statusColor}`}>
+                    {isConnected ? 'Connected' : status === 'Connected' ? 'Not Tested' : status}
+                  </p>
+                </div>
+
+                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
+                  <p className="text-[10px] uppercase font-bold text-slate-400">follower_count Probe</p>
+                  <p className="text-xs font-bold text-slate-200 mt-1 truncate">
+                    {igValidationResult
+                      ? igValidationResult.followerCountReturned && igValidationResult.followerCount !== null
+                        ? `@${igValidationResult.testedUsername}: ${igValidationResult.followerCount.toLocaleString()}`
+                        : 'Not Returned'
+                      : igGraphDiag?.lastFollowerCountReturned && igGraphDiag?.lastFollowerCount !== null
+                      ? `@${igGraphDiag.lastTestedUsername}: ${igGraphDiag.lastFollowerCount.toLocaleString()}`
+                      : 'Not Tested'}
+                  </p>
+                </div>
+              </div>
+
+              {runtimeStats && (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-slate-800/40 p-3 rounded-xl border border-slate-800">
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase">API Successes</span>
+                    <span className="font-mono font-bold text-emerald-400">{runtimeStats.apiSuccesses}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase">Permission Errors</span>
+                    <span className="font-mono font-bold text-orange-400">{runtimeStats.permissionErrors}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase">Unavailable Profiles</span>
+                    <span className="font-mono font-bold text-slate-200">{runtimeStats.unavailableProfiles}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase">Auth Failures</span>
+                    <span className="font-mono font-bold text-rose-400">{runtimeStats.authFailures}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px] uppercase">Graph Host</span>
+                    <span className="font-mono text-blue-300 truncate block">
+                      {activeIg?.endpointHost || 'graph.facebook.com'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {errorText && (
+                <div className="p-3 bg-rose-950/70 border border-rose-700/70 rounded-xl text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-rose-100">Meta Graph API Error</p>
+                    <p className="mt-0.5 font-mono text-[11px] break-all">{errorText}</p>
+                  </div>
+                </div>
+              )}
+
+              {activeAccountProfile?.username && activeIg?.authenticated && (
+                <div className="p-3 bg-emerald-950/50 border border-emerald-700/60 rounded-xl text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Connected IG Account:{' '}
+                    <span className="font-bold text-white">@{activeAccountProfile.username}</span>
+                    {activeAccountProfile.name ? ` (${activeAccountProfile.name})` : ''}
+                    {activeAccountProfile.followersCount !== undefined
+                      ? ` · Followers: ${activeAccountProfile.followersCount.toLocaleString()}`
+                      : ''}
+                  </span>
+                  {igValidationResult && (
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      {igValidationResult.businessDiscoveryAccessible
+                        ? `Business Discovery OK · ${igValidationResult.durationMs}ms`
+                        : `${igValidationResult.durationMs}ms`}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Card 1: Lead Discovery Provider Abstraction */}

@@ -197,6 +197,14 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
       enrichment.instagramFollowers !== undefined
         ? undefined
         : enrichment.instagramFollowerErrorReason || lead.instagramFollowerErrorReason,
+    instagramFollowerApiAttempted:
+      enrichment.instagramFollowerApiAttempted !== undefined
+        ? enrichment.instagramFollowerApiAttempted
+        : (lead as RawLead).instagramFollowerApiAttempted,
+    instagramFollowerErrorCategory:
+      enrichment.instagramFollowers !== undefined
+        ? undefined
+        : enrichment.instagramFollowerErrorCategory || (lead as RawLead).instagramFollowerErrorCategory,
     connectionsOrFollowers:
       enrichment.instagramFollowers !== undefined
         ? `${enrichment.instagramFollowers.toLocaleString()} followers`

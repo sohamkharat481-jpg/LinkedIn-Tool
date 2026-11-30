@@ -8,6 +8,7 @@ import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
+import { InstagramDiscoveryService } from './instagramDiscoveryService';
 import { getServerBuildVersionInfo } from '../shared/buildInfo';
 
 export const apiRouter = express.Router();
@@ -71,13 +72,15 @@ apiRouter.get('/supabase-status', async (_req: Request, res: Response) => {
 
 apiRouter.get('/env-diagnostic', async (_req: Request, res: Response) => {
   // Only return existence/format, never values!
+  const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
   res.json({
     hasSupabaseUrl: !!process.env.SUPABASE_URL,
     hasSupabaseAnonKey: !!process.env.SUPABASE_ANON_KEY,
     hasViteSupabaseUrl: !!process.env.VITE_SUPABASE_URL,
     hasViteSupabaseAnonKey: !!process.env.VITE_SUPABASE_ANON_KEY,
     nodeEnv: process.env.NODE_ENV,
-    urlFormat: process.env.SUPABASE_URL ? (process.env.SUPABASE_URL.startsWith('http') ? 'valid' : 'invalid') : 'missing'
+    urlFormat: process.env.SUPABASE_URL ? (process.env.SUPABASE_URL.startsWith('http') ? 'valid' : 'invalid') : 'missing',
+    instagramGraphApi: igDiag
   });
 });
 
@@ -86,6 +89,7 @@ apiRouter.get('/diagnostics', async (_req: Request, res: Response) => {
     const providerDiag = ServerLeadProviderService.getDiagnostics();
     const salesPilotDiag = SalesPilotMapsProvider.getDiagnostics();
     const supabaseDiag = await testSupabaseHealth();
+    const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
     
     res.json({
       timestamp: new Date().toISOString(),
@@ -93,7 +97,8 @@ apiRouter.get('/diagnostics', async (_req: Request, res: Response) => {
       providers: {
         activeProvider: providerDiag.ActiveProvider,
         secondaryProvider: providerDiag.SecondaryProvider,
-        salesPilotMaps: salesPilotDiag
+        salesPilotMaps: salesPilotDiag,
+        instagramGraphApi: igDiag
       },
       database: {
         clientStatus: supabaseDiag.supabaseClientStatus,
@@ -582,3 +587,78 @@ apiRouter.get('/salespilot-maps/auth-fingerprint', async (req: Request, res: Res
   }
 });
 
+// Secure Instagram Graph API Configuration & Token Validation Diagnostics (Never exposes token)
+apiRouter.get('/instagram-graph/diagnostics', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json(InstagramDiscoveryService.getGraphApiDiagnostics());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to read Instagram Graph API diagnostics.' });
+  }
+});
+
+apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const rawTestUsername =
+      typeof req.body?.testUsername === 'string' && req.body.testUsername.trim()
+        ? req.body.testUsername.trim().replace(/^@/, '')
+        : undefined;
+
+    if (rawTestUsername && !/^[a-zA-Z0-9._]{2,30}$/.test(rawTestUsername)) {
+      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
+      res.status(400).json({
+        success: false,
+        ...diag,
+        connectionStatus: 'Error',
+        authenticated: false,
+        businessDiscoveryTested: false,
+        testedUsername: rawTestUsername,
+        followerCountReturned: false,
+        followerCount: null,
+        errorMessage: 'Invalid testUsername format. Use an Instagram handle like "instagram".',
+        error: 'Invalid testUsername format. Use an Instagram handle like "instagram".'
+      });
+      return;
+    }
+
+    const rawAccountIdOverride =
+      typeof req.body?.igBusinessAccountId === 'string' && req.body.igBusinessAccountId.trim()
+        ? req.body.igBusinessAccountId.trim()
+        : undefined;
+
+    if (rawAccountIdOverride && !/^\d{5,30}$/.test(rawAccountIdOverride)) {
+      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
+      res.status(400).json({
+        success: false,
+        ...diag,
+        connectionStatus: 'Error',
+        authenticated: false,
+        businessDiscoveryTested: false,
+        businessDiscoveryAccessible: false,
+        testedUsername: rawTestUsername || 'instagram',
+        followerCountReturned: false,
+        followerCount: null,
+        errorMessage: 'Invalid igBusinessAccountId format. Must be a numeric Instagram Business Account ID.',
+        error: 'Invalid igBusinessAccountId format. Must be a numeric Instagram Business Account ID.'
+      });
+      return;
+    }
+
+    const validation = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: rawTestUsername,
+      igBusinessAccountId: rawAccountIdOverride,
+      timeoutMs: 6000
+    });
+
+    res.status(validation.configured ? 200 : 503).json({
+      success: validation.connectionStatus === 'Connected',
+      ...validation
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to validate Instagram Graph API token.'
+    });
+  }
+});

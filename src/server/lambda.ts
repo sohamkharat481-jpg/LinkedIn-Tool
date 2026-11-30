@@ -14,6 +14,18 @@ if (process.env.SUPABASE_ANON_KEY?.startsWith('your-') || process.env.SUPABASE_A
 if (process.env.VITE_SUPABASE_ANON_KEY?.startsWith('your-') || process.env.VITE_SUPABASE_ANON_KEY?.includes('placeholder')) {
   delete process.env.VITE_SUPABASE_ANON_KEY;
 }
+for (const igEnvKey of [
+  'INSTAGRAM_ACCESS_TOKEN',
+  'META_INSTAGRAM_ACCESS_TOKEN',
+  'INSTAGRAM_BUSINESS_ACCOUNT_ID',
+  'META_IG_USER_ID',
+  'INSTAGRAM_USER_ID'
+] as const) {
+  const val = process.env[igEnvKey]?.trim();
+  if (val && /^(?:your[-_]|placeholder|changeme|replace[-_]|example[-_]|<.+>)/i.test(val)) {
+    delete process.env[igEnvKey];
+  }
+}
 
 import express from 'express';
 import { apiRouter } from './apiHandler';

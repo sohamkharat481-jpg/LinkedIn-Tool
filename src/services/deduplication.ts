@@ -3,6 +3,7 @@ import {
   InstagramFollowerStatus,
   InstagramProfileStatus,
   LeadFilter,
+  LeadSearchReport,
   PerLeadEnrichmentDiagnostic,
   RawLead
 } from '../types';
@@ -414,6 +415,10 @@ export function filterAndDeduplicateLeads(
         (followerExtractionStatus === 'FOLLOWER_COUNT_UNAVAILABLE'
           ? 'Follower count unavailable (FOLLOWER_COUNT_UNAVAILABLE)'
           : undefined),
+      followerErrorCategory:
+        followers !== undefined
+          ? undefined
+          : rawLead.instagramFollowerErrorCategory,
       finalQualificationStatus: 'QUALIFIED',
       exactRejectionReason: null,
       durationMs: rawLead.enrichmentDurationMs
@@ -596,7 +601,85 @@ export function filterAndDeduplicateLeads(
   const excludedByFollowerRangeCount =
     exclusionBreakdown.instagramFollowersBelowMin + exclusionBreakdown.instagramFollowersAboveMax;
 
-  const searchReport = {
+  const followerApiRequestsAttempted = candidates.filter((c) =>
+    Boolean(c.instagramFollowerApiAttempted)
+  ).length;
+  const followerApiAuthFailures = candidates.filter(
+    (c) => getLeadFollowerCount(c) === undefined && c.instagramFollowerErrorCategory === 'AUTH_ERROR'
+  ).length;
+  const followerApiPermissionFailures = candidates.filter(
+    (c) => getLeadFollowerCount(c) === undefined && c.instagramFollowerErrorCategory === 'PERMISSION_ERROR'
+  ).length;
+  const followerApiUnavailableProfiles = candidates.filter(
+    (c) =>
+      getLeadFollowerCount(c) === undefined &&
+      (c.instagramFollowerErrorCategory === 'NOT_FOUND' || c.instagramFollowerErrorCategory === 'UNAVAILABLE')
+  ).length;
+  const followerApiRateLimits = candidates.filter(
+    (c) => getLeadFollowerCount(c) === undefined && c.instagramFollowerErrorCategory === 'RATE_LIMIT'
+  ).length;
+  const followerApiNotConfiguredCount = candidates.filter(
+    (c) => getLeadFollowerCount(c) === undefined && c.instagramFollowerErrorCategory === 'NOT_CONFIGURED'
+  ).length;
+  const followerApiOtherFailures = candidates.filter((c) => {
+    if (getLeadFollowerCount(c) !== undefined) return false;
+    const cat = c.instagramFollowerErrorCategory;
+    return cat === 'UNAVAILABLE' || cat === 'TIMEOUT' || cat === 'NOT_FOUND';
+  }).length;
+
+  let followerApiStatus: LeadSearchReport['followerApiStatus'] = 'SKIPPED';
+  let followerApiFailureMessage: string | undefined;
+
+  if (instagramProfileFoundCount === 0) {
+    followerApiStatus = 'SKIPPED';
+  } else if (followerCountRetrievedCount === instagramProfileFoundCount) {
+    followerApiStatus = 'OK';
+  } else if (followerApiAuthFailures > 0 && followerCountRetrievedCount === 0) {
+    followerApiStatus = 'AUTH_FAILED';
+    const sampleErr = candidates.find(
+      (c) => c.instagramFollowerErrorCategory === 'AUTH_ERROR'
+    )?.instagramFollowerErrorReason;
+    followerApiFailureMessage =
+      sampleErr ||
+      'Instagram Graph API authentication failed (expired or logged-out access token).';
+  } else if (followerApiRateLimits > 0 && followerCountRetrievedCount === 0) {
+    followerApiStatus = 'RATE_LIMITED';
+    const sampleErr = candidates.find(
+      (c) => c.instagramFollowerErrorCategory === 'RATE_LIMIT'
+    )?.instagramFollowerErrorReason;
+    followerApiFailureMessage = sampleErr || 'Instagram Graph API or platform rate limit reached.';
+  } else if (followerApiPermissionFailures > 0 && followerCountRetrievedCount === 0) {
+    followerApiStatus = 'PERMISSION_FAILED';
+    const sampleErr = candidates.find(
+      (c) => c.instagramFollowerErrorCategory === 'PERMISSION_ERROR'
+    )?.instagramFollowerErrorReason;
+    followerApiFailureMessage =
+      sampleErr ||
+      'Instagram Graph API permission or Business Discovery eligibility restriction prevented follower count retrieval.';
+  } else if (followerApiNotConfiguredCount > 0 && followerCountRetrievedCount === 0) {
+    followerApiStatus = 'NOT_CONFIGURED';
+    followerApiFailureMessage =
+      'Authorized Instagram Graph API credentials are not configured and Instagram blocked unauthenticated public lookup.';
+  } else if (followerCountRetrievedCount > 0) {
+    followerApiStatus = 'PARTIAL';
+    if (followerApiAuthFailures > 0) {
+      followerApiFailureMessage =
+        'Partial follower retrieval: Instagram Graph API authentication failed for remaining profiles.';
+    } else if (followerApiPermissionFailures > 0) {
+      followerApiFailureMessage =
+        'Partial follower retrieval: Graph API permission restrictions blocked some profiles.';
+    } else if (followerApiUnavailableProfiles > 0) {
+      followerApiFailureMessage =
+        'Partial follower retrieval: remaining profiles are personal, private, or unavailable via Business Discovery.';
+    }
+  } else {
+    followerApiStatus = 'UNAVAILABLE';
+    const sampleErr = candidates.find((c) => c.instagramFollowerErrorReason)?.instagramFollowerErrorReason;
+    followerApiFailureMessage =
+      sampleErr || 'Follower counts were unavailable for all discovered Instagram profiles.';
+  }
+
+  const searchReport: LeadSearchReport = {
     candidatesDiscovered: rawCandidatesCount,
     successfullyEnriched,
     missingEmail: exclusionBreakdown.missingEmail,
@@ -613,6 +696,14 @@ export function filterAndDeduplicateLeads(
     instagramFollowersBelowMin: exclusionBreakdown.instagramFollowersBelowMin,
     instagramFollowersAboveMax: exclusionBreakdown.instagramFollowersAboveMax,
     instagramFollowersExcludedUnavailable: exclusionBreakdown.instagramFollowersUnavailable,
+    followerApiRequestsAttempted,
+    followerApiAuthFailures,
+    followerApiPermissionFailures,
+    followerApiUnavailableProfiles,
+    followerApiRateLimits,
+    followerApiOtherFailures,
+    followerApiStatus,
+    followerApiFailureMessage,
     finalQualifyingLeads: finalUniqueLeads.length,
     reconciled,
     reconciledSummaryMatchesDetailed:

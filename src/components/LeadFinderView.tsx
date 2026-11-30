@@ -1379,15 +1379,57 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           ? Math.round(leads.reduce((acc, l) => acc + (l.relevanceScore || 0), 0) / leads.length)
           : 0;
 
+        const summaryReport = searchResultSummary.searchReport;
+        const followerRetrievalFailed = Boolean(
+          summaryReport?.followerFilterActive &&
+            (summaryReport.followerApiStatus === 'AUTH_FAILED' ||
+              summaryReport.followerApiStatus === 'PERMISSION_FAILED' ||
+              summaryReport.followerApiStatus === 'RATE_LIMITED' ||
+              summaryReport.followerApiStatus === 'NOT_CONFIGURED' ||
+              summaryReport.followerApiStatus === 'UNAVAILABLE' ||
+              (summaryReport.instagramProfileFound > 0 && summaryReport.followerCountRetrieved === 0) ||
+              ((summaryReport.followerApiAuthFailures ?? 0) > 0 && summaryReport.followerCountRetrieved === 0))
+        );
+
         return (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0" />
+          <div
+            className={`rounded-2xl p-6 space-y-4 border ${
+              followerRetrievalFailed
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-emerald-50 border-emerald-200'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              {followerRetrievalFailed ? (
+                <AlertTriangle className="w-7 h-7 text-amber-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
+              )}
               <div>
-                <h3 className="text-lg font-bold text-emerald-900">
-                  Search completed — {searchResultSummary.finalCount} unique leads found.
+                <h3
+                  className={`text-lg font-bold ${
+                    followerRetrievalFailed ? 'text-amber-950' : 'text-emerald-900'
+                  }`}
+                >
+                  {followerRetrievalFailed
+                    ? `Follower Filtering Blocked — Follower Retrieval Failed (${searchResultSummary.finalCount} qualifying leads)`
+                    : `Search completed — ${searchResultSummary.finalCount} unique leads found.`}
                 </h3>
-                <p className={`text-xs mt-0.5 ${searchResultSummary.persistenceStatus === 'confirmed' ? 'text-emerald-700' : 'text-amber-800'}`}>
+                {followerRetrievalFailed && (
+                  <p className="text-xs font-semibold text-rose-800 mt-1">
+                    {summaryReport?.followerApiFailureMessage ||
+                      'Authorized Instagram follower retrieval failed or returned unavailable counts, so follower range filtering could not match discovered profiles.'}
+                  </p>
+                )}
+                <p
+                  className={`text-xs mt-0.5 ${
+                    followerRetrievalFailed
+                      ? 'text-amber-900'
+                      : searchResultSummary.persistenceStatus === 'confirmed'
+                      ? 'text-emerald-700'
+                      : 'text-amber-800'
+                  }`}
+                >
                   {searchResultSummary.persistenceMessage}
                   {searchResultSummary.persistenceStatus === 'confirmed' && (
                     <> Client: <span className="font-bold">{activeClient?.name}</span>.</>
@@ -1397,7 +1439,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             </div>
 
             {/* Pipeline Volume Stats */}
-            <div className="grid grid-cols-3 gap-3 text-center bg-white/80 p-3 rounded-xl border border-emerald-100">
+            <div
+              className={`grid grid-cols-3 gap-3 text-center bg-white/80 p-3 rounded-xl border ${
+                followerRetrievalFailed ? 'border-amber-200' : 'border-emerald-100'
+              }`}
+            >
               <div>
                 <p className="text-[10px] text-gray-500 font-semibold uppercase">Candidates Discovered</p>
                 <p className="text-base font-bold text-gray-900">{searchResultSummary.candidatesFound}</p>
@@ -1407,8 +1453,20 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 <p className="text-base font-bold text-amber-600">-{searchResultSummary.duplicatesRemoved}</p>
               </div>
               <div>
-                <p className="text-[10px] text-emerald-700 font-semibold uppercase">Final Unique Leads</p>
-                <p className="text-base font-bold text-emerald-700">{searchResultSummary.finalCount}</p>
+                <p
+                  className={`text-[10px] font-semibold uppercase ${
+                    followerRetrievalFailed ? 'text-amber-800' : 'text-emerald-700'
+                  }`}
+                >
+                  Final Unique Leads
+                </p>
+                <p
+                  className={`text-base font-bold ${
+                    followerRetrievalFailed ? 'text-amber-800' : 'text-emerald-700'
+                  }`}
+                >
+                  {searchResultSummary.finalCount}
+                </p>
               </div>
             </div>
 
@@ -1416,16 +1474,32 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             {searchResultSummary.searchReport && (() => {
               const report = searchResultSummary.searchReport;
               return (
-                <div className="bg-white/95 rounded-xl p-4 border border-emerald-200/80 space-y-3">
+                <div
+                  className={`bg-white/95 rounded-xl p-4 border space-y-3 ${
+                    followerRetrievalFailed ? 'border-amber-200' : 'border-emerald-200/80'
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-gray-100 pb-2">
                     <div className="flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-emerald-600" />
+                      <BarChart3
+                        className={`w-4 h-4 ${
+                          followerRetrievalFailed ? 'text-amber-600' : 'text-emerald-600'
+                        }`}
+                      />
                       <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
                         Enrichment & Filtering Report
                       </span>
                     </div>
-                    <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                      Discovery Pipeline Status
+                    <span
+                      className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                        followerRetrievalFailed
+                          ? 'text-rose-800 bg-rose-50 border-rose-200'
+                          : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                      }`}
+                    >
+                      {followerRetrievalFailed
+                        ? `Follower Retrieval Failed (${report.followerApiStatus || 'UNAVAILABLE'})`
+                        : 'Discovery Pipeline Status'}
                     </span>
                   </div>
 
@@ -1477,28 +1551,68 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       ? (report.instagramFollowersExcludedUnavailable ?? breakdown?.instagramFollowersUnavailable ?? report.instagramFollowersUnavailable ?? 0)
                       : (report.instagramFollowersUnavailable ?? 0);
                     const totalUnavailableProfiles = report.instagramFollowersUnavailable ?? unavailableCount;
+                    const apiAttempted = report.followerApiRequestsAttempted ?? 0;
+                    const authFailures = report.followerApiAuthFailures ?? 0;
+                    const permissionFailures = report.followerApiPermissionFailures ?? 0;
+                    const unavailableProfiles = report.followerApiUnavailableProfiles ?? 0;
+                    const rateLimits = report.followerApiRateLimits ?? 0;
                     const rangeLabel = report.followerFilterActive
                       ? `${report.followerRangeMin !== undefined ? report.followerRangeMin.toLocaleString() : '0'} – ${report.followerRangeMax !== undefined ? report.followerRangeMax.toLocaleString() : '∞'}`
                       : 'Filter Disabled';
 
                     return (
-                      <div className="pt-3 border-t border-gray-100 space-y-2">
+                      <div className="pt-3 border-t border-gray-100 space-y-2.5">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                           <span className="text-[11px] font-bold text-purple-900 uppercase tracking-wider">
                             Instagram Follower Range Breakdown
                           </span>
-                          <span className="text-[11px] font-semibold text-purple-800 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
-                            Requested Range: {rangeLabel}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-purple-800 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
+                              Requested Range: {rangeLabel}
+                            </span>
+                            {report.followerApiStatus && (
+                              <span
+                                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                                  report.followerApiStatus === 'OK'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : report.followerApiStatus === 'PARTIAL'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200'
+                                }`}
+                              >
+                                API Status: {report.followerApiStatus}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center text-xs">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-center text-xs">
                           <div className="p-2 rounded-lg bg-purple-50/60 border border-purple-200">
                             <p className="text-[10px] uppercase font-bold text-purple-800">Profiles Discovered</p>
                             <p className="text-sm font-extrabold text-purple-700 mt-0.5">{report.instagramProfileFound}</p>
                           </div>
+                          <div className="p-2 rounded-lg bg-indigo-50/60 border border-indigo-200">
+                            <p className="text-[10px] uppercase font-bold text-indigo-800">API Requests Attempted</p>
+                            <p className="text-sm font-extrabold text-indigo-700 mt-0.5">{apiAttempted}</p>
+                          </div>
                           <div className="p-2 rounded-lg bg-pink-50/60 border border-pink-200">
-                            <p className="text-[10px] uppercase font-bold text-pink-800">Counts Retrieved</p>
+                            <p className="text-[10px] uppercase font-bold text-pink-800">API Success / Counts</p>
                             <p className="text-sm font-extrabold text-pink-700 mt-0.5">{report.followerCountRetrieved}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-rose-50/60 border border-rose-200">
+                            <p className="text-[10px] uppercase font-bold text-rose-800">Auth Failures</p>
+                            <p className="text-sm font-extrabold text-rose-700 mt-0.5">{authFailures}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-orange-50/60 border border-orange-200">
+                            <p className="text-[10px] uppercase font-bold text-orange-800">Permission Errors</p>
+                            <p className="text-sm font-extrabold text-orange-700 mt-0.5">{permissionFailures}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-100 border border-slate-300">
+                            <p className="text-[10px] uppercase font-bold text-slate-700">Unavailable Profiles</p>
+                            <p className="text-sm font-extrabold text-slate-800 mt-0.5">{unavailableProfiles}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-yellow-50/70 border border-yellow-200">
+                            <p className="text-[10px] uppercase font-bold text-yellow-800">Rate Limits</p>
+                            <p className="text-sm font-extrabold text-yellow-700 mt-0.5">{rateLimits}</p>
                           </div>
                           <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-200">
                             <p className="text-[10px] uppercase font-bold text-emerald-800">Within Range</p>
@@ -1513,10 +1627,16 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                             <p className="text-sm font-extrabold text-amber-700 mt-0.5">{aboveMax}</p>
                           </div>
                           <div className="p-2 rounded-lg bg-slate-100 border border-slate-300">
-                            <p className="text-[10px] uppercase font-bold text-slate-700">Unavailable Counts</p>
+                            <p className="text-[10px] uppercase font-bold text-slate-700">Excluded Unavailable</p>
                             <p className="text-sm font-extrabold text-slate-800 mt-0.5">{unavailableCount}</p>
                           </div>
                         </div>
+                        {report.followerApiFailureMessage && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
+                            <span className="font-bold">Follower Retrieval Diagnostic: </span>
+                            {report.followerApiFailureMessage}
+                          </div>
+                        )}
                         {report.followerFilterActive && totalUnavailableProfiles > unavailableCount && (
                           <p className="text-[11px] text-slate-600">
                             Note: {totalUnavailableProfiles} discovered Instagram profile{totalUnavailableProfiles === 1 ? '' : 's'} had unavailable follower counts ({unavailableCount} reached follower validation; {totalUnavailableProfiles - unavailableCount} were already excluded for missing mandatory email, phone, or website).
