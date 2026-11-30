@@ -502,6 +502,13 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       return;
     }
 
+    const parseOptionalBound = (val: unknown): number | undefined => {
+      if (val === undefined || val === null || typeof val === 'boolean') return undefined;
+      if (typeof val === 'string' && val.trim() === '') return undefined;
+      const num = Number(val);
+      return Number.isFinite(num) ? num : undefined;
+    };
+
     const result = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
       niche: String(params.niche),
       category: params.category ? String(params.category) : undefined,
@@ -511,8 +518,8 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       radiusMeters: params.radiusMeters !== undefined ? Number(params.radiusMeters) : undefined,
       maxResults: params.maxResults !== undefined ? Number(params.maxResults) : undefined,
       enrichContacts: params.enrichContacts !== false,
-      minInstagramFollowers: params.minInstagramFollowers !== undefined && params.minInstagramFollowers !== '' ? Number(params.minInstagramFollowers) : undefined,
-      maxInstagramFollowers: params.maxInstagramFollowers !== undefined && params.maxInstagramFollowers !== '' ? Number(params.maxInstagramFollowers) : undefined
+      minInstagramFollowers: parseOptionalBound(params.minInstagramFollowers),
+      maxInstagramFollowers: parseOptionalBound(params.maxInstagramFollowers)
     });
 
     res.json({

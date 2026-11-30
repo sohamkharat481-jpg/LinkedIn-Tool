@@ -107,6 +107,26 @@ const POPULAR_INDUSTRY_PRESETS = [
   'Management Consulting'
 ];
 
+const EXCLUSION_REASON_LABELS: Record<string, string> = {
+  missingEmail: 'Missing mandatory business email',
+  invalidEmail: 'Invalid business email format',
+  missingPhone: 'Missing mandatory business phone',
+  invalidPhone: 'Invalid business phone number',
+  missingWebsite: 'Missing mandatory official website',
+  invalidWebsite: 'Invalid or inaccessible official website',
+  instagramNotFound: 'No official Instagram profile discovered',
+  instagramFollowersUnavailable: 'FOLLOWER_COUNT_UNAVAILABLE — Follower count unavailable',
+  instagramFollowersBelowMin: 'Follower count below minimum threshold',
+  instagramFollowersAboveMax: 'Follower count exceeds maximum threshold',
+  duplicate: 'Duplicate business or lead record',
+  otherErrors: 'Enrichment or record validation error'
+};
+
+function formatExclusionReason(reason: string | null): string {
+  if (!reason) return 'EXCLUDED';
+  return EXCLUSION_REASON_LABELS[reason] || reason;
+}
+
 export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   clients,
   activeClient,
@@ -290,6 +310,19 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       setIndustryInput('');
     }
 
+    const manualMin = minFollowers !== '' ? Number(minFollowers) : undefined;
+    const manualMax = maxFollowers !== '' ? Number(maxFollowers) : undefined;
+    if (!overrideFilters) {
+      if ((manualMin !== undefined && manualMin < 0) || (manualMax !== undefined && manualMax < 0)) {
+        setSearchError('Minimum and maximum followers must be non-negative numbers.');
+        return;
+      }
+      if (manualMin !== undefined && manualMax !== undefined && manualMin > manualMax) {
+        setSearchError('Minimum followers cannot be greater than maximum followers.');
+        return;
+      }
+    }
+
     setIsSearching(true);
     setSearchError(null);
     setSearchResultSummary(null);
@@ -301,8 +334,8 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         country,
         city: city.trim() || undefined,
         companyName: companyName.trim() || undefined,
-        minInstagramFollowers: minFollowers !== '' ? Number(minFollowers) : undefined,
-        maxInstagramFollowers: maxFollowers !== '' ? Number(maxFollowers) : undefined,
+        minInstagramFollowers: manualMin,
+        maxInstagramFollowers: manualMax,
         seniority,
         companySize,
         maxLeads: Math.min(Math.max(maxLeads, 1), 500)
@@ -360,6 +393,10 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
 
     const minVal = bizMinFollowers !== '' ? Number(bizMinFollowers) : undefined;
     const maxVal = bizMaxFollowers !== '' ? Number(bizMaxFollowers) : undefined;
+    if ((minVal !== undefined && minVal < 0) || (maxVal !== undefined && maxVal < 0)) {
+      setSearchError('Minimum and maximum followers must be non-negative numbers.');
+      return;
+    }
     if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
       setSearchError('Minimum followers cannot be greater than maximum followers.');
       return;
@@ -1126,6 +1163,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    min={0}
                     placeholder="e.g. 500"
                     value={minFollowers}
                     onChange={(e) => setMinFollowers(e.target.value)}
@@ -1138,6 +1176,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   </label>
                   <input
                     type="number"
+                    min={0}
                     placeholder="e.g. 20000"
                     value={maxFollowers}
                     onChange={(e) => setMaxFollowers(e.target.value)}
@@ -1428,6 +1467,64 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingWebsite}</p>
                     </div>
                   </div>
+
+                  {(report.followerFilterActive || report.instagramProfileFound > 0) && (() => {
+                    const breakdown = searchResultSummary.exclusionBreakdown;
+                    const withinRange = report.instagramFollowersWithinRange ?? report.followerCountRetrieved;
+                    const belowMin = report.instagramFollowersBelowMin ?? breakdown?.instagramFollowersBelowMin ?? 0;
+                    const aboveMax = report.instagramFollowersAboveMax ?? breakdown?.instagramFollowersAboveMax ?? 0;
+                    const unavailableCount = report.followerFilterActive
+                      ? (report.instagramFollowersExcludedUnavailable ?? breakdown?.instagramFollowersUnavailable ?? report.instagramFollowersUnavailable ?? 0)
+                      : (report.instagramFollowersUnavailable ?? 0);
+                    const totalUnavailableProfiles = report.instagramFollowersUnavailable ?? unavailableCount;
+                    const rangeLabel = report.followerFilterActive
+                      ? `${report.followerRangeMin !== undefined ? report.followerRangeMin.toLocaleString() : '0'} – ${report.followerRangeMax !== undefined ? report.followerRangeMax.toLocaleString() : '∞'}`
+                      : 'Filter Disabled';
+
+                    return (
+                      <div className="pt-3 border-t border-gray-100 space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold text-purple-900 uppercase tracking-wider">
+                            Instagram Follower Range Breakdown
+                          </span>
+                          <span className="text-[11px] font-semibold text-purple-800 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
+                            Requested Range: {rangeLabel}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-center text-xs">
+                          <div className="p-2 rounded-lg bg-purple-50/60 border border-purple-200">
+                            <p className="text-[10px] uppercase font-bold text-purple-800">Profiles Discovered</p>
+                            <p className="text-sm font-extrabold text-purple-700 mt-0.5">{report.instagramProfileFound}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-pink-50/60 border border-pink-200">
+                            <p className="text-[10px] uppercase font-bold text-pink-800">Counts Retrieved</p>
+                            <p className="text-sm font-extrabold text-pink-700 mt-0.5">{report.followerCountRetrieved}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-200">
+                            <p className="text-[10px] uppercase font-bold text-emerald-800">Within Range</p>
+                            <p className="text-sm font-extrabold text-emerald-700 mt-0.5">{withinRange}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-amber-50/60 border border-amber-200">
+                            <p className="text-[10px] uppercase font-bold text-amber-800">Below Range</p>
+                            <p className="text-sm font-extrabold text-amber-700 mt-0.5">{belowMin}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-amber-50/60 border border-amber-200">
+                            <p className="text-[10px] uppercase font-bold text-amber-800">Above Range</p>
+                            <p className="text-sm font-extrabold text-amber-700 mt-0.5">{aboveMax}</p>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-100 border border-slate-300">
+                            <p className="text-[10px] uppercase font-bold text-slate-700">Unavailable Counts</p>
+                            <p className="text-sm font-extrabold text-slate-800 mt-0.5">{unavailableCount}</p>
+                          </div>
+                        </div>
+                        {report.followerFilterActive && totalUnavailableProfiles > unavailableCount && (
+                          <p className="text-[11px] text-slate-600">
+                            Note: {totalUnavailableProfiles} discovered Instagram profile{totalUnavailableProfiles === 1 ? '' : 's'} had unavailable follower counts ({unavailableCount} reached follower validation; {totalUnavailableProfiles - unavailableCount} were already excluded for missing mandatory email, phone, or website).
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })()}
@@ -1512,18 +1609,24 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <p className="font-bold">
-                          {breakdown.instagramFollowersUnavailable} candidate{breakdown.instagramFollowersUnavailable === 1 ? ' was' : 's were'} excluded because Instagram blocked unauthenticated public follower counts
+                          {breakdown.instagramFollowersUnavailable} candidate{breakdown.instagramFollowersUnavailable === 1 ? ' was' : 's were'} excluded as FOLLOWER_COUNT_UNAVAILABLE
                         </p>
                         <p className="text-[11px] text-amber-800 mt-0.5">
-                          These leads have a valid Email, Phone, and Official Website (and a discovered Instagram profile), but Instagram returned a login wall or unauthenticated SPA shell without a public follower count. Leave Minimum and Maximum Followers blank to allow these leads to qualify.
+                          These leads have a valid Email, Phone, and Official Website (and a discovered Instagram profile), but Instagram blocked unauthenticated public follower lookup (login wall / SPA shell) and no authorized Meta Graph API follower count was returned. Unavailable counts are never treated as zero or matched to the requested range. Leave Minimum and Maximum Followers blank to allow these leads to qualify.
                         </p>
                       </div>
-                      {(bizMinFollowers !== '' || bizMaxFollowers !== '') && searchMode === 'business' && (
+                      {((searchMode === 'business' && (bizMinFollowers !== '' || bizMaxFollowers !== '')) ||
+                        (searchMode === 'manual' && (minFollowers !== '' || maxFollowers !== ''))) && (
                         <button
                           type="button"
                           onClick={() => {
-                            setBizMinFollowers('');
-                            setBizMaxFollowers('');
+                            if (searchMode === 'business') {
+                              setBizMinFollowers('');
+                              setBizMaxFollowers('');
+                            } else {
+                              setMinFollowers('');
+                              setMaxFollowers('');
+                            }
                           }}
                           className="shrink-0 bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                         >
@@ -1675,10 +1778,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                           : 'bg-rose-50 text-rose-700 border border-rose-200'
                                       }`}
+                                      title={row.exactRejectionReason || 'QUALIFIED'}
                                     >
                                       {row.finalQualificationStatus === 'QUALIFIED'
                                         ? 'QUALIFIED'
-                                        : row.exactRejectionReason || 'EXCLUDED'}
+                                        : formatExclusionReason(row.exactRejectionReason)}
                                     </span>
                                   </td>
                                 </tr>

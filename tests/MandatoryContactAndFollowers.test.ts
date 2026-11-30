@@ -3,7 +3,10 @@ import test from 'node:test';
 import {
   hasValidMandatoryContactInfo,
   matchesInstagramFollowersFilter,
-  filterAndDeduplicateLeads
+  filterAndDeduplicateLeads,
+  normalizeFollowerCount,
+  isFollowerFilterActive,
+  getLeadFollowerCount
 } from '../src/services/deduplication';
 import { filterEligibleLeadsForExport } from '../src/services/sheetsExportFilter';
 import { RawLead } from '../src/types';
@@ -933,6 +936,243 @@ test('22. BuildVersionInfo returns non-secret build metadata', async () => {
   assert.equal(serverInfo.buildTag, APP_BUILD_TAG);
   assert.equal(clientInfo.buildTag, APP_BUILD_TAG);
   assert.ok(serverInfo.appVersion);
+});
+
+test('23. 500-2000 boundary filtering, null-safety, and follower normalization rules', () => {
+  // Normalization checks
+  assert.equal(normalizeFollowerCount(null), undefined);
+  assert.equal(normalizeFollowerCount(undefined), undefined);
+  assert.equal(normalizeFollowerCount(''), undefined);
+  assert.equal(normalizeFollowerCount('N/A'), undefined);
+  assert.equal(normalizeFollowerCount('FOLLOWER_COUNT_UNAVAILABLE'), undefined);
+  assert.equal(normalizeFollowerCount('500+ connections'), undefined);
+  assert.equal(normalizeFollowerCount('1,250'), 1250);
+  assert.equal(normalizeFollowerCount('1.5k'), 1500);
+  assert.equal(normalizeFollowerCount('850 followers'), 850);
+
+  // LinkedIn connections string must not masquerade as Instagram followers
+  assert.equal(
+    getLeadFollowerCount({
+      ...baseLead,
+      instagramFollowers: undefined,
+      connectionsOrFollowers: '500+ connections'
+    }),
+    undefined
+  );
+
+  // Null min/max bounds must NOT activate follower filtering
+  assert.equal(
+    isFollowerFilterActive({
+      minInstagramFollowers: null as any,
+      maxInstagramFollowers: null as any,
+      jobTitles: ['Dietitian'],
+      industry: [],
+      country: 'India',
+      seniority: [],
+      companySize: [],
+      maxLeads: 50
+    }),
+    false
+  );
+
+  const candidates: RawLead[] = [
+    { ...baseLead, companyName: 'Exact Min 500', profileUrl: 'https://maps.google.com/?cid=9001', instagramUsername: 'min500', instagramFollowers: 500 },
+    { ...baseLead, companyName: 'Exact Max 2000', profileUrl: 'https://maps.google.com/?cid=9002', instagramUsername: 'max2000', instagramFollowers: 2000 },
+    { ...baseLead, companyName: 'Below 499', profileUrl: 'https://maps.google.com/?cid=9003', instagramUsername: 'below499', instagramFollowers: 499 },
+    { ...baseLead, companyName: 'Above 2001', profileUrl: 'https://maps.google.com/?cid=9004', instagramUsername: 'above2001', instagramFollowers: 2001 },
+    { ...baseLead, companyName: 'Null Count', profileUrl: 'https://maps.google.com/?cid=9005', instagramUsername: 'nullcount', instagramFollowers: null as any },
+    { ...baseLead, companyName: 'Empty Snake Count', profileUrl: 'https://maps.google.com/?cid=9006', instagramUsername: 'emptysnake', instagramFollowers: undefined, instagram_followers: '' } as any,
+    { ...baseLead, companyName: 'Within Missing Email', profileUrl: 'https://maps.google.com/?cid=9007', businessEmail: undefined, instagramUsername: 'nomail1200', instagramFollowers: 1200 }
+  ];
+
+  const res = filterAndDeduplicateLeads(candidates, {
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000,
+    jobTitles: ['Dietitian'],
+    industry: [],
+    country: 'India',
+    seniority: [],
+    companySize: [],
+    maxLeads: 50
+  });
+
+  // Exact 500 & 2000 qualify; Missing Email still excluded even if followers are in range
+  assert.equal(res.finalUniqueLeads.length, 2);
+  assert.deepEqual(
+    res.finalUniqueLeads.map((l) => l.companyName),
+    ['Exact Min 500', 'Exact Max 2000']
+  );
+
+  assert.equal(res.exclusionBreakdown.instagramFollowersBelowMin, 1);
+  assert.equal(res.exclusionBreakdown.instagramFollowersAboveMax, 1);
+  // Null & empty counts must NEVER be coerced to 0 / BelowMin; must be FOLLOWER_COUNT_UNAVAILABLE
+  assert.equal(res.exclusionBreakdown.instagramFollowersUnavailable, 2);
+  assert.equal(res.exclusionBreakdown.missingEmail, 1);
+
+  assert.equal(res.searchReport.followerFilterActive, true);
+  assert.equal(res.searchReport.followerRangeMin, 500);
+  assert.equal(res.searchReport.followerRangeMax, 2000);
+  assert.equal(res.searchReport.instagramFollowersBelowMin, 1);
+  assert.equal(res.searchReport.instagramFollowersAboveMax, 1);
+  assert.equal(res.searchReport.instagramFollowersExcludedUnavailable, 2);
+  assert.equal(res.searchReport.instagramFollowersWithinRange, 3);
+  assert.equal(res.searchReport.reconciled, true);
+});
+
+test('24. Authorized Meta Instagram Graph API (business_discovery) retrieves follower counts and redacts token on errors', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
+
+  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
+  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
+  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const originalFetch = globalThis.fetch;
+
+  SalesPilotMapsProvider.resetDiagnostics();
+  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
+  process.env.SALESPILOT_MAPS_API_KEY = 'sp_key_test';
+  process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_SECRET_IG_TOKEN_998877';
+  process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400000000001';
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              businessName: 'Graph Qualified Clinic',
+              phone: '+91 98200 10101',
+              website: 'https://graph-qualified.in',
+              sourceReference: 'https://maps.google.com/?cid=801'
+            },
+            {
+              businessName: 'Graph Below Min Clinic',
+              phone: '+91 98200 10102',
+              website: 'https://graph-below.in',
+              sourceReference: 'https://maps.google.com/?cid=802'
+            },
+            {
+              businessName: 'Graph Personal Account Clinic',
+              phone: '+91 98200 10103',
+              website: 'https://graph-personal.in',
+              sourceReference: 'https://maps.google.com/?cid=803'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.startsWith('https://graph-qualified.in')) {
+      return new Response(
+        '<html><body><a href="mailto:care@graph-qualified.in">Email</a><a href="https://instagram.com/clinic_qualified/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.startsWith('https://graph-below.in')) {
+      return new Response(
+        '<html><body><a href="mailto:care@graph-below.in">Email</a><a href="https://instagram.com/clinic_below/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.startsWith('https://graph-personal.in')) {
+      return new Response(
+        '<html><body><a href="mailto:care@graph-personal.in">Email</a><a href="https://instagram.com/clinic_personal/">IG</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+
+    if (urlStr.includes('graph.facebook.com/v21.0/17841400000000001')) {
+      if (urlStr.includes('clinic_qualified')) {
+        return new Response(
+          JSON.stringify({
+            business_discovery: {
+              username: 'clinic_qualified',
+              followers_count: 1450
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('clinic_below')) {
+        return new Response(
+          JSON.stringify({
+            business_discovery: {
+              username: 'clinic_below',
+              followers_count: 320
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('clinic_personal')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: 'Cannot find User for token EAAG_SECRET_IG_TOKEN_998877'
+            }
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    if (urlStr.includes('instagram.com/')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://www.instagram.com/accounts/login/' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const graphSingle = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('clinic_qualified');
+    assert.equal(graphSingle.found, true);
+    assert.equal(graphSingle.followerCount, 1450);
+    assert.equal(graphSingle.source, 'Instagram Graph API (business_discovery)');
+
+    const graphErr = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('clinic_personal');
+    assert.equal(graphErr.found, false);
+    assert.equal(
+      (graphErr.errorReason || '').includes('EAAG_SECRET_IG_TOKEN_998877'),
+      false,
+      'Access token must always be redacted from error messages'
+    );
+
+    const pipeline = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+      niche: 'Clinical Dietitian',
+      country: 'India',
+      enrichContacts: true,
+      minInstagramFollowers: 500,
+      maxInstagramFollowers: 2000
+    });
+
+    assert.equal(pipeline.leads.length, 1);
+    assert.equal(pipeline.leads[0].companyName, 'Graph Qualified Clinic');
+    assert.equal(pipeline.leads[0].instagramFollowers, 1450);
+    assert.equal(pipeline.leads[0].instagramFollowersSource, 'Instagram Graph API (business_discovery)');
+    assert.equal(pipeline.searchReport.instagramProfileFound, 3);
+    assert.equal(pipeline.searchReport.followerCountRetrieved, 2);
+    assert.equal(pipeline.searchReport.instagramFollowersWithinRange, 1);
+    assert.equal(pipeline.searchReport.instagramFollowersBelowMin, 1);
+    assert.equal(pipeline.searchReport.instagramFollowersAboveMax, 0);
+    assert.equal(pipeline.searchReport.instagramFollowersExcludedUnavailable, 1);
+    assert.equal(pipeline.searchReport.reconciled, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
+    else delete process.env.SALESPILOT_MAPS_API_URL;
+    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
+    else delete process.env.SALESPILOT_MAPS_API_KEY;
+    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    SalesPilotMapsProvider.resetDiagnostics();
+  }
 });
 
 

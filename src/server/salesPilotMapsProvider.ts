@@ -661,7 +661,7 @@ export class SalesPilotMapsProvider {
     pipelineTrace.push({
       stage: 'follower_extraction',
       requestReceived: `Retrieve public follower counts for ${igFound} Instagram profiles`,
-      providerInvoked: 'InstagramDiscoveryService.verifyInstagramPlatform + JSON-LD InteractionCounter',
+      providerInvoked: 'Meta Graph API (business_discovery) + Instagram Public Profile + JSON-LD InteractionCounter',
       responseStatus: igFound === 0 ? 'SKIPPED' : followersRetrieved > 0 ? 'PARTIAL_OR_OK' : 'UNAVAILABLE',
       recordsProcessed: igFound,
       successfulRecords: followersRetrieved,

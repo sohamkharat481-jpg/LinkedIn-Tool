@@ -146,25 +146,81 @@ export function hasValidMandatoryContactInfo(lead: RawLead): {
 }
 
 /**
+ * Normalizes a raw Instagram follower count value (number or formatted string like "1,250" or "1.5k").
+ * Strictly rejects null, undefined, empty strings, booleans, negative values, NaN, and placeholders
+ * so unavailable counts are NEVER coerced to zero.
+ */
+export function normalizeFollowerCount(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') {
+    return undefined;
+  }
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined;
+  }
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (
+    ['n/a', 'na', 'null', 'undefined', 'unavailable', 'none', '-', '--', 'follower_count_unavailable', 'not_checked'].includes(
+      lower
+    )
+  ) {
+    return undefined;
+  }
+
+  // Never treat LinkedIn connection counts (e.g. "500+ connections") as Instagram followers
+  if (/connections?/i.test(lower) && !/followers?/i.test(lower)) {
+    return undefined;
+  }
+
+  const match =
+    trimmed.match(/([0-9][0-9.,]*)\s*([kKmMbB]?)\s*followers?\b/i) ||
+    trimmed.match(/^([0-9][0-9.,]*)\s*([kKmMbB]?)$/);
+  if (!match) return undefined;
+
+  const rawNum = match[1].trim();
+  const suffix = (match[2] || '').toLowerCase();
+  if (!rawNum) return undefined;
+
+  const normalizedNumStr =
+    suffix && /^\d+,\d{1,2}$/.test(rawNum)
+      ? rawNum.replace(',', '.')
+      : rawNum.replace(/,/g, '');
+
+  const parsed = parseFloat(normalizedNumStr);
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+
+  const multiplier =
+    suffix === 'k' ? 1000 : suffix === 'm' ? 1000000 : suffix === 'b' ? 1000000000 : 1;
+  return Math.round(parsed * multiplier);
+}
+
+function parseOptionalFollowerBound(val: unknown): number | undefined {
+  if (val === undefined || val === null || typeof val === 'boolean') return undefined;
+  if (typeof val === 'string' && val.trim() === '') return undefined;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+/**
  * Retrieves the numeric follower count from a lead if legitimately present.
- * Never guesses or fabricates follower counts.
+ * Never guesses, fabricates, or coerces unavailable counts to zero.
  */
 export function getLeadFollowerCount(lead: RawLead): number | undefined {
-  if (lead.instagramFollowers !== undefined && !Number.isNaN(lead.instagramFollowers)) {
-    return lead.instagramFollowers;
-  }
+  const direct = normalizeFollowerCount(lead.instagramFollowers);
+  if (direct !== undefined) return direct;
+
   const anyLead = lead as any;
-  if (anyLead.instagram_followers !== undefined && !Number.isNaN(Number(anyLead.instagram_followers))) {
-    return Number(anyLead.instagram_followers);
-  }
-  if (typeof lead.connectionsOrFollowers === 'string') {
-    const m =
-      lead.connectionsOrFollowers.match(/([\d,]+)\s*(?:followers|following)/i) ||
-      lead.connectionsOrFollowers.match(/^([\d,]+)$/);
-    if (m) {
-      const parsed = Number(m[1].replace(/,/g, ''));
-      if (!Number.isNaN(parsed)) return parsed;
-    }
+  const snake = normalizeFollowerCount(anyLead.instagram_followers);
+  if (snake !== undefined) return snake;
+
+  if (typeof lead.connectionsOrFollowers === 'string' && /followers?/i.test(lead.connectionsOrFollowers)) {
+    const legacy = normalizeFollowerCount(lead.connectionsOrFollowers);
+    if (legacy !== undefined) return legacy;
   }
   return undefined;
 }
@@ -174,37 +230,36 @@ export function getLeadFollowerCount(lead: RawLead): number | undefined {
  */
 export function isFollowerFilterActive(filters?: LeadFilter): boolean {
   if (!filters) return false;
-  const min = filters.minInstagramFollowers;
-  const max = filters.maxInstagramFollowers;
-  const hasMin = min !== undefined && !Number.isNaN(Number(min)) && String(min).trim() !== '';
-  const hasMax = max !== undefined && !Number.isNaN(Number(max)) && String(max).trim() !== '';
-  return hasMin || hasMax;
+  const minVal = parseOptionalFollowerBound(filters.minInstagramFollowers);
+  const maxVal = parseOptionalFollowerBound(filters.maxInstagramFollowers);
+  return minVal !== undefined || maxVal !== undefined;
 }
 
 /**
  * Validates whether a lead's Instagram follower count matches the requested filter range.
- * Throws an error if minimum > maximum. Excludes leads with unavailable follower counts when filter is active.
+ * Throws an error if minimum > maximum or bounds are negative.
+ * Excludes leads with unavailable follower counts when filter is active.
  * When filter is disabled, always returns true.
  */
 export function matchesInstagramFollowersFilter(lead: RawLead, filters?: LeadFilter): boolean {
   if (!filters) return true;
-  const min = filters.minInstagramFollowers;
-  const max = filters.maxInstagramFollowers;
+  const parsedMin = parseOptionalFollowerBound(filters.minInstagramFollowers);
+  const parsedMax = parseOptionalFollowerBound(filters.maxInstagramFollowers);
 
-  const hasMin = min !== undefined && !Number.isNaN(Number(min)) && String(min).trim() !== '';
-  const hasMax = max !== undefined && !Number.isNaN(Number(max)) && String(max).trim() !== '';
+  if (parsedMin === undefined && parsedMax === undefined) return true;
 
-  if (!hasMin && !hasMax) return true;
+  const minVal = parsedMin ?? 0;
+  const maxVal = parsedMax ?? Infinity;
 
-  const minVal = hasMin ? Number(min) : 0;
-  const maxVal = hasMax ? Number(max) : Infinity;
-
+  if (minVal < 0 || maxVal < 0) {
+    throw new Error('Follower bounds cannot be negative.');
+  }
   if (minVal > maxVal) {
     throw new Error('Minimum followers cannot be greater than maximum followers.');
   }
 
   const followers = getLeadFollowerCount(lead);
-  if (followers === undefined || Number.isNaN(followers)) {
+  if (followers === undefined || !Number.isFinite(followers)) {
     return false; // Unavailable follower count excluded when filter is active
   }
 
@@ -239,15 +294,14 @@ export function filterAndDeduplicateLeads(
     totalExcluded: 0
   };
 
-  const isFollowerActive = isFollowerFilterActive(filters);
-  let minFollowers = 0;
-  let maxFollowers = Infinity;
-  if (isFollowerActive && filters) {
-    if (filters.minInstagramFollowers !== undefined && !Number.isNaN(Number(filters.minInstagramFollowers))) {
-      minFollowers = Number(filters.minInstagramFollowers);
-    }
-    if (filters.maxInstagramFollowers !== undefined && !Number.isNaN(Number(filters.maxInstagramFollowers))) {
-      maxFollowers = Number(filters.maxInstagramFollowers);
+  const parsedMin = parseOptionalFollowerBound(filters?.minInstagramFollowers);
+  const parsedMax = parseOptionalFollowerBound(filters?.maxInstagramFollowers);
+  const isFollowerActive = parsedMin !== undefined || parsedMax !== undefined;
+  const minFollowers = parsedMin ?? 0;
+  const maxFollowers = parsedMax ?? Infinity;
+  if (isFollowerActive) {
+    if (minFollowers < 0 || maxFollowers < 0) {
+      throw new Error('Follower bounds cannot be negative.');
     }
     if (minFollowers > maxFollowers) {
       throw new Error('Minimum followers cannot be greater than maximum followers.');
@@ -355,7 +409,11 @@ export function filterAndDeduplicateLeads(
       instagramDiscoveryStatus,
       followerCount: followers,
       followerExtractionStatus,
-      followerFailureReason: rawLead.instagramFollowerErrorReason,
+      followerFailureReason:
+        rawLead.instagramFollowerErrorReason ||
+        (followerExtractionStatus === 'FOLLOWER_COUNT_UNAVAILABLE'
+          ? 'Follower count unavailable (FOLLOWER_COUNT_UNAVAILABLE)'
+          : undefined),
       finalQualificationStatus: 'QUALIFIED',
       exactRejectionReason: null,
       durationMs: rawLead.enrichmentDurationMs
@@ -529,6 +587,12 @@ export function filterAndDeduplicateLeads(
   const followerCountRetrievedCount = candidates.filter(
     (c) => getLeadFollowerCount(c) !== undefined
   ).length;
+  const followerWithinRangeCount = isFollowerActive
+    ? candidates.filter((c) => {
+        const f = getLeadFollowerCount(c);
+        return f !== undefined && f >= minFollowers && f <= maxFollowers;
+      }).length
+    : followerCountRetrievedCount;
   const excludedByFollowerRangeCount =
     exclusionBreakdown.instagramFollowersBelowMin + exclusionBreakdown.instagramFollowersAboveMax;
 
@@ -542,6 +606,13 @@ export function filterAndDeduplicateLeads(
     followerCountRetrieved: followerCountRetrievedCount,
     instagramFollowersUnavailable: secondaryIssues.followerCountUnavailable,
     excludedByFollowerRange: excludedByFollowerRangeCount,
+    followerFilterActive: isFollowerActive,
+    followerRangeMin: isFollowerActive && parsedMin !== undefined ? parsedMin : undefined,
+    followerRangeMax: isFollowerActive && parsedMax !== undefined ? parsedMax : undefined,
+    instagramFollowersWithinRange: followerWithinRangeCount,
+    instagramFollowersBelowMin: exclusionBreakdown.instagramFollowersBelowMin,
+    instagramFollowersAboveMax: exclusionBreakdown.instagramFollowersAboveMax,
+    instagramFollowersExcludedUnavailable: exclusionBreakdown.instagramFollowersUnavailable,
     finalQualifyingLeads: finalUniqueLeads.length,
     reconciled,
     reconciledSummaryMatchesDetailed:

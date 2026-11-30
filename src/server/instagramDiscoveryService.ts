@@ -667,14 +667,139 @@ export class InstagramDiscoveryService {
     return undefined;
   }
 
+  private static redactGraphSecret(message: string, secret?: string): string {
+    const cleaned = String(message || 'Instagram Graph API error');
+    if (!secret || secret.trim().length < 4) return cleaned;
+    return cleaned.replaceAll(secret.trim(), '[REDACTED]');
+  }
+
+  private static resolveGraphCredentials(override?: {
+    accessToken?: string;
+    igBusinessAccountId?: string;
+  }): { accessToken?: string; igBusinessAccountId?: string } {
+    const accessToken =
+      override?.accessToken?.trim() ||
+      process.env.INSTAGRAM_ACCESS_TOKEN?.trim() ||
+      process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim() ||
+      undefined;
+    const igBusinessAccountId =
+      override?.igBusinessAccountId?.trim() ||
+      process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID?.trim() ||
+      process.env.META_IG_USER_ID?.trim() ||
+      process.env.INSTAGRAM_USER_ID?.trim() ||
+      undefined;
+    return { accessToken, igBusinessAccountId };
+  }
+
+  public static isGraphApiConfigured(override?: {
+    accessToken?: string;
+    igBusinessAccountId?: string;
+  }): boolean {
+    const { accessToken, igBusinessAccountId } = this.resolveGraphCredentials(override);
+    return Boolean(accessToken && igBusinessAccountId);
+  }
+
   /**
-   * Directly checks Instagram.com for an authentic profile response vs login-wall SPA shell / 404 / 429.
-   * Extracts legitimate follower count if publicly exposed.
-   * Never fabricates platform verification when Instagram returns an unauthenticated SPA shell without profile metadata.
+   * Authorized Meta Instagram Graph API (`business_discovery`) lookup for public Business/Creator
+   * account follower counts. Never fabricates data or leaks access tokens in logs/errors.
+   */
+  public static async fetchFollowerCountViaGraphApi(
+    username: string,
+    options: { timeoutMs?: number; accessToken?: string; igBusinessAccountId?: string } = {}
+  ): Promise<{
+    found: boolean;
+    followerCount?: number;
+    source?: string;
+    retrievedAt: string;
+    errorReason?: string;
+  }> {
+    const retrievedAt = new Date().toISOString();
+    const clean = username.trim().replace(/^@/, '');
+    if (!/^[a-zA-Z0-9._]{2,30}$/.test(clean) || RESERVED_INSTAGRAM_PATHS.has(clean.toLowerCase())) {
+      return {
+        found: false,
+        retrievedAt,
+        errorReason: `Invalid Instagram handle format (@${clean})`
+      };
+    }
+
+    const { accessToken, igBusinessAccountId } = this.resolveGraphCredentials(options);
+    if (!accessToken || !igBusinessAccountId) {
+      return {
+        found: false,
+        retrievedAt,
+        errorReason:
+          'Authorized Instagram Graph API credentials (INSTAGRAM_ACCESS_TOKEN / INSTAGRAM_BUSINESS_ACCOUNT_ID) are not configured'
+      };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
+    const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+      igBusinessAccountId
+    )}?fields=business_discovery.username(${encodeURIComponent(
+      clean
+    )}){followers_count,username,name}&access_token=${encodeURIComponent(accessToken)}`;
+
+    try {
+      const res = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      const payload: any = await res.json().catch(() => null);
+      if (!res.ok) {
+        const rawErr =
+          payload?.error?.message || `Instagram Graph API returned HTTP ${res.status}`;
+        return {
+          found: false,
+          retrievedAt,
+          errorReason: this.redactGraphSecret(`Instagram Graph API: ${rawErr}`, accessToken)
+        };
+      }
+
+      const rawCount = payload?.business_discovery?.followers_count;
+      if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0) {
+        return {
+          found: true,
+          followerCount: Math.round(rawCount),
+          source: 'Instagram Graph API (business_discovery)',
+          retrievedAt
+        };
+      }
+
+      return {
+        found: false,
+        retrievedAt,
+        errorReason: `Instagram Graph API business_discovery did not return followers_count for @${clean} (account may be personal or private)`
+      };
+    } catch (err: any) {
+      clearTimeout(timer);
+      const rawMsg =
+        err?.name === 'AbortError'
+          ? 'Instagram Graph API lookup timed out'
+          : err?.message || 'Instagram Graph API network failure';
+      return {
+        found: false,
+        retrievedAt,
+        errorReason: this.redactGraphSecret(rawMsg, accessToken)
+      };
+    }
+  }
+
+  /**
+   * Checks Instagram follower count & platform authenticity using:
+   * 1. Authorized Meta Instagram Graph API (`business_discovery`) when configured
+   * 2. Direct public Instagram.com check (handling login walls / SPA shells / 404 / 429 cleanly)
+   * Never bypasses authentication or fabricates follower counts.
    */
   public static async verifyInstagramPlatform(
     username: string,
-    options: { timeoutMs?: number } = {}
+    options: {
+      timeoutMs?: number;
+      graphCredentials?: { accessToken?: string; igBusinessAccountId?: string };
+    } = {}
   ): Promise<{
     status: InstagramPlatformStatus;
     checkedAt: string;
@@ -699,6 +824,29 @@ export class InstagramDiscoveryService {
       };
     }
 
+    let graphErrorReason: string | undefined;
+    if (this.isGraphApiConfigured(options.graphCredentials)) {
+      const graphRes = await this.fetchFollowerCountViaGraphApi(clean, {
+        timeoutMs: options.timeoutMs ?? 3000,
+        ...options.graphCredentials
+      });
+      if (graphRes.found && graphRes.followerCount !== undefined) {
+        return {
+          status: 'Platform Verified',
+          checkedAt,
+          details: `Meta Instagram Graph API (business_discovery) verified @${clean} (${graphRes.followerCount.toLocaleString()} followers)`,
+          followerCount: graphRes.followerCount,
+          followerStatus: 'RETRIEVED',
+          followerSource: graphRes.source || 'Instagram Graph API (business_discovery)',
+          followerRetrievedAt: graphRes.retrievedAt
+        };
+      }
+      graphErrorReason = graphRes.errorReason;
+    }
+
+    const withGraphContext = (baseReason: string): string =>
+      graphErrorReason ? `${graphErrorReason}; ${baseReason}` : baseReason;
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 2000);
 
@@ -722,7 +870,7 @@ export class InstagramDiscoveryService {
           details: `Instagram.com returned HTTP 404 for @${clean}`,
           followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
           followerRetrievedAt: checkedAt,
-          followerFailureReason: `Instagram returned HTTP 404 for @${clean}`
+          followerFailureReason: withGraphContext(`Instagram returned HTTP 404 for @${clean}`)
         };
       }
       if (res.status === 429) {
@@ -732,7 +880,9 @@ export class InstagramDiscoveryService {
           details: `Instagram.com returned HTTP 429 rate limit during platform check for @${clean}`,
           followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
           followerRetrievedAt: checkedAt,
-          followerFailureReason: 'Instagram rate-limited unauthenticated server request (HTTP 429)'
+          followerFailureReason: withGraphContext(
+            'Instagram rate-limited unauthenticated server request (HTTP 429)'
+          )
         };
       }
       if (res.status >= 300 && res.status < 400) {
@@ -744,9 +894,11 @@ export class InstagramDiscoveryService {
           details: `Instagram.com redirected HTTP ${res.status} (${isLogin ? 'accounts/login' : loc || 'redirect'}) without public profile metadata`,
           followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
           followerRetrievedAt: checkedAt,
-          followerFailureReason: isLogin
-            ? 'Instagram redirected to accounts/login auth wall without exposing public follower count'
-            : `Instagram redirected (HTTP ${res.status}) without exposing public follower count`
+          followerFailureReason: withGraphContext(
+            isLogin
+              ? 'Instagram redirected to accounts/login auth wall without exposing public follower count'
+              : `Instagram redirected (HTTP ${res.status}) without exposing public follower count`
+          )
         };
       }
       if (!res.ok) {
@@ -756,7 +908,9 @@ export class InstagramDiscoveryService {
           details: `Instagram.com returned HTTP ${res.status} ${res.statusText}`,
           followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
           followerRetrievedAt: checkedAt,
-          followerFailureReason: `Instagram returned HTTP ${res.status} ${res.statusText}`
+          followerFailureReason: withGraphContext(
+            `Instagram returned HTTP ${res.status} ${res.statusText}`
+          )
         };
       }
 
@@ -785,7 +939,7 @@ export class InstagramDiscoveryService {
           followerRetrievedAt: checkedAt,
           followerFailureReason: hasFollowers
             ? undefined
-            : 'Instagram profile metadata omitted numeric follower count'
+            : withGraphContext('Instagram profile metadata omitted numeric follower count')
         };
       }
 
@@ -799,7 +953,9 @@ export class InstagramDiscoveryService {
         followerRetrievedAt: checkedAt,
         followerFailureReason: hasFollowers
           ? undefined
-          : 'Instagram returned anonymous SPA shell without public follower metadata (auth wall)'
+          : withGraphContext(
+              'Instagram returned anonymous SPA shell without public follower metadata (auth wall)'
+            )
       };
     } catch (err: any) {
       clearTimeout(timer);
@@ -810,7 +966,7 @@ export class InstagramDiscoveryService {
         details: `Instagram.com check error: ${errMsg}`,
         followerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
         followerRetrievedAt: checkedAt,
-        followerFailureReason: `Instagram lookup failed: ${errMsg}`
+        followerFailureReason: withGraphContext(`Instagram lookup failed: ${errMsg}`)
       };
     }
   }

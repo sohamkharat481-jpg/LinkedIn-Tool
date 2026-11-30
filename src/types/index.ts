@@ -366,6 +366,13 @@ export interface LeadSearchReport {
   followerCountRetrieved: number;
   instagramFollowersUnavailable?: number;
   excludedByFollowerRange: number;
+  followerFilterActive?: boolean;
+  followerRangeMin?: number;
+  followerRangeMax?: number;
+  instagramFollowersWithinRange?: number;
+  instagramFollowersBelowMin?: number;
+  instagramFollowersAboveMax?: number;
+  instagramFollowersExcludedUnavailable?: number;
   finalQualifyingLeads: number;
   reconciled: boolean;
   reconciledSummaryMatchesDetailed?: boolean;
