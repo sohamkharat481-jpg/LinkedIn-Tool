@@ -55,6 +55,26 @@ const normalizeClientRow = (c: any) => {
     };
 };
 
+export const normalizeSearchRow = (row: any, clientNameMap?: Map<string, string>): SearchHistoryRecord => {
+    if (!row) return row;
+    const clientId = row.clientId || row.client_id || '';
+    const clientName = row.clientName || row.client_name || (clientId && clientNameMap?.get(clientId)) || 'Client';
+    return {
+        id: String(row.id || ''),
+        organizationId: row.organizationId || row.organization_id || '',
+        workspaceId: row.workspaceId || row.workspace_id || '',
+        clientId,
+        clientName,
+        searchDate: row.searchDate || row.created_at || new Date().toISOString(),
+        filters: row.filters || {},
+        candidatesFound: Number(row.candidatesFound ?? row.candidates_found ?? 0),
+        validLeads: Number(row.validLeads ?? row.valid_leads ?? 0),
+        duplicatesRemoved: Number(row.duplicatesRemoved ?? row.duplicates_removed ?? 0),
+        finalLeadCount: Number(row.finalLeadCount ?? row.final_lead_count ?? 0),
+        createdBy: row.createdBy || row.created_by_user_email || row.created_by || 'user'
+    };
+};
+
 /**
  * SCHEMA DEFINITIONS
  * These constants allow us to handle cases where the production database is missing newer enrichment columns.
@@ -1637,6 +1657,22 @@ dataRouter.get('/workspaces/:workspaceId/searches', async (req: Request, res: Re
     try {
         const dbClient = getRequestDbClient(req);
         if (dbClient) {
+            // Build client name lookup map for this workspace to resolve clientName
+            const clientNameMap = new Map<string, string>();
+            try {
+                const { data: clientsData } = await dbClient
+                    .from('clients')
+                    .select('id, name')
+                    .eq('workspace_id', workspaceId);
+                if (Array.isArray(clientsData)) {
+                    for (const c of clientsData) {
+                        if (c.id && c.name) clientNameMap.set(c.id, c.name);
+                    }
+                }
+            } catch {
+                // Non-critical: continue without clientName lookup if query fails
+            }
+
             let { data, error } = await dbClient
                 .from('lead_searches')
                 .select('*')
@@ -1654,7 +1690,8 @@ dataRouter.get('/workspaces/:workspaceId/searches', async (req: Request, res: Re
             }
 
             if (error) throw error;
-            return res.json({ searches: data || [] });
+            const normalized = (data || []).map((r: any) => normalizeSearchRow(r, clientNameMap));
+            return res.json({ searches: normalized });
         }
         if (process.env.NODE_ENV === 'test') {
             return res.json({ searches: dbService.getSearches(workspaceId) });
@@ -1671,21 +1708,97 @@ dataRouter.get('/workspaces/:workspaceId/searches', async (req: Request, res: Re
 
 dataRouter.post('/workspaces/:workspaceId/searches', async (req: Request, res: Response) => {
     const { workspaceId } = req.params;
-    const payload = req.body;
+    const payload = req.body || {};
     const auth = await verifyWorkspaceAccess(req, workspaceId);
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     const searchId = payload.searchId || payload.id;
+    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     try {
         const dbClient = getRequestDbClient(req);
         if (dbClient) {
-            const cleanSearchRecord = {
-                id: searchId || undefined,
+            // 1. Resolve a valid client_id for this workspace to satisfy FK constraint
+            let targetClientId = payload.clientId || payload.client_id || null;
+            let verifiedClientId: string | null = null;
+            let clientName = payload.clientName || payload.client_name || '';
+
+            if (targetClientId && UUID_REGEX.test(targetClientId)) {
+                try {
+                    const { data: clientExists } = await dbClient
+                        .from('clients')
+                        .select('id, name')
+                        .eq('id', targetClientId)
+                        .eq('workspace_id', workspaceId)
+                        .maybeSingle();
+                    if (clientExists?.id) {
+                        verifiedClientId = clientExists.id;
+                        if (!clientName && clientExists.name) clientName = clientExists.name;
+                    }
+                } catch {
+                    // Continue to fallback
+                }
+            }
+
+            // Fallback: If not found, select first client in workspace
+            if (!verifiedClientId) {
+                try {
+                    const { data: firstClient } = await dbClient
+                        .from('clients')
+                        .select('id, name')
+                        .eq('workspace_id', workspaceId)
+                        .order('created_at', { ascending: true })
+                        .limit(1)
+                        .maybeSingle();
+                    if (firstClient?.id) {
+                        verifiedClientId = firstClient.id;
+                        if (!clientName && firstClient.name) clientName = firstClient.name;
+                    }
+                } catch {
+                    // Continue
+                }
+            }
+
+            // Fallback: If still no client in workspace, provision a default client
+            if (!verifiedClientId) {
+                try {
+                    const { data: newClient } = await dbClient
+                        .from('clients')
+                        .insert({
+                            workspace_id: workspaceId,
+                            organization_id: auth.user?.organizationId && UUID_REGEX.test(auth.user.organizationId) ? auth.user.organizationId : undefined,
+                            name: clientName || 'Default Client',
+                            niche: 'B2B',
+                            notes: 'Default client provisioned for search recording'
+                        })
+                        .select('id, name')
+                        .maybeSingle();
+                    if (newClient?.id) {
+                        verifiedClientId = newClient.id;
+                        if (!clientName && newClient.name) clientName = newClient.name;
+                    }
+                } catch {
+                    // Continue
+                }
+            }
+
+            const cleanSearchRecord: Record<string, any> = {
                 workspace_id: workspaceId,
-                client_id: payload.clientId || payload.client_id || null,
-                filters: payload.filters || {}
+                client_id: verifiedClientId,
+                filters: payload.filters || {},
+                candidates_found: Number(payload.candidatesFound ?? payload.candidates_found ?? 0),
+                valid_leads: Number(payload.validLeads ?? payload.valid_leads ?? 0),
+                duplicates_removed: Number(payload.duplicatesRemoved ?? payload.duplicates_removed ?? 0),
+                final_lead_count: Number(payload.finalLeadCount ?? payload.final_lead_count ?? 0),
+                created_by_user_email: payload.createdBy || payload.created_by || payload.created_by_user_email || auth.user?.email || 'user'
             };
+
+            if (searchId && UUID_REGEX.test(searchId)) {
+                cleanSearchRecord.id = searchId;
+            }
+            if (auth.user?.organizationId && UUID_REGEX.test(auth.user.organizationId)) {
+                cleanSearchRecord.organization_id = auth.user.organizationId;
+            }
 
             let { data, error } = await dbClient
                 .from('lead_searches')
@@ -1694,22 +1807,32 @@ dataRouter.post('/workspaces/:workspaceId/searches', async (req: Request, res: R
                 .maybeSingle();
 
             if (error) {
-                const fallback = await dbClient
-                    .from('search_history')
-                    .insert({
-                        ...payload,
-                        id: searchId,
-                        organization_id: auth.user?.organizationId,
-                        workspace_id: workspaceId
-                    })
-                    .select()
-                    .maybeSingle();
-                data = fallback.data;
-                error = fallback.error;
+                // Secondary fallback attempt without organization_id if that was the mismatch
+                if (cleanSearchRecord.organization_id) {
+                    delete cleanSearchRecord.organization_id;
+                    const retry = await dbClient
+                        .from('lead_searches')
+                        .insert(cleanSearchRecord)
+                        .select()
+                        .maybeSingle();
+                    data = retry.data;
+                    error = retry.error;
+                }
             }
 
-            if (!error && data) return res.status(201).json({ search: data });
-            if (error) throw error;
+            if (error) {
+                logger.error('lead_searches insert error', { workspaceId, error: error.message });
+                throw error;
+            }
+
+            if (data) {
+                const clientMap = new Map<string, string>();
+                if (verifiedClientId && clientName) {
+                    clientMap.set(verifiedClientId, clientName);
+                }
+                const normalized = normalizeSearchRow(data, clientMap);
+                return res.status(201).json({ search: normalized });
+            }
         }
         if (process.env.NODE_ENV === 'test') {
             const record = dbService.saveSearchRecord(

@@ -79,12 +79,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Filter leads based on selected scope
   const targetLeads =
     scopeMode === 'client' && activeClient
-      ? allLeads.filter((l) => l.clientId === activeClient.id)
+      ? allLeads.filter((l) => (l.clientId || (l as any).client_id) === activeClient.id)
       : allLeads;
 
   const targetSearches =
     scopeMode === 'client' && activeClient
-      ? allSearches.filter((s) => s.clientId === activeClient.id)
+      ? allSearches.filter((s) => (s.clientId || (s as any).client_id) === activeClient.id)
       : allSearches;
 
   // Real Stats Calculations
@@ -503,13 +503,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="p-3.5 bg-gray-50 rounded-xl border border-gray-100">
               <p className="text-xs font-medium text-gray-500">Client Leads Collected</p>
               <p className="text-lg font-bold text-gray-900 mt-1">
-                {allLeads.filter((l) => l.clientId === activeClient.id).length} leads
+                {allLeads.filter((l) => (l.clientId || (l as any).client_id) === activeClient.id).length} leads
               </p>
             </div>
             <div className="p-3.5 bg-gray-50 rounded-xl border border-gray-100">
               <p className="text-xs font-medium text-gray-500">Searches Performed</p>
               <p className="text-lg font-bold text-gray-900 mt-1">
-                {allSearches.filter((s) => s.clientId === activeClient.id).length} searches
+                {allSearches.filter((s) => (s.clientId || (s as any).client_id) === activeClient.id).length} searches
               </p>
             </div>
             <div className="p-3.5 bg-gray-50 rounded-xl border border-gray-100">
@@ -610,26 +610,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 font-medium text-gray-700">
-                {recentSearches.map((s) => (
-                  <tr key={s.id} className="hover:bg-gray-50/60 transition-colors">
-                    <td className="py-3 px-4 font-semibold text-gray-900">{s.clientName}</td>
-                    <td className="py-3 px-4 text-gray-500">
-                      {new Date(s.searchDate).toLocaleDateString()}{' '}
-                      {new Date(s.searchDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </td>
-                    <td className="py-3 px-4 max-w-[200px] truncate">
-                      {s.filters?.jobTitles?.join(', ') || 'N/A'}
-                    </td>
-                    <td className="py-3 px-4">{s.filters?.country || 'N/A'}</td>
-                    <td className="py-3 px-4 text-center text-gray-500">{s.candidatesFound}</td>
-                    <td className="py-3 px-4 text-center text-amber-600 font-medium">-{s.duplicatesRemoved}</td>
-                    <td className="py-3 px-4 text-center">
-                      <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
-                        {s.finalLeadCount}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {recentSearches.map((s) => {
+                  const sDate = s.searchDate || (s as any).created_at;
+                  const cName = s.clientName || (s as any).client_name || activeClient?.name || 'Client';
+                  const cFound = s.candidatesFound ?? (s as any).candidates_found ?? 0;
+                  const dRemoved = s.duplicatesRemoved ?? (s as any).duplicates_removed ?? 0;
+                  const fCount = s.finalLeadCount ?? (s as any).final_lead_count ?? 0;
+                  return (
+                    <tr key={s.id} className="hover:bg-gray-50/60 transition-colors">
+                      <td className="py-3 px-4 font-semibold text-gray-900">{cName}</td>
+                      <td className="py-3 px-4 text-gray-500">
+                        {sDate ? new Date(sDate).toLocaleDateString() : 'N/A'}{' '}
+                        {sDate ? new Date(sDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                      </td>
+                      <td className="py-3 px-4 max-w-[200px] truncate">
+                        {s.filters?.jobTitles?.join(', ') || 'N/A'}
+                      </td>
+                      <td className="py-3 px-4">{s.filters?.country || 'N/A'}</td>
+                      <td className="py-3 px-4 text-center text-gray-500">{cFound}</td>
+                      <td className="py-3 px-4 text-center text-amber-600 font-medium">-{dRemoved}</td>
+                      <td className="py-3 px-4 text-center">
+                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
+                          {fCount}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
