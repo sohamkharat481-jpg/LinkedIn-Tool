@@ -1665,6 +1665,65 @@ test('27. Meta Graph API v26.0 validates both connected accounts (287 and 0 foll
   }
 });
 
+test('28. Graph API defaults to v26.0 when unset and uses 17841465081227107 as production default while keeping 17841476666328800 override support', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const prevToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const prevVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
+  const prevVercelEnv = process.env.VERCEL_ENV;
+
+  InstagramDiscoveryService.resetGraphDiagnostics();
+
+  try {
+    delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+    delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_VALID_TEST_TOKEN_SAMPLE';
+
+    // Non-production leaves Account ID unconfigured when unset
+    process.env.VERCEL_ENV = 'development';
+    const devDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(devDiag.apiVersion, 'v26.0');
+    assert.equal(devDiag.hasAccessToken, true);
+    assert.equal(devDiag.hasAccountId, false);
+    assert.equal(devDiag.configured, false);
+    assert.equal(devDiag.accountIdMasked, null);
+
+    // Production with valid token defaults Account ID to 17841465081227107 when unset
+    process.env.VERCEL_ENV = 'production';
+    const prodDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(prodDiag.apiVersion, 'v26.0');
+    assert.equal(prodDiag.hasAccessToken, true);
+    assert.equal(prodDiag.hasAccountId, true);
+    assert.equal(prodDiag.configured, true);
+    assert.equal(prodDiag.accountIdMasked, '1784***7107');
+
+    // Second test account (17841476666328800) overrides cleanly
+    const acct2OverrideDiag = InstagramDiscoveryService.getGraphApiDiagnostics({
+      igBusinessAccountId: '17841476666328800'
+    });
+    assert.equal(acct2OverrideDiag.configured, true);
+    assert.equal(acct2OverrideDiag.accountIdMasked, '1784***8800');
+
+    // Placeholder token never falls back to default production Account ID
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'PLACEHOLDER';
+    const placeholderProdDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(placeholderProdDiag.hasAccessToken, false);
+    assert.equal(placeholderProdDiag.hasAccountId, false);
+    assert.equal(placeholderProdDiag.configured, false);
+  } finally {
+    if (prevToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    if (prevVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevVersion;
+    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+    if (prevVercelEnv !== undefined) process.env.VERCEL_ENV = prevVercelEnv;
+    else delete process.env.VERCEL_ENV;
+    InstagramDiscoveryService.resetGraphDiagnostics();
+  }
+});
+
+
 
 
 

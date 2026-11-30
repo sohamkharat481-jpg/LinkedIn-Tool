@@ -43,9 +43,9 @@ This guide details how to deploy the **LinkedIn Lead Finder** full-stack applica
    - `SUPABASE_ANON_KEY`: `your-supabase-anon-key`
    - `SERPER_API_KEY`: `your-serper-api-key` (Serper.dev search provider - server-side only)
    - `LEADOCEAN_API_KEY`: `your-leadocean-api-key` (LeadOcean people search provider - server-side only)
-   - `INSTAGRAM_ACCESS_TOKEN`: Meta user access token for the fallback Instagram professional account (server-side only)
-   - `INSTAGRAM_USER_ID`: ID of that Instagram professional account (fallback)
-   - `INSTAGRAM_GRAPH_API_VERSION`: optional Graph API version; defaults to `v25.0`
+   - `INSTAGRAM_ACCESS_TOKEN`: Regenerated valid Meta user access token for the Instagram Business/Creator account (server-side only)
+   - `INSTAGRAM_BUSINESS_ACCOUNT_ID`: Numeric Instagram Business Account ID (default production account: `17841465081227107`; also supports testing `17841476666328800`)
+   - `INSTAGRAM_GRAPH_API_VERSION`: optional Graph API version; defaults to `v26.0`
    - `INSTAGRAM_TOKEN_ENCRYPTION_KEY`: 32-character AES-256-GCM secret key used to securely encrypt client Instagram tokens in Supabase
    - `META_APP_ID`: Meta Developer App ID for client-specific OAuth
    - `META_APP_SECRET`: Meta Developer App Secret for code exchange (server-side only)

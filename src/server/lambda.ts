@@ -14,6 +14,7 @@ if (process.env.SUPABASE_ANON_KEY?.startsWith('your-') || process.env.SUPABASE_A
 if (process.env.VITE_SUPABASE_ANON_KEY?.startsWith('your-') || process.env.VITE_SUPABASE_ANON_KEY?.includes('placeholder')) {
   delete process.env.VITE_SUPABASE_ANON_KEY;
 }
+let purgedIgPlaceholder = false;
 for (const igEnvKey of [
   'INSTAGRAM_ACCESS_TOKEN',
   'META_INSTAGRAM_ACCESS_TOKEN',
@@ -22,9 +23,13 @@ for (const igEnvKey of [
   'INSTAGRAM_USER_ID'
 ] as const) {
   const val = process.env[igEnvKey]?.trim();
-  if (val && /^(?:your[-_]|placeholder|changeme|replace[-_]|example[-_]|<.+>)/i.test(val)) {
+  if (val && /^(?:your[-_]|placeholder|changeme|replace[-_]|example[-_]|dummy[-_]|<.+>)/i.test(val)) {
     delete process.env[igEnvKey];
+    purgedIgPlaceholder = true;
   }
+}
+if (purgedIgPlaceholder && process.env.INSTAGRAM_GRAPH_API_VERSION?.trim() === 'v25.0') {
+  delete process.env.INSTAGRAM_GRAPH_API_VERSION;
 }
 
 import express from 'express';

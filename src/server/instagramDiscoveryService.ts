@@ -770,6 +770,8 @@ export class InstagramDiscoveryService {
     return false;
   }
 
+  private static readonly DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID = '17841465081227107';
+
   private static inspectGraphCredentials(override?: {
     accessToken?: string;
     igBusinessAccountId?: string;
@@ -793,10 +795,16 @@ export class InstagramDiscoveryService {
 
     const tokenPlaceholderDetected = Boolean(rawToken && this.isPlaceholderCredential(rawToken));
     const accountIdPlaceholderDetected = Boolean(rawAccountId && this.isPlaceholderCredential(rawAccountId));
+    const cleanToken = rawToken && !tokenPlaceholderDetected ? rawToken : undefined;
+    let cleanAccountId = rawAccountId && !accountIdPlaceholderDetected ? rawAccountId : undefined;
+
+    if (!cleanAccountId && cleanToken && process.env.VERCEL_ENV === 'production') {
+      cleanAccountId = this.DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID;
+    }
 
     return {
-      accessToken: rawToken && !tokenPlaceholderDetected ? rawToken : undefined,
-      igBusinessAccountId: rawAccountId && !accountIdPlaceholderDetected ? rawAccountId : undefined,
+      accessToken: cleanToken,
+      igBusinessAccountId: cleanAccountId,
       tokenPlaceholderDetected,
       accountIdPlaceholderDetected
     };
