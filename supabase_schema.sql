@@ -131,7 +131,6 @@ CREATE TABLE IF NOT EXISTS public.leads (
 -- 5. CLIENT LEADS TABLE (Junction table linking Leads to Clients with status & notes)
 CREATE TABLE IF NOT EXISTS public.client_leads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  organization_id UUID,
   workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
   client_id UUID NOT NULL REFERENCES public.clients(id) ON DELETE CASCADE,
   lead_id UUID NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
@@ -237,12 +236,10 @@ CREATE POLICY "Tenant isolation for workspaces" ON public.workspaces
   USING (
     owner_id = auth.uid()::text
     OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
-    OR organization_id IN (SELECT organization_id FROM public.users WHERE id = auth.uid()::text)
   )
   WITH CHECK (
     owner_id = auth.uid()::text
     OR id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
-    OR organization_id IN (SELECT organization_id FROM public.users WHERE id = auth.uid()::text)
   );
 
 -- 2. USERS POLICY
@@ -252,7 +249,6 @@ CREATE POLICY "Users can read self and workspace members" ON public.users
   USING (
     id = auth.uid()::text
     OR workspace_id IN (SELECT workspace_id FROM public.users WHERE id = auth.uid()::text)
-    OR organization_id IN (SELECT organization_id FROM public.users WHERE id = auth.uid()::text)
   );
 
 DROP POLICY IF EXISTS "Users can only update self within authorized workspace" ON public.users;

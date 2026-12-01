@@ -69,6 +69,12 @@ const CORE_REQUIRED_COLUMNS = new Set([
   'company_name',
   'profile_url'
 ]);
+const CORE_CLIENT_LEAD_COLUMNS = new Set([
+  'id',
+  'workspace_id',
+  'client_id',
+  'lead_id'
+]);
 
 const BAD_NAMES = new Set(['anonymous lead', 'unknown', 'n/a', 'na', 'unavailable', 'null', 'undefined']);
 
@@ -441,9 +447,6 @@ export function buildLeadDbRowPayload(
     active_evidence: firstNonEmpty(l.active_evidence, l.activeEvidence, existingRow.active_evidence)
   };
 
-  if (isUuid(options.organizationId || l.organization_id || l.organizationId || existingRow.organization_id)) {
-    payload.organization_id = options.organizationId || l.organization_id || l.organizationId || existingRow.organization_id;
-  }
   if (isUuid(options.clientId || l.client_id || l.clientId || existingRow.client_id)) {
     payload.client_id = options.clientId || l.client_id || l.clientId || existingRow.client_id;
   }
@@ -702,7 +705,7 @@ export async function saveQualifiedLeads(
     const failures: LeadPersistenceFailure[] = [];
 
     const executeUpsertWithColumnRetry = async (items: typeof toPersist) => {
-      for (let attempt = 0; attempt < 15; attempt++) {
+      for (let attempt = 0; attempt < 32; attempt++) {
         const payloads = items.map((item) =>
           buildLeadDbRowPayload(item.candidate.lead, workspaceId, {
             clientId,
@@ -783,44 +786,70 @@ export async function saveQualifiedLeads(
         if (row.lead_id && row.id) clIdByLeadId.set(String(row.lead_id), String(row.id));
       }
 
-      const clPayloads = persistedRows.map((row) => {
+      const strippedClientLeadColumns = new Set<string>();
+      const buildClientLeadPayload = (row: any): Record<string, any> => {
         const entry: Record<string, any> = {
           id: clIdByLeadId.get(String(row.id)) || crypto.randomUUID(),
           client_id: clientId,
           lead_id: row.id,
           workspace_id: workspaceId
         };
-        if (isUuid(options.organizationId)) entry.organization_id = options.organizationId;
-        if (isUuid(options.searchId)) entry.search_id = options.searchId;
+        if (isUuid(options.searchId) && !strippedClientLeadColumns.has('search_id')) {
+          entry.search_id = options.searchId;
+        }
         return entry;
-      });
+      };
 
-      const { error: clBulkErr } = await dbClient
-        .from('client_leads')
-        .upsert(clPayloads, { onConflict: 'client_id, lead_id' });
+      const executeClientLeadsUpsert = async (rows: any[]) => {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const clPayloads = rows.map(buildClientLeadPayload);
+          const { error } = await dbClient
+            .from('client_leads')
+            .upsert(clPayloads, { onConflict: 'client_id, lead_id' });
 
-      if (!clBulkErr) {
+          if (!error) {
+            return { error: null };
+          }
+
+          const missingCol = extractMissingColumnFromError(error.message);
+          if (
+            missingCol &&
+            !CORE_CLIENT_LEAD_COLUMNS.has(missingCol) &&
+            !strippedClientLeadColumns.has(missingCol)
+          ) {
+            logger.warn('[LeadPersistence] Stripping unmigrated client_leads column before retry', {
+              workspaceId,
+              missingCol,
+              error: error.message
+            });
+            strippedClientLeadColumns.add(missingCol);
+            continue;
+          }
+
+          return { error };
+        }
+        return { error: { message: 'Exceeded client_leads schema compatibility retry attempts' } };
+      };
+
+      const clBulkRes = await executeClientLeadsUpsert(persistedRows);
+
+      if (!clBulkRes.error) {
         confirmedRows = persistedRows;
       } else {
         logger.warn('[LeadPersistence] Bulk client_leads upsert failed; isolating rows', {
           workspaceId,
           clientId,
-          error: clBulkErr.message
+          error: clBulkRes.error.message
         });
-        for (let i = 0; i < persistedRows.length; i++) {
-          const row = persistedRows[i];
-          const singleClPayload = clPayloads[i];
-          const { error: singleClErr } = await dbClient
-            .from('client_leads')
-            .upsert(singleClPayload, { onConflict: 'client_id, lead_id' });
-
-          if (!singleClErr) {
+        for (const row of persistedRows) {
+          const singleClRes = await executeClientLeadsUpsert([row]);
+          if (!singleClRes.error) {
             confirmedRows.push(row);
           } else {
             failures.push({
               leadName: row.company_name || row.full_name || 'Unknown',
               profileUrl: row.profile_url,
-              error: `Failed to link lead to client in client_leads: ${singleClErr.message}`
+              error: `Failed to link lead to client in client_leads: ${singleClRes.error.message}`
             });
           }
         }

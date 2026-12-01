@@ -73,6 +73,7 @@ function buildQualifiedLead(overrides: Record<string, any> = {}) {
 function createMockSupabaseDbClient(options: {
   clients?: Array<{ id: string; workspace_id: string }>;
   missingColumns?: string[];
+  missingClientLeadsColumns?: string[];
   denyLeadsRlsForNames?: string[];
   denyAllLeadsRls?: boolean;
   denyClientLeadsRls?: boolean;
@@ -83,8 +84,10 @@ function createMockSupabaseDbClient(options: {
     client_leads: new Map<string, any>()
   };
   const missingCols = new Set(options.missingColumns || []);
+  const missingClCols = new Set(options.missingClientLeadsColumns || ['organization_id']);
   const denyNames = new Set((options.denyLeadsRlsForNames || []).map((n) => n.toLowerCase()));
   const capturedUpserts: any[] = [];
+  const capturedClientLeadUpserts: any[] = [];
 
   const from = (table: string) => {
     const filters: Array<(row: any) => boolean> = [];
@@ -130,8 +133,19 @@ function createMockSupabaseDbClient(options: {
           if (options.denyClientLeadsRls) {
             return { data: null, error: { message: 'new row violates row-level security policy for table "client_leads"' } };
           }
+          for (const row of upsertRows) {
+            for (const col of Object.keys(row)) {
+              if (missingClCols.has(col)) {
+                return {
+                  data: null,
+                  error: { message: `Could not find the '${col}' column of 'client_leads' in the schema cache` }
+                };
+              }
+            }
+          }
           const written: any[] = [];
           for (const row of upsertRows) {
+            capturedClientLeadUpserts.push({ ...row });
             const key = `${row.client_id}::${row.lead_id}`;
             const saved = { ...store.client_leads.get(key), ...row };
             store.client_leads.set(key, saved);
@@ -192,7 +206,8 @@ function createMockSupabaseDbClient(options: {
   return {
     client: { from } as any,
     store,
-    capturedUpserts
+    capturedUpserts,
+    capturedClientLeadUpserts
   };
 }
 
@@ -616,4 +631,145 @@ test('15. Google Sheets export includes ONLY saved, qualified, current-run works
   assert.equal(filtered.eligibleLeads.length, 1);
   assert.equal(filtered.eligibleLeads[0].id, 'uuid-saved-1');
   assert.equal(filtered.eligibleLeads[0].companyName, 'Saved Export Clinic');
+});
+
+test('16. Production schema parity: 3 qualified leads + 16 unmigrated leads cols link cleanly in client_leads without organization_id', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111130';
+  const clientId = '22222222-2222-4222-8222-222222222240';
+  const searchId = '33333333-3333-4333-8333-333333333350';
+  const orgId = '44444444-4444-4444-8444-444444444460';
+
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    missingClientLeadsColumns: ['organization_id'],
+    missingColumns: [
+      'organization_id',
+      'client_id',
+      'search_id',
+      'business_state',
+      'email_source_url',
+      'phone_verification_status',
+      'email_verification_status',
+      'website_verification_status',
+      'linkedin_verification_status',
+      'last_verified_at',
+      'instagram_profile_status',
+      'instagram_follower_status',
+      'instagram_followers',
+      'instagram_followers_source',
+      'instagram_followers_retrieved_at',
+      'instagram_follower_error_reason'
+    ]
+  });
+
+  const qualified = [1, 2, 3].map((n) =>
+    buildQualifiedLead({
+      companyName: `Prod Qualified Clinic ${n}`,
+      fullName: `Prod Qualified Clinic ${n}`,
+      businessState: 'MH',
+      emailSourceUrl: `https://prodclinic${n}.in/contact`,
+      phoneVerificationStatus: 'verified',
+      emailVerificationStatus: 'verified',
+      websiteVerificationStatus: 'verified',
+      linkedinVerificationStatus: 'unverified',
+      lastVerifiedAt: new Date().toISOString(),
+      instagramFollowers: 800 + n * 100
+    })
+  );
+  const unqualified = buildQualifiedLead({
+    companyName: 'Prod Unqualified Clinic',
+    businessEmail: undefined,
+    instagramFollowers: 1000
+  });
+
+  const res = await saveQualifiedLeads([...qualified, unqualified], 'user-prod', wsId, {
+    clientId,
+    searchId,
+    organizationId: orgId,
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000,
+    followerFilterActive: true,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.persistenceStatus, 'confirmed');
+  assert.equal(res.savedCount, 3);
+  assert.equal(res.unqualifiedRejected, 1);
+  assert.equal(res.dbInsertFailures, 0);
+  assert.equal(res.leads.length, 3);
+  assert.equal(mockDb.store.leads.size, 3);
+  assert.equal(mockDb.store.client_leads.size, 3);
+  for (const clUpsert of mockDb.capturedClientLeadUpserts) {
+    assert.equal('organization_id' in clUpsert, false, 'client_leads upsert must never include organization_id');
+    assert.equal(clUpsert.workspace_id, wsId);
+    assert.equal(clUpsert.client_id, clientId);
+    assert.equal(clUpsert.search_id, searchId);
+  }
+});
+
+test('17. client_leads linking failure returns explicit failure and never claims leads were saved', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111131';
+  const clientId = '22222222-2222-4222-8222-222222222241';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    denyClientLeadsRls: true
+  });
+
+  const leads = [1, 2, 3].map((n) => buildQualifiedLead({ companyName: `Denied Link Clinic ${n}` }));
+  const res = await saveQualifiedLeads(leads, 'user-prod', wsId, {
+    clientId,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(res.success, false);
+  assert.equal(res.persistenceStatus, 'failed');
+  assert.equal(res.savedCount, 0);
+  assert.equal(res.dbInsertFailures, 3);
+  assert.match(res.failures[0].error, /Failed to link lead to client in client_leads/i);
+});
+
+test('18. Orphaned leads in public.leads without client_leads link are recovered and linked cleanly on retry', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111132';
+  const clientId = '22222222-2222-4222-8222-222222222242';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }]
+  });
+
+  const existingLeadId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const lead = buildQualifiedLead({
+    companyName: 'Orphaned Earlier Run Clinic',
+    profileUrl: 'https://maps.google.com/?cid=orphan1',
+    businessWebsite: 'https://orphan1.in'
+  });
+
+  // Seed public.leads row with NO corresponding client_leads link (simulating prior failed client_leads step)
+  mockDb.store.leads.set(existingLeadId, {
+    id: existingLeadId,
+    workspace_id: wsId,
+    profile_url: lead.profileUrl,
+    company_name: lead.companyName,
+    full_name: lead.fullName,
+    current_job_title: lead.currentJobTitle,
+    business_website: lead.businessWebsite,
+    business_email: lead.businessEmail,
+    business_phone: lead.businessPhone
+  });
+
+  const res = await saveQualifiedLeads([lead], 'user-prod', wsId, {
+    clientId,
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000,
+    followerFilterActive: true,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.savedCount, 1);
+  assert.equal(res.duplicatesSkipped, 0);
+  assert.equal(mockDb.store.client_leads.size, 1);
+  assert.equal(res.leads[0].id, existingLeadId);
 });

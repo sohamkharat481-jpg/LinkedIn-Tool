@@ -169,7 +169,7 @@ dataRouter.post('/onboard', async (req: Request, res: Response) => {
                 .maybeSingle();
 
             if (!existingWs) {
-                const { data: newWs } = await supabase
+                let { data: newWs, error: newWsErr } = await supabase
                     .from('workspaces')
                     .insert({
                         id: wsId,
@@ -180,6 +180,20 @@ dataRouter.post('/onboard', async (req: Request, res: Response) => {
                     })
                     .select()
                     .single();
+
+                if (newWsErr && /organization_id|schema cache|column/i.test(newWsErr.message || '')) {
+                    const retryWs = await supabase
+                        .from('workspaces')
+                        .insert({
+                            id: wsId,
+                            owner_id: userId,
+                            name: 'Default Workspace',
+                            description: 'Your primary lead research workspace.'
+                        })
+                        .select()
+                        .single();
+                    newWs = retryWs.data;
+                }
 
                 if (newWs) {
                     workspace = {
@@ -410,10 +424,19 @@ dataRouter.get('/workspaces', async (req: Request, res: Response) => {
     try {
         const dbClient = getRequestDbClient(req);
         if (dbClient) {
-            const { data, error } = await dbClient
+            let { data, error } = await dbClient
                 .from('workspaces')
                 .select('*')
                 .or(`owner_id.eq.${userId},organization_id.eq.${userOrgId}`);
+
+            if (error && /organization_id|schema cache|column/i.test(error.message || '')) {
+                const retry = await dbClient
+                    .from('workspaces')
+                    .select('*')
+                    .eq('owner_id', userId);
+                data = retry.data;
+                error = retry.error;
+            }
 
             if (!error && Array.isArray(data) && data.length > 0) {
                 const workspaces = data.map((w: any) => ({
@@ -461,7 +484,7 @@ dataRouter.post('/workspaces', async (req: Request, res: Response) => {
     try {
         const dbClient = getRequestDbClient(req);
         if (dbClient) {
-            const { data, error } = await dbClient
+            let { data, error } = await dbClient
                 .from('workspaces')
                 .insert({
                     organization_id: userOrgId,
@@ -471,6 +494,20 @@ dataRouter.post('/workspaces', async (req: Request, res: Response) => {
                 })
                 .select()
                 .single();
+
+            if (error && /organization_id|schema cache|column/i.test(error.message || '')) {
+                const retry = await dbClient
+                    .from('workspaces')
+                    .insert({
+                        owner_id: userId,
+                        name: name.trim(),
+                        description: description || ''
+                    })
+                    .select()
+                    .single();
+                data = retry.data;
+                error = retry.error;
+            }
 
             if (!error && data) {
                 return res.status(201).json({
@@ -1571,7 +1608,6 @@ dataRouter.post('/workspaces/:workspaceId/searches', async (req: Request, res: R
                         .from('clients')
                         .insert({
                             workspace_id: workspaceId,
-                            organization_id: auth.user?.organizationId && UUID_REGEX.test(auth.user.organizationId) ? auth.user.organizationId : undefined,
                             name: clientName || 'Default Client',
                             niche: 'B2B',
                             notes: 'Default client provisioned for search recording'

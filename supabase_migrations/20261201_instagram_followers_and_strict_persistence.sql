@@ -6,7 +6,6 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'leads') THEN
         ALTER TABLE public.leads
-            ADD COLUMN IF NOT EXISTS organization_id UUID,
             ADD COLUMN IF NOT EXISTS client_id UUID REFERENCES public.clients(id) ON DELETE SET NULL,
             ADD COLUMN IF NOT EXISTS search_id UUID REFERENCES public.lead_searches(id) ON DELETE SET NULL,
             ADD COLUMN IF NOT EXISTS business_state TEXT,
@@ -31,7 +30,7 @@ CREATE INDEX IF NOT EXISTS idx_leads_workspace_email ON public.leads(workspace_i
 CREATE INDEX IF NOT EXISTS idx_leads_workspace_ig_followers ON public.leads(workspace_id, instagram_followers);
 CREATE INDEX IF NOT EXISTS idx_client_leads_workspace_client ON public.client_leads(workspace_id, client_id);
 
--- Helper function (non-recursive SECURITY DEFINER) to check workspace authorization cleanly
+-- Helper function (non-recursive SECURITY DEFINER) using canonical workspace ownership
 CREATE OR REPLACE FUNCTION public.user_has_workspace_access(target_workspace_id UUID)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -49,14 +48,6 @@ AS $$
           SELECT 1 FROM public.users u
           WHERE u.id = auth.uid()::text
             AND u.workspace_id = w.id
-        )
-        OR (
-          w.organization_id IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM public.team_members tm
-            WHERE tm.organization_id = w.organization_id
-              AND tm.user_id = auth.uid()::text
-          )
         )
       )
   );
@@ -129,3 +120,6 @@ CREATE POLICY "Tenant isolation for lead_searches" ON public.lead_searches
   FOR ALL
   USING (public.user_has_workspace_access(workspace_id))
   WITH CHECK (public.user_has_workspace_access(workspace_id));
+
+-- Refresh PostgREST schema cache
+NOTIFY pgrst, 'reload schema';
