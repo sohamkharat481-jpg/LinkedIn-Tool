@@ -689,16 +689,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {(() => {
           const activeIg = igValidationResult || igGraphDiag;
           const status = activeIg?.connectionStatus || 'Checking...';
-          const isConnected =
+          const isBusinessDiscoveryConnected =
             status === 'Connected' &&
             Boolean(activeIg?.authenticated) &&
-            Boolean(
-              igValidationResult
-                ? igValidationResult.followerCountReturned
-                : igGraphDiag?.lastFollowerCountReturned
-            );
+            (activeIg?.endpointHost === 'graph.instagram.com'
+              ? Boolean(
+                  igValidationResult
+                    ? igValidationResult.followerCountReturned
+                    : igGraphDiag?.lastFollowerCountReturned
+                )
+              : Boolean(activeIg?.businessDiscoveryAccessible));
 
-          const statusColor = isConnected
+          const statusColor = isBusinessDiscoveryConnected
             ? 'text-emerald-400'
             : status === 'Not Tested' || status === 'Not Configured'
             ? 'text-amber-400'
@@ -708,6 +710,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             igValidationResult?.errorMessage || igGraphDiag?.lastError || null;
           const activeAccountProfile =
             igValidationResult?.accountProfile || igGraphDiag?.lastAccountProfile || null;
+          const activePermDiag =
+            igValidationResult?.permissionDiagnostics || igGraphDiag?.permissionDiagnostics || null;
+          const activePageAssoc =
+            igValidationResult?.pageAssociation || igGraphDiag?.pageAssociation || null;
+          const activeReqDiag =
+            igValidationResult?.requestDiagnostic || igGraphDiag?.lastRequestDiagnostic || null;
+          const activeDiagnosisSummary =
+            igValidationResult?.diagnosisSummary || igGraphDiag?.diagnosisSummary || null;
           const runtimeStats = igGraphDiag?.runtimeStats;
 
           return (
@@ -749,9 +759,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-                  <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
+                  <p className="text-[10px] uppercase font-bold text-slate-400">Business Discovery</p>
                   <p className={`text-xs font-bold mt-1 ${statusColor}`}>
-                    {isConnected ? 'Connected' : status === 'Connected' ? 'Not Tested' : status}
+                    {isBusinessDiscoveryConnected
+                      ? 'Connected'
+                      : status === 'Connected'
+                      ? 'Not Verified'
+                      : status}
                   </p>
                 </div>
 
@@ -788,7 +802,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="font-mono font-bold text-rose-400">{runtimeStats.authFailures}</span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[10px] uppercase">Graph Host</span>
+                    <span className="text-slate-400 block text-[10px] uppercase">Auth Model / Host</span>
                     <span className="font-mono text-blue-300 truncate block">
                       {activeIg?.endpointHost || 'graph.facebook.com'}
                     </span>
@@ -796,20 +810,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
-              {errorText && (
-                <div className="p-3 bg-rose-950/70 border border-rose-700/70 rounded-xl text-xs text-rose-200 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold text-rose-100">Meta Graph API Error</p>
-                    <p className="mt-0.5 font-mono text-[11px] break-all">{errorText}</p>
-                  </div>
-                </div>
-              )}
-
               {activeAccountProfile?.username && activeIg?.authenticated && (
                 <div className="p-3 bg-emerald-950/50 border border-emerald-700/60 rounded-xl text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    Connected IG Account:{' '}
+                    Connected IG Account (Profile Verified):{' '}
                     <span className="font-bold text-white">@{activeAccountProfile.username}</span>
                     {activeAccountProfile.name ? ` (${activeAccountProfile.name})` : ''}
                     {activeAccountProfile.followersCount !== undefined
@@ -820,9 +824,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="font-mono text-[11px] text-emerald-300">
                       {igValidationResult.businessDiscoveryAccessible
                         ? `Business Discovery OK · ${igValidationResult.durationMs}ms`
-                        : `${igValidationResult.durationMs}ms`}
+                        : `External Business Discovery: ${igValidationResult.businessDiscoveryStatus || igValidationResult.connectionStatus} · ${igValidationResult.durationMs}ms`}
                     </span>
                   )}
+                </div>
+              )}
+
+              {(activePermDiag || activePageAssoc) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  {activePermDiag && (
+                    <div className="bg-slate-800/60 border border-slate-700/80 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          Granted Token Permissions (/me/permissions)
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                            activePermDiag.allRequiredGranted === true
+                              ? 'bg-emerald-900/60 text-emerald-300'
+                              : activePermDiag.allRequiredGranted === false
+                              ? 'bg-rose-900/60 text-rose-300'
+                              : 'bg-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {activePermDiag.allRequiredGranted === true
+                            ? 'Required Scopes Granted'
+                            : activePermDiag.allRequiredGranted === false
+                            ? 'Missing Scopes'
+                            : 'Check Unavailable'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 font-mono break-all">
+                        Granted:{' '}
+                        {activePermDiag.grantedPermissions.length > 0
+                          ? activePermDiag.grantedPermissions.join(', ')
+                          : 'none'}
+                      </p>
+                      {activePermDiag.missingRequiredPermissions.length > 0 && (
+                        <p className="text-[11px] text-rose-300 font-mono">
+                          Missing Required: {activePermDiag.missingRequiredPermissions.join(', ')}
+                        </p>
+                      )}
+                      {activePermDiag.checkError && (
+                        <p className="text-[11px] text-amber-300 font-mono break-all">
+                          {activePermDiag.checkError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {activePageAssoc && (
+                    <div className="bg-slate-800/60 border border-slate-700/80 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          Facebook Page Association (/me/accounts)
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                            activePageAssoc.status === 'Linked'
+                              ? 'bg-emerald-900/60 text-emerald-300'
+                              : activePageAssoc.status === 'Not Linked'
+                              ? 'bg-rose-900/60 text-rose-300'
+                              : 'bg-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {activePageAssoc.status}
+                        </span>
+                      </div>
+                      {activePageAssoc.pages.length > 0 ? (
+                        <ul className="space-y-1 text-[11px] text-slate-300 font-mono">
+                          {activePageAssoc.pages.map((p, idx) => (
+                            <li key={`${p.pageIdMasked}-${idx}`}>
+                              {p.pageName} ({p.pageIdMasked}) →{' '}
+                              {p.igUsername ? `@${p.igUsername} (${p.igBusinessAccountIdMasked})` : 'No IG linked'}
+                              {p.matchesTarget ? ' [Matched]' : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          {activePageAssoc.checkError || 'No Facebook Pages returned by /me/accounts.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(errorText || activeReqDiag || activeDiagnosisSummary) && (
+                <div className="p-3 bg-rose-950/70 border border-rose-700/70 rounded-xl text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-bold text-rose-100">Meta Graph API Error</p>
+                    {errorText && <p className="font-mono text-[11px] break-all">{errorText}</p>}
+                    {activeReqDiag && (
+                      <div className="font-mono text-[11px] text-rose-300/90 space-y-0.5 pt-1 border-t border-rose-800/60 break-all">
+                        <p>Endpoint: {activeReqDiag.endpoint}</p>
+                        <p>Fields: {activeReqDiag.requestedFields}</p>
+                        <p>
+                          HTTP: {activeReqDiag.httpStatus ?? 'N/A'} · Code: {activeReqDiag.errorCode ?? 'N/A'} ·
+                          Subcode: {activeReqDiag.errorSubcode ?? 'N/A'} · fbtrace_id:{' '}
+                          {activeReqDiag.fbtraceId ?? 'N/A'}
+                        </p>
+                      </div>
+                    )}
+                    {activeDiagnosisSummary && (
+                      <p className="text-[11px] text-amber-200 pt-1">{activeDiagnosisSummary}</p>
+                    )}
+                  </div>
                 </div>
               )}
             </>

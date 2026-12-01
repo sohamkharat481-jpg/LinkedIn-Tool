@@ -1723,6 +1723,195 @@ test('28. Graph API defaults to v26.0 when unset and uses 17841465081227107 as p
   }
 });
 
+test('29. Business Discovery #10 forensic diagnostics inspect /me/permissions, /me/accounts, fbtrace_id, and never mark Business Discovery Connected on connected-account profile success alone', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const prevToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+  const prevAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  const prevVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
+  const originalFetch = globalThis.fetch;
+
+  InstagramDiscoveryService.resetGraphDiagnostics();
+  delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+
+  try {
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_SECRET_PERM_TEST_TOKEN';
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
+
+    // Case A: Missing pages_read_engagement on /me/permissions + Page linked + #10 on business_discovery
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      if (urlStr.includes('/v26.0/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
+        return new Response(
+          JSON.stringify({
+            id: '17841465081227107',
+            username: 'itz.lucifer_3080',
+            name: 'Soham Kharat',
+            followers_count: 287
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('/v26.0/me/permissions')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: 'instagram_basic', status: 'granted' },
+              { permission: 'pages_show_list', status: 'granted' },
+              { permission: 'pages_read_engagement', status: 'declined' }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('/v26.0/me/accounts')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '100099988877766',
+                name: 'Soham Studio Page',
+                instagram_business_account: {
+                  id: '17841465081227107',
+                  username: 'itz.lucifer_3080'
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('business_discovery.username(')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: '(#10) Application does not have permission for this action',
+              type: 'OAuthException',
+              code: 10,
+              error_subcode: 2108006,
+              fbtrace_id: 'A_TRACE_CODE_10_XYZ'
+            }
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    // Even when testing the connected account's own username, business_discovery #10 must NOT report Connected
+    const selfDiscoveryBlocked = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: 'itz.lucifer_3080'
+    });
+    assert.equal(selfDiscoveryBlocked.connectedAccountVerified, true);
+    assert.equal(selfDiscoveryBlocked.accountProfile?.username, 'itz.lucifer_3080');
+    assert.equal(selfDiscoveryBlocked.accountProfile?.followersCount, 287);
+    assert.equal(selfDiscoveryBlocked.businessDiscoveryTested, true);
+    assert.equal(selfDiscoveryBlocked.businessDiscoveryAccessible, false);
+    assert.equal(selfDiscoveryBlocked.connectionStatus, 'Permission Error');
+    assert.equal(selfDiscoveryBlocked.businessDiscoveryStatus, 'Permission Error');
+    assert.equal(selfDiscoveryBlocked.followerCountReturned, false);
+    assert.equal(selfDiscoveryBlocked.followerCount, null);
+    assert.equal(selfDiscoveryBlocked.errorCode, 10);
+    assert.equal(selfDiscoveryBlocked.errorSubcode, 2108006);
+    assert.equal(selfDiscoveryBlocked.fbtraceId, 'A_TRACE_CODE_10_XYZ');
+    assert.equal(
+      selfDiscoveryBlocked.requestDiagnostic?.endpoint.includes('access_token'),
+      false,
+      'Sanitized failing endpoint must never include access_token'
+    );
+    assert.ok(selfDiscoveryBlocked.requestDiagnostic?.requestedFields.includes('business_discovery.username(itz.lucifer_3080)'));
+    assert.equal(selfDiscoveryBlocked.permissionDiagnostics?.allRequiredGranted, false);
+    assert.deepEqual(selfDiscoveryBlocked.permissionDiagnostics?.missingRequiredPermissions, ['pages_read_engagement']);
+    assert.equal(selfDiscoveryBlocked.pageAssociation?.status, 'Linked');
+    assert.equal(selfDiscoveryBlocked.pageAssociation?.matchedTargetAccount, true);
+    assert.match(selfDiscoveryBlocked.diagnosisSummary || '', /Missing required Facebook Login permission\(s\) on token: pages_read_engagement/i);
+    assert.equal(JSON.stringify(selfDiscoveryBlocked).includes('EAAG_SECRET_PERM_TEST_TOKEN'), false);
+
+    // Case B: All Facebook Login scopes granted, yet Meta returns #10 -> identifies App Access Tier / App Review Advanced Access
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      if (urlStr.includes('/v26.0/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
+        return new Response(
+          JSON.stringify({
+            id: '17841465081227107',
+            username: 'itz.lucifer_3080',
+            followers_count: 287
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('/v26.0/me/permissions')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { permission: 'instagram_basic', status: 'granted' },
+              { permission: 'pages_show_list', status: 'granted' },
+              { permission: 'pages_read_engagement', status: 'granted' }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('/v26.0/me/accounts')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '100099988877766',
+                name: 'Soham Studio Page',
+                instagram_business_account: {
+                  id: '17841465081227107',
+                  username: 'itz.lucifer_3080'
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('business_discovery.username(instagram)')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: '(#10) Application does not have permission for this action',
+              type: 'OAuthException',
+              code: 10,
+              fbtrace_id: 'A_TRACE_TIER_10_ABC'
+            }
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const tierBlocked = await InstagramDiscoveryService.validateGraphApiToken({
+      testUsername: 'instagram'
+    });
+    assert.equal(tierBlocked.connectedAccountVerified, true);
+    assert.equal(tierBlocked.businessDiscoveryAccessible, false);
+    assert.equal(tierBlocked.connectionStatus, 'Permission Error');
+    assert.equal(tierBlocked.permissionDiagnostics?.allRequiredGranted, true);
+    assert.match(tierBlocked.diagnosisSummary || '', /Standard Access|Advanced Access/i);
+
+    const postDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    assert.equal(postDiag.connectedAccountVerified, true);
+    assert.equal(postDiag.businessDiscoveryAccessible, false);
+    assert.equal(postDiag.lastFbtraceId, 'A_TRACE_TIER_10_ABC');
+    assert.equal(postDiag.permissionDiagnostics?.allRequiredGranted, true);
+    assert.equal(postDiag.pageAssociation?.status, 'Linked');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevToken;
+    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
+    if (prevAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevAccountId;
+    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
+    if (prevVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevVersion;
+    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
+    InstagramDiscoveryService.resetGraphDiagnostics();
+  }
+});
+
+
 
 
 

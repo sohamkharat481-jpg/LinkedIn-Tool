@@ -520,6 +520,51 @@ export interface InstagramGraphRuntimeStats {
   rateLimits: number;
 }
 
+export type InstagramGraphAuthModel =
+  | 'Facebook Login (graph.facebook.com)'
+  | 'Instagram Login (graph.instagram.com)';
+
+export interface InstagramGraphRequestDiagnostic {
+  endpoint: string;
+  requestedFields: string;
+  httpStatus: number | null;
+  errorType: string | null;
+  errorCode: number | null;
+  errorSubcode: number | null;
+  fbtraceId: string | null;
+  errorMessage: string | null;
+  occurredAt: string;
+}
+
+export interface InstagramGraphPermissionDiagnostics {
+  authModel: InstagramGraphAuthModel;
+  checked: boolean;
+  endpoint: string;
+  grantedPermissions: string[];
+  declinedPermissions: string[];
+  requiredPermissions: string[];
+  missingRequiredPermissions: string[];
+  allRequiredGranted: boolean | null;
+  checkError: string | null;
+}
+
+export interface InstagramGraphLinkedPageInfo {
+  pageIdMasked: string;
+  pageName: string;
+  igBusinessAccountIdMasked: string | null;
+  igUsername: string | null;
+  matchesTarget: boolean;
+}
+
+export interface InstagramGraphPageAssociation {
+  checked: boolean;
+  endpoint: string;
+  status: 'Linked' | 'Not Linked' | 'Unavailable' | 'Not Applicable';
+  matchedTargetAccount: boolean;
+  pages: InstagramGraphLinkedPageInfo[];
+  checkError: string | null;
+}
+
 export interface InstagramGraphDiagnostics {
   configured: boolean;
   hasAccessToken: boolean;
@@ -528,11 +573,17 @@ export interface InstagramGraphDiagnostics {
   accountIdMasked: string | null;
   apiVersion: string;
   endpointHost?: 'graph.facebook.com' | 'graph.instagram.com';
+  authModel?: InstagramGraphAuthModel;
   connectionStatus: InstagramGraphConnectionStatus;
+  connectedAccountVerified?: boolean;
+  businessDiscoveryStatus?: InstagramGraphConnectionStatus;
+  businessDiscoveryAccessible?: boolean;
   authenticated: boolean | null;
   lastCheckedAt: string | null;
   lastError: string | null;
   lastErrorCode: number | null;
+  lastErrorSubcode?: number | null;
+  lastFbtraceId?: string | null;
   lastTestedUsername: string | null;
   lastFollowerCountReturned: boolean | null;
   lastFollowerCount: number | null;
@@ -542,6 +593,10 @@ export interface InstagramGraphDiagnostics {
     name?: string;
     followersCount?: number;
   } | null;
+  lastRequestDiagnostic?: InstagramGraphRequestDiagnostic | null;
+  permissionDiagnostics?: InstagramGraphPermissionDiagnostics | null;
+  pageAssociation?: InstagramGraphPageAssociation | null;
+  diagnosisSummary?: string | null;
   runtimeStats?: InstagramGraphRuntimeStats;
 }
 
@@ -553,7 +608,10 @@ export interface InstagramGraphValidationResult {
   accountIdMasked: string | null;
   apiVersion: string;
   endpointHost?: 'graph.facebook.com' | 'graph.instagram.com';
+  authModel?: InstagramGraphAuthModel;
   connectionStatus: Exclude<InstagramGraphConnectionStatus, 'Not Tested'>;
+  connectedAccountVerified?: boolean;
+  businessDiscoveryStatus?: Exclude<InstagramGraphConnectionStatus, 'Not Tested'>;
   authenticated: boolean;
   accountProfile?: {
     id?: string;
@@ -569,8 +627,14 @@ export interface InstagramGraphValidationResult {
   errorCategory?: InstagramFollowerErrorCategory;
   errorCode?: number | null;
   errorSubcode?: number | null;
+  fbtraceId?: string | null;
   errorMessage: string | null;
+  requestDiagnostic?: InstagramGraphRequestDiagnostic | null;
+  permissionDiagnostics?: InstagramGraphPermissionDiagnostics | null;
+  pageAssociation?: InstagramGraphPageAssociation | null;
+  diagnosisSummary?: string | null;
   checkedAt: string;
   durationMs: number;
 }
+
 
