@@ -420,12 +420,16 @@ export interface PerLeadEnrichmentDiagnostic {
   emailExtractionStatus: string;
   extractedEmail?: string;
   emailSourceUrl?: string;
+  instagramUsername?: string;
   instagramProfileUrl?: string;
   instagramDiscoveryStatus: InstagramProfileStatus;
   followerCount?: number;
   followerExtractionStatus: InstagramFollowerStatus;
   followerFailureReason?: string;
   followerErrorCategory?: InstagramFollowerErrorCategory;
+  followerRange?: { min?: number; max?: number };
+  followerFilteringDecision?: 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable' | 'Unrestricted';
+  followerSource?: string;
   finalQualificationStatus: 'QUALIFIED' | 'EXCLUDED';
   exactRejectionReason: string | null;
   secondaryIssues?: string[];

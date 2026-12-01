@@ -237,6 +237,54 @@ export function isFollowerFilterActive(filters?: LeadFilter): boolean {
 }
 
 /**
+ * Safely extracts a clean Instagram username from a raw handle string or profile URL.
+ */
+export function extractInstagramUsername(rawUsername?: string, profileUrl?: string): string | undefined {
+  if (rawUsername && rawUsername.trim()) {
+    const clean = rawUsername.trim().replace(/^@/, '').replace(/\/$/, '');
+    if (clean && !['n/a', 'na', 'null', 'undefined', 'none'].includes(clean.toLowerCase())) {
+      return clean;
+    }
+  }
+  if (profileUrl && profileUrl.trim()) {
+    try {
+      const match = profileUrl.trim().match(/instagram\.com\/([a-zA-Z0-9._]{1,30})/i);
+      if (match && match[1] && !['p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'developer'].includes(match[1].toLowerCase())) {
+        return match[1];
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Computes the filtering decision for an Instagram follower count given the requested range.
+ * Distinguishes verified counts (Within Range / Below Range / Above Range) from Unavailable counts.
+ */
+export function computeFollowerFilteringDecision(
+  followerCount: number | undefined,
+  filterActive: boolean,
+  rangeMin?: number,
+  rangeMax?: number
+): 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable' | 'Unrestricted' {
+  if (followerCount === undefined || followerCount === null || Number.isNaN(followerCount)) {
+    return 'Unavailable';
+  }
+  if (!filterActive) {
+    return 'Unrestricted';
+  }
+  if (rangeMin !== undefined && followerCount < rangeMin) {
+    return 'Below Range';
+  }
+  if (rangeMax !== undefined && followerCount > rangeMax) {
+    return 'Above Range';
+  }
+  return 'Within Range';
+}
+
+/**
  * Validates whether a lead's Instagram follower count matches the requested filter range.
  * Throws an error if minimum > maximum or bounds are negative.
  * Excludes leads with unavailable follower counts when filter is active.
@@ -397,6 +445,26 @@ export function filterAndDeduplicateLeads(
         ? 'NOT_FOUND_ON_INSPECTED_PAGES'
         : 'NOT_CHECKED');
 
+    const instagramUsername = extractInstagramUsername(rawLead.instagramUsername, rawLead.instagramProfileUrl);
+    const instagramProfileUrl =
+      rawLead.instagramProfileUrl ||
+      (instagramUsername ? `https://www.instagram.com/${instagramUsername}/` : undefined);
+
+    let followerFilteringDecision: 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable' | 'Unrestricted' | undefined;
+    if (isFollowerActive) {
+      if (followers === undefined || Number.isNaN(followers)) {
+        followerFilteringDecision = 'Unavailable';
+      } else if (followers < minFollowers) {
+        followerFilteringDecision = 'Below Range';
+      } else if (followers > maxFollowers) {
+        followerFilteringDecision = 'Above Range';
+      } else {
+        followerFilteringDecision = 'Within Range';
+      }
+    } else {
+      followerFilteringDecision = followers !== undefined ? 'Within Range' : 'Unavailable';
+    }
+
     return {
       businessName: rawLead.companyName || rawLead.fullName || 'Unknown Business',
       website,
@@ -404,9 +472,8 @@ export function filterAndDeduplicateLeads(
       emailExtractionStatus,
       extractedEmail,
       emailSourceUrl: rawLead.emailSourceUrl,
-      instagramProfileUrl:
-        rawLead.instagramProfileUrl ||
-        (rawLead.instagramUsername ? `https://www.instagram.com/${rawLead.instagramUsername}/` : undefined),
+      instagramUsername,
+      instagramProfileUrl,
       instagramDiscoveryStatus,
       followerCount: followers,
       followerExtractionStatus,
@@ -419,6 +486,9 @@ export function filterAndDeduplicateLeads(
         followers !== undefined
           ? undefined
           : rawLead.instagramFollowerErrorCategory,
+      followerRange: isFollowerActive ? { min: minFollowers, max: maxFollowers } : undefined,
+      followerFilteringDecision,
+      followerSource: rawLead.instagramFollowersSource || (followers !== undefined ? 'Instagram Graph API (business_discovery)' : undefined),
       finalQualificationStatus: 'QUALIFIED',
       exactRejectionReason: null,
       durationMs: rawLead.enrichmentDurationMs
@@ -495,6 +565,7 @@ export function filterAndDeduplicateLeads(
         exclusionBreakdown.instagramFollowersUnavailable++;
         diag.finalQualificationStatus = 'EXCLUDED';
         diag.exactRejectionReason = 'instagramFollowersUnavailable';
+        diag.followerFilteringDecision = 'Unavailable';
         continue;
       }
 
@@ -502,6 +573,7 @@ export function filterAndDeduplicateLeads(
         exclusionBreakdown.instagramFollowersBelowMin++;
         diag.finalQualificationStatus = 'EXCLUDED';
         diag.exactRejectionReason = 'instagramFollowersBelowMin';
+        diag.followerFilteringDecision = 'Below Range';
         continue;
       }
 
@@ -509,8 +581,11 @@ export function filterAndDeduplicateLeads(
         exclusionBreakdown.instagramFollowersAboveMax++;
         diag.finalQualificationStatus = 'EXCLUDED';
         diag.exactRejectionReason = 'instagramFollowersAboveMax';
+        diag.followerFilteringDecision = 'Above Range';
         continue;
       }
+
+      diag.followerFilteringDecision = 'Within Range';
     }
 
     qualifyingBeforeDedupe.push({ lead: rawLead, origIdx: idx });

@@ -13,9 +13,10 @@ import {
   PerLeadEnrichmentDiagnostic,
   PipelineStageTrace
 } from '../types';
-import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp, Instagram, ExternalLink, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { apiUrl } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
+import { extractInstagramUsername, computeFollowerFilteringDecision } from '../services/deduplication';
 
 interface LeadFinderViewProps {
   clients: Client[];
@@ -205,6 +206,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [showDeveloperDiagnostics, setShowDeveloperDiagnostics] = useState(false);
+  const [showInstagramVerification, setShowInstagramVerification] = useState(true);
+  const [igFollowerSortOrder, setIgFollowerSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [igDecisionFilter, setIgDecisionFilter] = useState<'ALL' | 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable'>('ALL');
 
   // Tag helper functions
   const handleAddJobTitle = (titleToAdd: string) => {
@@ -1649,7 +1653,387 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               );
             })()}
 
-            {/* 2. Detailed Exclusion Diagnostics & Mathematical Reconciliation */}
+            {/* 2. Instagram Follower Verification */}
+            {(() => {
+              const perLead = searchResultSummary.perLeadDiagnostics || [];
+              const discoveredIgProfiles = perLead.filter((row) => {
+                const hasHandle = Boolean(row.instagramUsername && row.instagramUsername.trim());
+                const hasUrl = Boolean(row.instagramProfileUrl && row.instagramProfileUrl.trim());
+                const statusFound = row.instagramDiscoveryStatus === 'PROFILE_FOUND';
+                const hasCount = row.followerCount !== undefined && row.followerCount !== null;
+                return hasHandle || hasUrl || statusFound || hasCount;
+              });
+
+              if (
+                discoveredIgProfiles.length === 0 &&
+                !searchResultSummary.searchReport?.followerFilterActive &&
+                !(searchResultSummary.searchReport?.instagramProfileFound && searchResultSummary.searchReport.instagramProfileFound > 0)
+              ) {
+                return null;
+              }
+
+              const rangeMin = searchResultSummary.searchReport?.followerRangeMin;
+              const rangeMax = searchResultSummary.searchReport?.followerRangeMax;
+              const isFilterActive = Boolean(searchResultSummary.searchReport?.followerFilterActive);
+              const rangeLabel = isFilterActive
+                ? `${rangeMin !== undefined ? rangeMin.toLocaleString() : '0'} – ${rangeMax !== undefined ? rangeMax.toLocaleString() : '∞'}`
+                : 'Filter Disabled (Unrestricted)';
+
+              const processedProfiles = discoveredIgProfiles.map((row) => {
+                const username = row.instagramUsername || extractInstagramUsername(undefined, row.instagramProfileUrl);
+                const profileUrl = row.instagramProfileUrl || (username ? `https://www.instagram.com/${username}/` : undefined);
+                const decision =
+                  row.followerFilteringDecision ||
+                  computeFollowerFilteringDecision(row.followerCount, isFilterActive, rangeMin, rangeMax);
+                return {
+                  ...row,
+                  username,
+                  profileUrl,
+                  decision
+                };
+              });
+
+              const withinCount = processedProfiles.filter((p) => p.decision === 'Within Range').length;
+              const aboveCount = processedProfiles.filter((p) => p.decision === 'Above Range').length;
+              const belowCount = processedProfiles.filter((p) => p.decision === 'Below Range').length;
+              const unavailCount = processedProfiles.filter((p) => p.decision === 'Unavailable').length;
+
+              const filteredProfiles = processedProfiles.filter((p) => {
+                if (igDecisionFilter === 'ALL') return true;
+                return p.decision === igDecisionFilter;
+              });
+
+              const sortedProfiles = [...filteredProfiles].sort((a, b) => {
+                const aCount = a.followerCount;
+                const bCount = b.followerCount;
+                if (aCount !== undefined && bCount !== undefined) {
+                  return igFollowerSortOrder === 'asc' ? aCount - bCount : bCount - aCount;
+                }
+                if (aCount !== undefined) return -1;
+                if (bCount !== undefined) return 1;
+                return (a.businessName || '').localeCompare(b.businessName || '');
+              });
+
+              return (
+                <div className="bg-white/95 rounded-xl border border-purple-200/90 overflow-hidden shadow-xs">
+                  {/* Expandable Header */}
+                  <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-gradient-to-r from-purple-50/70 via-pink-50/30 to-purple-50/70 border-b border-purple-100">
+                    <button
+                      type="button"
+                      onClick={() => setShowInstagramVerification((prev) => !prev)}
+                      className="flex items-center gap-2.5 text-left group cursor-pointer focus:outline-hidden"
+                      aria-expanded={showInstagramVerification}
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-pink-100 text-pink-700 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                        <Instagram className="w-4 h-4 text-pink-600" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                            Instagram Follower Verification
+                          </span>
+                          <span className="text-[11px] font-bold text-purple-800 bg-purple-100/80 px-2.5 py-0.5 rounded-full border border-purple-200">
+                            {discoveredIgProfiles.length} Discovered Profile{discoveredIgProfiles.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-gray-600 mt-0.5">
+                          Verified Meta Graph API follower counts, requested range ({rangeLabel}), and filtering decisions per candidate.
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-2 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => setIgFollowerSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-purple-200 bg-white hover:bg-purple-50 text-purple-800 transition-colors cursor-pointer shadow-2xs"
+                        title="Toggle follower count sorting order"
+                      >
+                        {igFollowerSortOrder === 'desc' ? (
+                          <>
+                            <ArrowDown className="w-3.5 h-3.5 text-purple-600" />
+                            <span>Followers: High → Low</span>
+                          </>
+                        ) : (
+                          <>
+                            <ArrowUp className="w-3.5 h-3.5 text-purple-600" />
+                            <span>Followers: Low → High</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowInstagramVerification((prev) => !prev)}
+                        className="p-1.5 rounded-lg text-gray-500 hover:text-gray-700 hover:bg-purple-100/50 transition-colors cursor-pointer"
+                        aria-label="Toggle Instagram Follower Verification section"
+                      >
+                        {showInstagramVerification ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showInstagramVerification && (
+                    <div className="p-4 space-y-3.5">
+                      {/* Filter Pills & Summary Breakdown */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="text-[11px] font-bold text-gray-600 mr-1">Decision Filter:</span>
+                          <button
+                            type="button"
+                            onClick={() => setIgDecisionFilter('ALL')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              igDecisionFilter === 'ALL'
+                                ? 'bg-purple-700 text-white border-purple-700 shadow-2xs'
+                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                            }`}
+                          >
+                            All ({processedProfiles.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIgDecisionFilter('Within Range')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              igDecisionFilter === 'Within Range'
+                                ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                            }`}
+                          >
+                            Within Range ({withinCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIgDecisionFilter('Above Range')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              igDecisionFilter === 'Above Range'
+                                ? 'bg-purple-700 text-white border-purple-700 shadow-2xs'
+                                : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                            }`}
+                          >
+                            Above Range ({aboveCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIgDecisionFilter('Below Range')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              igDecisionFilter === 'Below Range'
+                                ? 'bg-amber-700 text-white border-amber-700 shadow-2xs'
+                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            Below Range ({belowCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIgDecisionFilter('Unavailable')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                              igDecisionFilter === 'Unavailable'
+                                ? 'bg-slate-700 text-white border-slate-700 shadow-2xs'
+                                : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+                            }`}
+                          >
+                            Unavailable ({unavailCount})
+                          </button>
+                        </div>
+
+                        <div className="text-[11px] font-semibold text-gray-500">
+                          Requested Range: <span className="font-bold text-purple-900">{rangeLabel}</span>
+                        </div>
+                      </div>
+
+                      {/* Discovered Profiles Table */}
+                      {sortedProfiles.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-gray-500 bg-gray-50/50 rounded-xl border border-gray-200">
+                          No Instagram profiles match the selected decision filter.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto border border-purple-200/80 rounded-xl">
+                          <table className="min-w-full text-[11px] text-left">
+                            <thead className="bg-purple-50/80 text-purple-950 font-bold uppercase text-[10px] tracking-wider border-b border-purple-200">
+                              <tr>
+                                <th className="px-3 py-2.5">Business Name</th>
+                                <th className="px-3 py-2.5">Instagram Username</th>
+                                <th
+                                  className="px-3 py-2.5 cursor-pointer hover:bg-purple-100/70 transition-colors select-none"
+                                  onClick={() => setIgFollowerSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                                  title="Click to toggle sorting by follower count"
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span>Actual Follower Count (Meta Graph API)</span>
+                                    {igFollowerSortOrder === 'desc' ? (
+                                      <ArrowDown className="w-3 h-3 text-purple-700" />
+                                    ) : (
+                                      <ArrowUp className="w-3 h-3 text-purple-700" />
+                                    )}
+                                  </div>
+                                </th>
+                                <th className="px-3 py-2.5">Requested Range</th>
+                                <th className="px-3 py-2.5">Filtering Decision</th>
+                                <th className="px-3 py-2.5">Exact Exclusion Reason</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-purple-100/70 bg-white">
+                              {sortedProfiles.map((row, idx) => {
+                                const count = row.followerCount;
+                                const isCountNumeric = typeof count === 'number' && Number.isFinite(count);
+                                const profileUrl = row.profileUrl;
+                                const username = row.username;
+
+                                return (
+                                  <tr
+                                    key={`ig-row-${row.businessName}-${idx}`}
+                                    className="hover:bg-purple-50/30 transition-colors"
+                                  >
+                                    {/* Business Name */}
+                                    <td className="px-3 py-2.5 font-semibold text-gray-900">
+                                      <div>{row.businessName}</div>
+                                      {row.website && (
+                                        <div className="text-[10px] text-gray-400 font-mono truncate max-w-[180px]">
+                                          {row.website}
+                                        </div>
+                                      )}
+                                    </td>
+
+                                    {/* Instagram Username (Clickable Link) */}
+                                    <td className="px-3 py-2.5">
+                                      {username ? (
+                                        <div className="space-y-0.5">
+                                          <a
+                                            href={profileUrl || `https://www.instagram.com/${username}/`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 font-semibold text-purple-700 hover:text-purple-900 hover:underline transition-colors group"
+                                            title={`Open @${username} on Instagram (opens in new tab)`}
+                                          >
+                                            <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0 group-hover:scale-110 transition-transform" />
+                                            <span>@{username}</span>
+                                            <ExternalLink className="w-3 h-3 text-purple-400 shrink-0 group-hover:text-purple-700" />
+                                          </a>
+                                          {profileUrl && (
+                                            <div className="text-[10px] text-gray-400 font-mono truncate max-w-[170px]" title={profileUrl}>
+                                              {profileUrl}
+                                            </div>
+                                          )}
+                                        </div>
+                                      ) : profileUrl ? (
+                                        <a
+                                          href={profileUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[11px] text-purple-700 hover:text-purple-900 hover:underline truncate max-w-[180px]"
+                                        >
+                                          <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0" />
+                                          <span>{profileUrl}</span>
+                                          <ExternalLink className="w-3 h-3 text-purple-400 shrink-0" />
+                                        </a>
+                                      ) : (
+                                        <span className="text-gray-400 italic">No handle detected</span>
+                                      )}
+                                    </td>
+
+                                    {/* Actual Follower Count Retrieved from Meta Graph API */}
+                                    <td className="px-3 py-2.5">
+                                      {isCountNumeric ? (
+                                        <div className="flex items-center gap-2">
+                                          <span className="font-mono font-bold text-gray-900 text-xs">
+                                            {count.toLocaleString()}
+                                          </span>
+                                          <span className="text-[9px] font-bold text-pink-800 bg-pink-50 px-1.5 py-0.5 rounded border border-pink-200">
+                                            Meta Graph API
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <div className="space-y-0.5">
+                                          <span className="inline-block text-[10px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-300">
+                                            FOLLOWER_COUNT_UNAVAILABLE
+                                          </span>
+                                          {row.followerFailureReason && (
+                                            <div
+                                              className="text-[10px] text-amber-700 truncate max-w-[180px]"
+                                              title={row.followerFailureReason}
+                                            >
+                                              {row.followerFailureReason}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+
+                                    {/* Requested Follower Range */}
+                                    <td className="px-3 py-2.5 font-mono text-gray-600">
+                                      {rangeLabel}
+                                    </td>
+
+                                    {/* Filtering Decision */}
+                                    <td className="px-3 py-2.5">
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                          row.decision === 'Within Range'
+                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                            : row.decision === 'Above Range'
+                                            ? 'bg-purple-50 text-purple-800 border-purple-300'
+                                            : row.decision === 'Below Range'
+                                            ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                            : row.decision === 'Unavailable'
+                                            ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                            : 'bg-blue-50 text-blue-700 border-blue-200'
+                                        }`}
+                                      >
+                                        {row.decision === 'Within Range' && <Check className="w-3 h-3 text-emerald-600" />}
+                                        {row.decision}
+                                      </span>
+                                    </td>
+
+                                    {/* Exact Exclusion Reason */}
+                                    <td className="px-3 py-2.5">
+                                      {row.finalQualificationStatus === 'QUALIFIED' ? (
+                                        <span className="inline-block text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                          QUALIFIED
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                            row.exactRejectionReason === 'instagramFollowersAboveMax'
+                                              ? 'text-purple-900 bg-purple-50/80 border-purple-200'
+                                              : row.exactRejectionReason === 'instagramFollowersBelowMin'
+                                              ? 'text-amber-900 bg-amber-50/80 border-amber-200'
+                                              : row.exactRejectionReason === 'instagramFollowersUnavailable'
+                                              ? 'text-slate-800 bg-slate-100 border-slate-300'
+                                              : 'text-rose-800 bg-rose-50 border-rose-200'
+                                          }`}
+                                          title={row.exactRejectionReason || 'EXCLUDED'}
+                                        >
+                                          {formatExclusionReason(row.exactRejectionReason)}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between text-[11px] text-gray-500 pt-1 border-t border-purple-100">
+                        <span>
+                          Follower counts are verified Meta Graph API responses. Counts are never estimated or coerced to zero.
+                        </span>
+                        <span className="font-semibold text-purple-900">
+                          {processedProfiles.length} total profile{processedProfiles.length === 1 ? '' : 's'} audited
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 3. Detailed Exclusion Diagnostics & Mathematical Reconciliation */}
             {searchResultSummary.exclusionBreakdown && (() => {
               const breakdown = searchResultSummary.exclusionBreakdown;
               const totalDiscovered = searchResultSummary.candidatesFound;

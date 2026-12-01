@@ -6,10 +6,12 @@ import {
   filterAndDeduplicateLeads,
   normalizeFollowerCount,
   isFollowerFilterActive,
-  getLeadFollowerCount
+  getLeadFollowerCount,
+  extractInstagramUsername,
+  computeFollowerFilteringDecision
 } from '../src/services/deduplication';
 import { filterEligibleLeadsForExport } from '../src/services/sheetsExportFilter';
-import { RawLead } from '../src/types';
+import { RawLead, LeadFilter, PerLeadEnrichmentDiagnostic } from '../src/types';
 
 const baseLead: RawLead = {
   fullName: 'Dr. Jane Doe',
@@ -1910,6 +1912,96 @@ test('29. Business Discovery #10 forensic diagnostics inspect /me/permissions, /
     InstagramDiscoveryService.resetGraphDiagnostics();
   }
 });
+
+test('30. Instagram Follower Verification: Production search scenario (11 profiles discovered, 11 retrieved counts, 11 excluded above 500-2,000 range) produces exact per-lead diagnostics, clickable usernames, API counts, and sorting', () => {
+  const counts = [2100, 3500, 4200, 5000, 8500, 12000, 15400, 25000, 48000, 85000, 120000];
+  const candidates: RawLead[] = counts.map((cnt, idx) => ({
+    fullName: `Business ${idx + 1} Owner`,
+    headline: 'Healthcare Professional',
+    currentJobTitle: 'Healthcare Professional',
+    companyName: `Healthcare Practice ${idx + 1}`,
+    location: 'Mumbai, India',
+    profileUrl: `https://www.wikidata.org/wiki/Q${10000 + idx}`,
+    businessEmail: `contact@practice${idx + 1}.com`,
+    businessPhone: `+91 98200 ${10000 + idx}`,
+    businessWebsite: `https://practice${idx + 1}.com`,
+    instagramUsername: `practice_${idx + 1}`,
+    instagramProfileUrl: `https://www.instagram.com/practice_${idx + 1}/`,
+    instagramProfileStatus: 'PROFILE_FOUND',
+    instagramFollowers: cnt,
+    instagramFollowersSource: 'Meta Graph API (business_discovery)',
+    leadType: 'business'
+  }));
+
+  const filter: LeadFilter = {
+    jobTitles: ['Owner'],
+    industry: ['Healthcare'],
+    country: 'India',
+    seniority: ['C-Level'],
+    companySize: ['1-10'],
+    maxLeads: 50,
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000
+  };
+
+  const result = filterAndDeduplicateLeads(candidates, filter);
+
+  // 1. Confirm top-level metrics match production report
+  assert.equal(result.finalUniqueLeads.length, 0, 'Zero leads should qualify within 500-2,000 range');
+  assert.equal(result.rawCandidatesCount, 11, '11 candidates discovered');
+  assert.equal(result.searchReport?.candidatesDiscovered, 11);
+  assert.equal(result.searchReport?.instagramProfileFound, 11, '11 Instagram profiles found');
+  assert.equal(result.searchReport?.followerCountRetrieved, 11, '11 follower counts retrieved');
+  assert.equal(result.searchReport?.excludedByFollowerRange, 11, '11 excluded by follower range');
+  assert.equal(result.searchReport?.instagramFollowersAboveMax, 11, '11 above max threshold');
+  assert.equal(result.searchReport?.instagramFollowersBelowMin, 0);
+  assert.equal(result.searchReport?.instagramFollowersUnavailable, 0);
+  assert.equal(result.exclusionBreakdown.instagramFollowersAboveMax, 11);
+  assert.equal(result.exclusionBreakdown.totalExcluded, 11);
+
+  // 2. Confirm perLeadDiagnostics are populated for Instagram Follower Verification table
+  assert.ok(result.perLeadDiagnostics, 'perLeadDiagnostics should exist');
+  assert.equal(result.perLeadDiagnostics.length, 11);
+
+  for (let i = 0; i < 11; i++) {
+    const diag: PerLeadEnrichmentDiagnostic = (result.perLeadDiagnostics as PerLeadEnrichmentDiagnostic[])[i];
+    const expectedCount = counts[i];
+    assert.equal(diag.businessName, `Healthcare Practice ${i + 1}`);
+    assert.equal(diag.instagramUsername, `practice_${i + 1}`);
+    assert.equal(diag.instagramProfileUrl, `https://www.instagram.com/practice_${i + 1}/`);
+    assert.equal(diag.followerCount, expectedCount, 'Follower count must match Meta Graph API response exactly');
+    assert.deepEqual(diag.followerRange, { min: 500, max: 2000 });
+    assert.equal(diag.followerFilteringDecision, 'Above Range');
+    assert.equal(diag.finalQualificationStatus, 'EXCLUDED');
+    assert.equal(diag.exactRejectionReason, 'instagramFollowersAboveMax');
+    assert.equal(diag.followerSource, 'Meta Graph API (business_discovery)');
+  }
+
+  // 3. Confirm sorting logic works ascending and descending
+  const sortedAsc = [...(result.perLeadDiagnostics || [])].sort((a, b) => (a.followerCount ?? 0) - (b.followerCount ?? 0));
+  assert.equal(sortedAsc[0].followerCount, 2100);
+  assert.equal(sortedAsc[10].followerCount, 120000);
+
+  const sortedDesc = [...(result.perLeadDiagnostics || [])].sort((a, b) => (b.followerCount ?? 0) - (a.followerCount ?? 0));
+  assert.equal(sortedDesc[0].followerCount, 120000);
+  assert.equal(sortedDesc[10].followerCount, 2100);
+
+  // 4. Confirm username extraction helper handles various Instagram URL formats
+  assert.equal(extractInstagramUsername('@diet_clinic'), 'diet_clinic');
+  assert.equal(extractInstagramUsername(undefined, 'https://www.instagram.com/dr_nutrition/?hl=en'), 'dr_nutrition');
+  assert.equal(extractInstagramUsername('', 'https://instagram.com/wellness_hub/'), 'wellness_hub');
+
+  // 5. Confirm computeFollowerFilteringDecision handles all edge cases cleanly
+  assert.equal(computeFollowerFilteringDecision(1200, true, 500, 2000), 'Within Range');
+  assert.equal(computeFollowerFilteringDecision(250, true, 500, 2000), 'Below Range');
+  assert.equal(computeFollowerFilteringDecision(3500, true, 500, 2000), 'Above Range');
+  assert.equal(computeFollowerFilteringDecision(undefined, true, 500, 2000), 'Unavailable');
+  assert.equal(computeFollowerFilteringDecision(null as any, true, 500, 2000), 'Unavailable');
+  assert.equal(computeFollowerFilteringDecision(0, true, 0, 2000), 'Within Range', 'Genuine 0 followers must be Within Range when min=0');
+  assert.equal(computeFollowerFilteringDecision(0, true, 500, 2000), 'Below Range', 'Genuine 0 followers must be Below Range when min=500');
+  assert.equal(computeFollowerFilteringDecision(1500, false), 'Unrestricted', 'When filter is disabled, decision is Unrestricted');
+});
+
 
 
 
