@@ -193,6 +193,7 @@ export function filterEligibleLeadsForExport(input: ExportFilterInput): ExportFi
     let isModeEligible = false;
     if (mode === 'current_generated') {
       isModeEligible =
+        Boolean(lead.id && lead.id.trim()) &&
         Boolean(currentGenerationBatchId) &&
         lead.generationBatchId === currentGenerationBatchId;
     } else if (mode === 'selected_customized') {

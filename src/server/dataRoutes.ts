@@ -29,6 +29,9 @@ import {
     normalizeInstagramProfileUrl
 } from '../services/leadNormalizer';
 
+import { checkMandatoryContactInfo, getLeadFollowerCount } from '../services/deduplication';
+import { saveQualifiedLeads } from './leadPersistenceService';
+
 export const dataRouter = express.Router();
 
 export function extractBearerToken(req: Request): string | undefined {
@@ -515,7 +518,42 @@ dataRouter.get('/workspaces/:workspaceId/clients', async (req: Request, res: Res
                 .order('created_at', { ascending: false });
 
             if (error) throw error;
-            return res.json({ clients: (data || []).map(normalizeClientRow) });
+
+            const clientRows = data || [];
+            const leadsCountMap = new Map<string, number>();
+            const searchesCountMap = new Map<string, number>();
+
+            if (clientRows.length > 0) {
+                const [{ data: clRows }, { data: searchRows }] = await Promise.all([
+                    dbClient
+                        .from('client_leads')
+                        .select('client_id')
+                        .eq('workspace_id', workspaceId),
+                    dbClient
+                        .from('lead_searches')
+                        .select('client_id')
+                        .eq('workspace_id', workspaceId)
+                ]);
+
+                for (const row of clRows || []) {
+                    if (row.client_id) {
+                        leadsCountMap.set(row.client_id, (leadsCountMap.get(row.client_id) || 0) + 1);
+                    }
+                }
+                for (const row of searchRows || []) {
+                    if (row.client_id) {
+                        searchesCountMap.set(row.client_id, (searchesCountMap.get(row.client_id) || 0) + 1);
+                    }
+                }
+            }
+
+            return res.json({
+                clients: clientRows.map((c: any) => ({
+                    ...normalizeClientRow(c),
+                    leadsCount: leadsCountMap.get(c.id) ?? 0,
+                    searchesCount: searchesCountMap.get(c.id) ?? 0
+                }))
+            });
         }
         if (process.env.NODE_ENV === 'test') {
             return res.json({ clients: dbService.getClients(workspaceId) });
@@ -812,330 +850,87 @@ dataRouter.get('/workspaces/:workspaceId/clients/:clientId/export-leads', async 
     }
 });
 
-dataRouter.post('/workspaces/:workspaceId/leads', async (req: Request, res: Response) => {
+const handleSaveWorkspaceLeads = async (req: Request, res: Response, forceStrict: boolean) => {
     const { workspaceId } = req.params;
-    const { clientId, leads } = req.body;
+    const {
+        clientId,
+        leads,
+        searchId,
+        minInstagramFollowers,
+        maxInstagramFollowers,
+        followerFilterActive,
+        strictQualification: explicitStrict
+    } = req.body || {};
+
     const auth = await verifyWorkspaceAccess(req, workspaceId);
     if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
 
     try {
         const rawLeadList = Array.isArray(leads) ? leads : [];
-        const leadList = rawLeadList.filter((l: any) => {
-            const candidateName = String(l?.full_name || l?.fullName || l?.name || '').trim();
-            const candidateUrl = l?.profile_url || l?.profileUrl || l?.linkedin_profile_url || l?.linkedInProfileUrl || l?.linkedin_url || l?.linkedinUrl;
-            const badNames = new Set(['anonymous lead', 'unknown', 'n/a', 'unavailable']);
-            return candidateName.length >= 2 && !badNames.has(candidateName.toLowerCase()) && !/^q\d+$/i.test(candidateName) && isValidHttpUrl(candidateUrl);
-        });
+        const hasBusinessDiscoveryLead = rawLeadList.some(
+            (l: any) => l?.leadType === 'business' || l?.lead_type === 'business' || l?.source === 'SalesPilot Maps API'
+        );
+        const hasFollowerFilter = Boolean(
+            followerFilterActive === true ||
+            minInstagramFollowers !== undefined ||
+            maxInstagramFollowers !== undefined
+        );
+        const strictQualification = forceStrict
+            ? true
+            : explicitStrict !== undefined
+            ? Boolean(explicitStrict)
+            : (hasFollowerFilter || hasBusinessDiscoveryLead);
+
         const dbClient = getRequestDbClient(req);
-        if (dbClient) {
-            if (leadList.length === 0) {
-                return res.status(200).json({
-                    success: true,
-                    added: 0,
-                    rejectedInvalidCount: rawLeadList.length,
-                    persistenceStatus: 'confirmed',
-                    persistenceMessage: 'No valid leads to persist.'
-                });
-            }
-            const leadIdSeedMap = new Map<any, string>();
-            // 1. Resolve existing rows (including previously persisted enrichment data)
-            const canonicalUrlKey = (u?: string) => (u || '').trim().replace(/^http:\/\//i, 'https://').replace(/\/+$/, '');
-            const rawUrls = leadList
-                .map((l: any) => (l.profile_url || l.profileUrl || l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedin_url || l.linkedinUrl))
-                .filter(Boolean);
-            const profileUrls = Array.from(new Set(rawUrls.flatMap((u: string) => [u, u.replace(/^http:\/\//i, 'https://'), u.replace(/^https:\/\//i, 'http://')])));
-            
-            const existingIdMap = new Map<string, string>();
-            const existingRowByUrl = new Map<string, any>();
-            if (profileUrls.length > 0) {
-                let { data: existingLeads, error: existingErr } = await dbClient
-                    .from('leads')
-                    .select('*')
-                    .eq('workspace_id', workspaceId)
-                    .in('profile_url', profileUrls);
+        const result = await saveQualifiedLeads(rawLeadList, auth.user?.userId || '', workspaceId, {
+            clientId,
+            searchId,
+            organizationId: auth.user?.organizationId,
+            minInstagramFollowers,
+            maxInstagramFollowers,
+            followerFilterActive: hasFollowerFilter,
+            strictQualification,
+            dbClient
+        });
 
-                if (existingErr) {
-                    const fallback = await dbClient
-                        .from('leads')
-                        .select('id, profile_url')
-                        .eq('workspace_id', workspaceId)
-                        .in('profile_url', profileUrls);
-                    existingLeads = fallback.data;
-                }
-                
-                (existingLeads || []).forEach((row: any) => {
-                    existingIdMap.set(row.profile_url, row.id);
-                    existingIdMap.set(canonicalUrlKey(row.profile_url), row.id);
-                    existingRowByUrl.set(row.profile_url, row);
-                    existingRowByUrl.set(canonicalUrlKey(row.profile_url), row);
-                });
-            }
-
-            const firstNonEmpty = (...vals: any[]): any => {
-                for (const v of vals) {
-                    if (v !== undefined && v !== null) {
-                        if (typeof v !== 'string' || v.trim() !== '') {
-                            return typeof v === 'string' ? v.trim() : v;
-                        }
-                    }
-                }
-                return null;
-            };
-
-            // 2. Prepare leads with valid IDs and full field mapping (never fabricate fields or wipe existing enrichment)
-            const prepareLeadPayload = (
-                l: any,
-                tier: boolean | 'minimal' | 'legacy' | 'full' = 'full'
-            ) => {
-                const minimal = tier === true || tier === 'minimal';
-                const includeExtended = tier === 'full' || tier === false;
-
-                const rawLinkedin = l.linkedin_profile_url || l.linkedInProfileUrl || l.linkedinProfileUrl || l.linkedin_url || l.linkedinUrl || l.discoveredLinkedInUrl;
-                const candidateRawProfile = (isValidHttpUrl(l.profile_url) ? l.profile_url.trim() : null) ||
-                    (isValidHttpUrl(l.profileUrl) ? l.profileUrl.trim() : null) ||
-                    (isGenuineLinkedInProfileUrl(rawLinkedin) ? String(rawLinkedin).trim() : null) ||
-                    (isValidHttpUrl(rawLinkedin) ? String(rawLinkedin).trim() : '');
-                const existingRow = existingRowByUrl.get(candidateRawProfile) || existingRowByUrl.get(canonicalUrlKey(candidateRawProfile)) || {};
-
-                const explicitLinkedinUrl = isGenuineLinkedInProfileUrl(rawLinkedin)
-                    ? rawLinkedin.trim()
-                    : isGenuineLinkedInProfileUrl(l.profile_url || l.profileUrl)
-                    ? String(l.profile_url || l.profileUrl).trim()
-                    : isGenuineLinkedInProfileUrl(existingRow.linkedin_profile_url)
-                    ? String(existingRow.linkedin_profile_url).trim()
-                    : null;
-                const profileUrl = existingRow.profile_url || candidateRawProfile;
-                const resolvedId = l.id || existingRow.id || existingIdMap.get(profileUrl) || existingIdMap.get(canonicalUrlKey(profileUrl)) || leadIdSeedMap.get(l) || crypto.randomUUID();
-                leadIdSeedMap.set(l, resolvedId);
-                
-                const coreBase = {
-                    id: resolvedId,
-                    workspace_id: workspaceId,
-                    full_name: String(l.full_name || l.fullName || l.name || existingRow.full_name || '').trim(),
-                    headline: l.headline || l.company_description || l.companyDescription || l.description || existingRow.headline || '',
-                    current_job_title: l.current_job_title || l.currentJobTitle || l.jobTitle || l.job_title || l.title || existingRow.current_job_title || '',
-                    company_name: l.company_name || l.companyName || l.company || existingRow.company_name || '',
-                    location: l.location || l.business_country || l.businessCountry || l.country || existingRow.location || '',
-                    profile_url: profileUrl,
-                    source: l.source || existingRow.source || 'Wikidata'
-                };
-
-                if (minimal) return coreBase;
-
-                const rawCandidateWebsite = firstNonEmpty(l.business_website, l.businessWebsite, l.website, existingRow.business_website);
-                const resolvedWebsite = normalizeOfficialWebsiteUrl(rawCandidateWebsite) || null;
-                const resolvedEmail = firstNonEmpty(l.business_email, l.businessEmail, l.discoveredEmail, l.email, existingRow.business_email);
-                const resolvedPhone = firstNonEmpty(l.business_phone, l.businessPhone, l.discoveredPhone, l.phone, existingRow.business_phone);
-                const resolvedAddress = firstNonEmpty(l.business_address, l.businessAddress, l.discoveredAddress, existingRow.business_address);
-                const resolvedContactPerson = firstNonEmpty(l.contact_person, l.contactPerson, existingRow.contact_person);
-                const rawCandidateContactPage = firstNonEmpty(
-                    l.contact_page_url,
-                    l.contactPageUrl,
-                    isGenuineContactPageUrl(l.sourcePageUrl) ? l.sourcePageUrl : null,
-                    existingRow.contact_page_url
-                );
-                const resolvedContactPage = isGenuineContactPageUrl(rawCandidateContactPage) ? String(rawCandidateContactPage).trim() : null;
-                const resolvedInstagramUsername = sanitizeInstagramUsername(
-                    firstNonEmpty(l.instagram_username, l.instagramUsername, existingRow.instagram_username)
-                ) ?? null;
-                const resolvedInstagramProfileUrl = normalizeInstagramProfileUrl(
-                    firstNonEmpty(l.instagram_profile_url, l.instagramProfileUrl, existingRow.instagram_profile_url),
-                    resolvedInstagramUsername || undefined
-                ) ?? null;
-
-                const hasAnyContact = hasVerifiedContactEvidence({
-                    businessEmail: resolvedEmail,
-                    businessPhone: resolvedPhone,
-                    contactPerson: resolvedContactPerson,
-                    contactPageUrl: resolvedContactPage
-                });
-
-                const rawIncomingContactStatus = firstNonEmpty(
-                    l.contact_verification_status,
-                    l.contactVerificationStatus,
-                    existingRow.contact_verification_status
-                );
-                const resolvedContactStatus = hasAnyContact
-                    ? 'Available'
-                    : rawIncomingContactStatus && rawIncomingContactStatus !== 'Available'
-                    ? rawIncomingContactStatus
-                    : resolvedWebsite
-                    ? 'Not found'
-                    : 'Not listed';
-
-                const baseEnriched = {
-                    ...coreBase,
-                    seniority: firstNonEmpty(l.seniority, existingRow.seniority),
-                    // Expanded professional fields (uniform keys across bulk upsert)
-                    lead_type: firstNonEmpty(l.lead_type, l.leadType, existingRow.lead_type) || 'business',
-                    business_category: firstNonEmpty(l.business_category, l.businessCategory, l.industryName, l.industry_name, typeof l.industry === 'string' ? l.industry : null, existingRow.business_category),
-                    business_website: resolvedWebsite,
-                    business_phone: resolvedPhone,
-                    business_address: resolvedAddress,
-                    business_city: firstNonEmpty(l.business_city, l.businessCity, l.discoveredCity, existingRow.business_city),
-                    business_country: firstNonEmpty(l.business_country, l.businessCountry, l.discoveredCountry, l.country, existingRow.business_country),
-                    latitude: l.latitude ?? existingRow.latitude ?? null,
-                    longitude: l.longitude ?? existingRow.longitude ?? null,
-                    business_email: resolvedEmail,
-                    linkedin_profile_url: explicitLinkedinUrl,
-                    contact_source: firstNonEmpty(l.contact_source, l.contactSource, resolvedContactPage, existingRow.contact_source, l.source) || 'Wikidata',
-                    contact_verification_status: resolvedContactStatus,
-                    
-                    // Instagram Discovery fields
-                    instagram_username: resolvedInstagramUsername,
-                    instagram_profile_url: resolvedInstagramProfileUrl,
-                    instagram_verification_status: firstNonEmpty(l.instagram_verification_status, l.instagramVerificationStatus, existingRow.instagram_verification_status),
-                    instagram_verification_evidence: firstNonEmpty(l.instagram_verification_evidence, l.instagramVerificationEvidence, existingRow.instagram_verification_evidence),
-                    instagram_discovery_source: firstNonEmpty(l.instagram_discovery_source, l.instagramDiscoverySource, existingRow.instagram_discovery_source),
-                    instagram_last_checked_at: firstNonEmpty(l.instagram_last_checked_at, l.instagramLastCheckedAt, existingRow.instagram_last_checked_at),
-                    
-                    // B2B Relevance & Intelligence fields
-                    relevance_score: l.relevance_score ?? l.relevanceScore ?? existingRow.relevance_score ?? null,
-                    relevance_explanation: firstNonEmpty(l.relevance_explanation, l.relevanceExplanation, existingRow.relevance_explanation),
-                    relevance_breakdown: l.relevance_breakdown ?? l.relevanceBreakdown ?? existingRow.relevance_breakdown ?? null,
-                    b2b_classification: firstNonEmpty(l.b2b_classification, l.b2bClassification, existingRow.b2b_classification) || 'Discovered',
-                    is_deceased: l.is_deceased ?? l.isDeceased ?? existingRow.is_deceased ?? null,
-                    date_of_death: firstNonEmpty(l.date_of_death, l.dateOfDeath, existingRow.date_of_death),
-                    date_of_birth: firstNonEmpty(l.date_of_birth, l.dateOfBirth, existingRow.date_of_birth),
-                    entity_period: firstNonEmpty(l.entity_period, l.entityPeriod, existingRow.entity_period),
-                    active_evidence: firstNonEmpty(l.active_evidence, l.activeEvidence, existingRow.active_evidence)
-                };
-
-                if (!includeExtended) return baseEnriched;
-
-                const resolvedEnrichmentSource = firstNonEmpty(l.enrichment_source, l.enrichmentSource, existingRow.enrichment_source);
-                const resolvedEnrichedAt = firstNonEmpty(
-                    l.enriched_at,
-                    l.enrichedAt,
-                    existingRow.enriched_at,
-                    (resolvedEmail || resolvedPhone || resolvedContactPerson || resolvedContactPage || resolvedInstagramUsername) ? new Date().toISOString() : null
-                );
-
-                return {
-                    ...baseEnriched,
-                    contact_person: resolvedContactPerson,
-                    contact_page_url: resolvedContactPage,
-                    enrichment_source: resolvedEnrichmentSource,
-                    enriched_at: resolvedEnrichedAt,
-                    other_social_urls: (Array.isArray(l.other_social_urls || l.otherSocialUrls) && (l.other_social_urls || l.otherSocialUrls).length > 0)
-                        ? (l.other_social_urls || l.otherSocialUrls)
-                        : (existingRow.other_social_urls ?? null),
-                    instagram_source_status: firstNonEmpty(l.instagram_source_status, l.instagramSourceStatus, existingRow.instagram_source_status),
-                    instagram_platform_status: firstNonEmpty(l.instagram_platform_status, l.instagramPlatformStatus, existingRow.instagram_platform_status),
-                    instagram_platform_checked_at: firstNonEmpty(l.instagram_platform_checked_at, l.instagramPlatformCheckedAt, existingRow.instagram_platform_checked_at)
-                };
-            };
-
-            let leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'full'));
-            let persistenceResult: any;
-
-            try {
-                // Try full payload first (including newest enrichment columns)
-                persistenceResult = await dbClient
-                    .from('leads')
-                    .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
-                    .select(ALL_LEAD_COLUMNS);
-                
-                if (persistenceResult.error) throw persistenceResult.error;
-            } catch (upsertErr: any) {
-                const isSchemaError = upsertErr.message?.includes('column') || 
-                                     upsertErr.message?.includes('cache') || 
-                                     upsertErr.message?.includes('not found');
-
-                if (isSchemaError) {
-                    console.warn('[Persistence Warning] Extended schema mismatch detected. Retrying with legacy enrichment columns...', upsertErr.message);
-                    try {
-                        leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'legacy'));
-                        persistenceResult = await dbClient
-                            .from('leads')
-                            .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
-                            .select(ALL_LEAD_COLUMNS);
-                        if (persistenceResult.error) throw persistenceResult.error;
-                    } catch (legacyErr: any) {
-                        console.warn('[Persistence Warning] Legacy enrichment schema mismatch detected. Retrying with minimal core columns...', legacyErr.message);
-                        leadsToUpsert = leadList.map(l => prepareLeadPayload(l, 'minimal'));
-                        persistenceResult = await dbClient
-                            .from('leads')
-                            .upsert(leadsToUpsert, { onConflict: 'profile_url, workspace_id' })
-                            .select(CORE_LEAD_COLUMNS);
-                        if (persistenceResult.error) throw persistenceResult.error;
-                    }
-                } else {
-                    throw upsertErr;
-                }
-            }
-
-            const savedLeads = persistenceResult.data;
-
-            if (clientId && savedLeads && savedLeads.length > 0) {
-                // 3. Resolve existing client_leads IDs to prevent changing them
-                const { data: existingCl } = await dbClient
-                    .from('client_leads')
-                    .select('id, lead_id')
-                    .eq('client_id', clientId)
-                    .in('lead_id', savedLeads.map((l: any) => l.id));
-                
-                const clIdMap = new Map<string, string>();
-                (existingCl || []).forEach(row => {
-                    clIdMap.set(row.lead_id, row.id);
-                });
-
-                const clientLeadsToUpsert = savedLeads.map((sl: any) => ({
-                    id: clIdMap.get(sl.id) || crypto.randomUUID(),
-                    client_id: clientId,
-                    lead_id: sl.id,
-                    workspace_id: workspaceId
-                }));
-
-                const { error: clError } = await dbClient
-                    .from('client_leads')
-                    .upsert(clientLeadsToUpsert, { onConflict: 'client_id, lead_id' });
-
-                if (clError) {
-                    logger.warn('Failed to upsert client_leads junction records', { error: clError.message });
-                }
-            }
-
-            logger.audit('Leads persisted', { 
-                userId: auth.user?.userId, 
-                workspaceId, 
-                clientId, 
-                count: savedLeads?.length || 0 
-            });
-
-            return res.status(200).json({
-                success: true,
-                added: savedLeads?.length || 0,
-                leads: (savedLeads || []).map((row: any) => normalizeLeadRecord(row, { workspaceId, clientId })),
-                persistenceStatus: 'confirmed',
-                persistenceMessage: `Successfully persisted ${savedLeads?.length || 0} leads.`
-            });
+        if (result.persistenceStatus === 'failed') {
+            const lowerErr = (result.error || result.persistenceMessage || '').toLowerCase();
+            const status =
+                lowerErr.includes('unavailable')
+                    ? 503
+                    : lowerErr.includes('rls') || lowerErr.includes('denied') || lowerErr.includes('permission')
+                    ? 403
+                    : 500;
+            return res.status(status).json(result);
         }
-        if (process.env.NODE_ENV === 'test') {
-            const saveRes = dbService.saveLeadsForClient(auth.user?.organizationId || '', workspaceId, clientId, leadList);
-            return res.status(200).json({
-                success: true,
-                added: saveRes.added,
-                duplicatesSkipped: saveRes.duplicatesSkipped,
-                persistenceStatus: 'confirmed',
-                persistenceMessage: `Successfully persisted ${saveRes.added} leads.`
-            });
-        }
-        return res.status(503).json({ error: 'Database service unavailable' });
+
+        return res.status(200).json(result);
     } catch (err: any) {
-        if (process.env.NODE_ENV === 'test') {
-            const saveRes = dbService.saveLeadsForClient(auth.user?.organizationId || '', workspaceId, clientId, Array.isArray(leads) ? leads : []);
-            return res.status(200).json({
-                success: true,
-                added: saveRes.added,
-                duplicatesSkipped: saveRes.duplicatesSkipped,
-                persistenceStatus: 'confirmed',
-                persistenceMessage: `Successfully persisted ${saveRes.added} leads.`
-            });
-        }
         logger.error('Lead persistence failed', { workspaceId, clientId, error: err.message });
-        res.status(500).json({ error: err.message || 'Failed to save leads' });
+        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
+        res.status(status).json({
+            success: false,
+            savedCount: 0,
+            added: 0,
+            duplicatesSkipped: 0,
+            unqualifiedRejected: 0,
+            dbInsertFailures: Array.isArray(leads) ? leads.length : 0,
+            leads: [],
+            failures: [{ leadName: 'Request', error: err.message || 'Failed to save leads' }],
+            rejectedDetails: [],
+            persistenceStatus: 'failed',
+            persistenceMessage: err.message || 'Failed to save leads',
+            error: err.message || 'Failed to save leads'
+        });
     }
+};
+
+dataRouter.post('/workspaces/:workspaceId/leads', (req: Request, res: Response) => {
+    return handleSaveWorkspaceLeads(req, res, false);
+});
+
+dataRouter.post('/workspaces/:workspaceId/leads/qualified', (req: Request, res: Response) => {
+    return handleSaveWorkspaceLeads(req, res, true);
 });
 
 dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/status', async (req: Request, res: Response) => {
@@ -1327,6 +1122,16 @@ export const buildEnrichmentUpdatePayload = (
             assignMerged('instagram_platform_status', src.instagram_platform_status, src.instagramPlatformStatus);
         }
         assignMerged('instagram_platform_checked_at', src.instagram_platform_checked_at, src.instagramPlatformCheckedAt);
+        assignMerged('email_source_url', src.email_source_url, src.emailSourceUrl);
+        assignMerged('instagram_profile_status', src.instagram_profile_status, src.instagramProfileStatus);
+        assignMerged('instagram_follower_status', src.instagram_follower_status, src.instagramFollowerStatus);
+        assignMerged('instagram_followers_source', src.instagram_followers_source, src.instagramFollowersSource);
+        assignMerged('instagram_followers_retrieved_at', src.instagram_followers_retrieved_at, src.instagramFollowersRetrievedAt);
+        assignMerged('instagram_follower_error_reason', src.instagram_follower_error_reason, src.instagramFollowerErrorReason);
+        const followersCountVal = getLeadFollowerCount(src as any);
+        if (followersCountVal !== undefined) {
+            update.instagram_followers = followersCountVal;
+        }
 
         const incomingSocials = Array.isArray(src.other_social_urls ?? src.otherSocialUrls)
             ? (src.other_social_urls ?? src.otherSocialUrls)

@@ -521,6 +521,33 @@ export class SalesPilotMapsProvider {
     const mapsStart = Date.now();
     const targetQualifiedLeads = Math.min(Math.max(params.maxResults || 20, 5), 100);
     const MAX_DISCOVERY_LIMIT = 80;
+    const followerFilterActive =
+      params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
+
+    const batchVariants: SalesPilotMapsSearchParams[] = [
+      { ...params, maxResults: Math.min(targetQualifiedLeads * 2, 40) }
+    ];
+    const baseNiche = cleanOptionalString(params.niche) || '';
+    if (params.city && (params.state || params.country)) {
+      batchVariants.push({
+        ...params,
+        city: undefined,
+        maxResults: 30
+      });
+    }
+    if (baseNiche && !/\b(services|clinic|center|specialists)\b/i.test(baseNiche)) {
+      batchVariants.push({
+        ...params,
+        niche: `${baseNiche} services`,
+        maxResults: 30
+      });
+      batchVariants.push({
+        ...params,
+        niche: `${baseNiche} clinic`,
+        city: undefined,
+        maxResults: 30
+      });
+    }
 
     let allBusinesses: SalesPilotBusinessRecord[] = [];
     let enrichedLeads: RawLead[] = [];
@@ -532,13 +559,9 @@ export class SalesPilotMapsProvider {
     const seenWebsites = new Set<string>();
     const seenNames = new Set<string>();
 
-    while (allBusinesses.length < MAX_DISCOVERY_LIMIT) {
+    while (allBusinesses.length < MAX_DISCOVERY_LIMIT && batchIndex < batchVariants.length) {
+      const batchParams = batchVariants[batchIndex];
       batchIndex++;
-      const currentBatchMax = batchIndex === 1 ? Math.min(targetQualifiedLeads * 2, 40) : 30;
-      const batchParams = {
-        ...params,
-        maxResults: currentBatchMax
-      };
 
       try {
         const fetchedBatch = await this.searchBusinesses(batchParams);
@@ -546,7 +569,7 @@ export class SalesPilotMapsProvider {
           break;
         }
 
-        let newCountAdded = 0;
+        const newlyAddedBusinesses: SalesPilotBusinessRecord[] = [];
         for (const biz of fetchedBatch) {
           const refKey = biz.sourceReference ? biz.sourceReference.trim().toLowerCase() : '';
           const webRaw = biz.website;
@@ -562,22 +585,24 @@ export class SalesPilotMapsProvider {
           if (nameKey) seenNames.add(nameKey);
 
           allBusinesses.push(biz);
-          newCountAdded++;
+          newlyAddedBusinesses.push(biz);
         }
 
-        if (newCountAdded === 0 && batchIndex > 1) {
+        if (newlyAddedBusinesses.length === 0 && batchIndex > 1) {
           break;
         }
 
-        const rawLeads = allBusinesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+        const newRawLeads = newlyAddedBusinesses.map((biz) => this.mapBusinessToRawLead(biz, params));
         const shouldEnrich = params.enrichContacts !== false;
-        enrichedLeads = shouldEnrich
-          ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
-              maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
+        const newlyEnriched = shouldEnrich
+          ? await LeadEnrichmentService.enrichLeadsBatch(newRawLeads, {
+              maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(newRawLeads.length, 25),
               concurrency: enrichOptions.concurrency ?? 8,
               totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
             })
-          : rawLeads;
+          : newRawLeads;
+
+        enrichedLeads = [...enrichedLeads, ...newlyEnriched];
 
         deduped = filterAndDeduplicateLeads(enrichedLeads, {
           minInstagramFollowers: params.minInstagramFollowers,
@@ -591,6 +616,10 @@ export class SalesPilotMapsProvider {
         });
 
         if (deduped.finalUniqueLeads.length >= targetQualifiedLeads || allBusinesses.length >= MAX_DISCOVERY_LIMIT) {
+          break;
+        }
+
+        if (batchIndex === 1 && fetchedBatch.length < 5 && !followerFilterActive) {
           break;
         }
       } catch (err: any) {

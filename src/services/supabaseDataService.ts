@@ -17,7 +17,30 @@ import { apiUrl } from './apiClient';
 import { getAuthToken } from './auth';
 import { normalizeLeadRecord } from './leadNormalizer';
 
-export type LeadPersistenceStatus = 'confirmed' | 'pending' | 'failed';
+export type LeadPersistenceStatus = 'confirmed' | 'partial' | 'pending' | 'failed';
+
+export interface SaveLeadsOptions {
+  searchId?: string;
+  minInstagramFollowers?: number;
+  maxInstagramFollowers?: number;
+  followerFilterActive?: boolean;
+  strictQualification?: boolean;
+}
+
+export interface SaveLeadsResponse {
+  success?: boolean;
+  added: number;
+  savedCount: number;
+  duplicatesSkipped: number;
+  unqualifiedRejected: number;
+  dbInsertFailures: number;
+  leads?: LeadRecord[];
+  failures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
+  rejectedDetails?: Array<{ leadName: string; profileUrl?: string; reason: string }>;
+  persistenceStatus: LeadPersistenceStatus;
+  persistenceMessage: string;
+  error?: string;
+}
 
 async function callDataApi<T>(
   endpoint: string,
@@ -44,7 +67,8 @@ async function callDataApi<T>(
       return {
         success: false,
         status: res.status,
-        error: resJson.error || `API returned status ${res.status}`
+        data: resJson as T,
+        error: resJson.error || resJson.persistenceMessage || `API returned status ${res.status}`
       };
     }
     return {
@@ -195,29 +219,66 @@ export class SupabaseDataService {
   }
 
   /**
-   * Save newly discovered leads.
+   * Save newly discovered qualified leads with strict verification & readback counters.
    */
   static async saveLeadsForClient(
     workspaceId: string,
     clientId: string,
     newLeads: LeadRecord[],
-    searchId?: string
-  ): Promise<{ added: number; leads?: LeadRecord[]; persistenceStatus: LeadPersistenceStatus; persistenceMessage: string }> {
-    const apiRes = await callDataApi<{
-      success: boolean;
-      added: number;
-      leads?: LeadRecord[];
-      persistenceStatus: LeadPersistenceStatus;
-      persistenceMessage: string;
-    }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leads`, {
-      method: 'POST',
-      body: JSON.stringify({ clientId, leads: newLeads, searchId })
-    });
-    if (!apiRes.success || !apiRes.data) throw new Error(apiRes.error || 'Failed to save leads.');
+    searchIdOrOptions?: string | SaveLeadsOptions
+  ): Promise<SaveLeadsResponse> {
+    const opts: SaveLeadsOptions =
+      typeof searchIdOrOptions === 'string'
+        ? { searchId: searchIdOrOptions }
+        : (searchIdOrOptions || {});
+
+    const apiRes = await callDataApi<SaveLeadsResponse>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          clientId,
+          leads: newLeads,
+          searchId: opts.searchId,
+          minInstagramFollowers: opts.minInstagramFollowers,
+          maxInstagramFollowers: opts.maxInstagramFollowers,
+          followerFilterActive: opts.followerFilterActive,
+          strictQualification: opts.strictQualification
+        })
+      }
+    );
+
+    if (!apiRes.success) {
+      if (apiRes.data && apiRes.data.persistenceStatus === 'failed') {
+        return {
+          ...apiRes.data,
+          success: false,
+          added: apiRes.data.added ?? 0,
+          savedCount: apiRes.data.savedCount ?? 0,
+          duplicatesSkipped: apiRes.data.duplicatesSkipped ?? 0,
+          unqualifiedRejected: apiRes.data.unqualifiedRejected ?? 0,
+          dbInsertFailures: apiRes.data.dbInsertFailures ?? newLeads.length,
+          leads: [],
+          failures: apiRes.data.failures || [{ leadName: 'Database', error: apiRes.error || 'Failed to save leads.' }],
+          persistenceStatus: 'failed',
+          persistenceMessage: apiRes.data.persistenceMessage || apiRes.error || 'Failed to save leads.'
+        };
+      }
+      throw new Error(apiRes.error || 'Failed to save leads.');
+    }
+
+    const payload = apiRes.data!;
     return {
-      ...apiRes.data,
-      leads: Array.isArray(apiRes.data.leads)
-        ? apiRes.data.leads.map((l) => normalizeLeadRecord(l, { workspaceId, clientId }))
+      ...payload,
+      savedCount: payload.savedCount ?? payload.added ?? (payload.leads?.length || 0),
+      added: payload.added ?? payload.savedCount ?? (payload.leads?.length || 0),
+      duplicatesSkipped: payload.duplicatesSkipped ?? 0,
+      unqualifiedRejected: payload.unqualifiedRejected ?? 0,
+      dbInsertFailures: payload.dbInsertFailures ?? 0,
+      persistenceStatus: payload.persistenceStatus || 'confirmed',
+      persistenceMessage: payload.persistenceMessage || `Saved ${payload.savedCount ?? payload.added ?? 0} lead(s).`,
+      leads: Array.isArray(payload.leads)
+        ? payload.leads.map((l) => normalizeLeadRecord(l, { workspaceId, clientId }))
         : undefined
     };
   }

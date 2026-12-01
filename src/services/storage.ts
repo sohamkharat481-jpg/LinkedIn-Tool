@@ -196,18 +196,38 @@ class StorageService {
   saveLeadsForClient(organizationId: string, workspaceId: string, clientId: string, newLeads: LeadRecord[]): { added: number; duplicatesSkipped: number } {
     const key = getScopedKey(BASE_STORAGE_KEYS.LEADS, workspaceId);
     const allLeads = this.getAllLeads(workspaceId);
-    const existingClientLeads = allLeads.filter((l) => l.clientId === clientId);
-    const existingUrls = new Set(existingClientLeads.map((l) => l.profileUrl.toLowerCase()));
+    const existingClientLeads = clientId ? allLeads.filter((l) => l.clientId === clientId) : allLeads;
+    const normUrl = (u?: string) => (u || '').trim().replace(/^http:\/\//i, 'https://').replace(/\/+$/, '').toLowerCase();
+    const normDomain = (u?: string) => {
+      if (!u) return '';
+      try {
+        const p = new URL(u.startsWith('http') ? u : `https://${u}`);
+        return p.hostname.toLowerCase().replace(/^www\./, '');
+      } catch {
+        return '';
+      }
+    };
+    const existingUrls = new Set(existingClientLeads.map((l) => normUrl(l.profileUrl)).filter(Boolean));
+    const existingDomains = new Set(existingClientLeads.map((l) => normDomain(l.businessWebsite)).filter(Boolean));
 
     let added = 0;
     let duplicatesSkipped = 0;
 
     for (const lead of newLeads) {
-      if (existingUrls.has(lead.profileUrl.toLowerCase())) {
+      const urlKey = normUrl(lead.profileUrl);
+      const domKey = normDomain(lead.businessWebsite);
+      if ((urlKey && existingUrls.has(urlKey)) || (domKey && existingDomains.has(domKey))) {
         duplicatesSkipped++;
       } else {
-        allLeads.unshift({ ...lead, id: lead.id || `lead-${Date.now()}`, organizationId, workspaceId, clientId });
-        existingUrls.add(lead.profileUrl.toLowerCase());
+        allLeads.unshift({
+          ...lead,
+          id: lead.id || `lead-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          organizationId,
+          workspaceId,
+          clientId
+        });
+        if (urlKey) existingUrls.add(urlKey);
+        if (domKey) existingDomains.add(domKey);
         added++;
       }
     }

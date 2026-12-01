@@ -27,6 +27,11 @@ interface LeadFinderViewProps {
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    leadsSaved?: number;
+    duplicatesSkipped?: number;
+    unqualifiedRejected?: number;
+    dbInsertFailures?: number;
+    persistenceFailures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
     exclusionBreakdown?: LeadExclusionBreakdown;
@@ -54,6 +59,11 @@ interface LeadFinderViewProps {
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    leadsSaved?: number;
+    duplicatesSkipped?: number;
+    unqualifiedRejected?: number;
+    dbInsertFailures?: number;
+    persistenceFailures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
     exclusionBreakdown?: LeadExclusionBreakdown;
@@ -195,6 +205,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    leadsSaved?: number;
+    duplicatesSkipped?: number;
+    unqualifiedRejected?: number;
+    dbInsertFailures?: number;
+    persistenceFailures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
     persistenceStatus: LeadPersistenceStatus;
     persistenceMessage: string;
     uniqueLeads?: RawLead[];
@@ -367,6 +382,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         candidatesFound: result.candidatesFound,
         duplicatesRemoved: result.duplicatesRemoved,
         finalCount: result.finalCount,
+        leadsSaved: result.leadsSaved,
+        duplicatesSkipped: result.duplicatesSkipped,
+        unqualifiedRejected: result.unqualifiedRejected,
+        dbInsertFailures: result.dbInsertFailures,
+        persistenceFailures: result.persistenceFailures,
         persistenceStatus: result.persistenceStatus,
         persistenceMessage: result.persistenceMessage,
         uniqueLeads: result.uniqueLeads,
@@ -424,9 +444,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     };
 
     try {
-      setProgressState({ step: 1, message: 'Preparing SalesPilot Maps search parameters...' });
-      await new Promise((r) => setTimeout(r, 200));
-      setProgressState({ step: 2, message: 'Querying SalesPilot Maps business discovery API...' });
+      setProgressState({ step: 1, message: 'Discovering businesses across batches...' });
+      await new Promise((r) => setTimeout(r, 180));
+      setProgressState({ step: 2, message: 'Enriching contacts & verifying Instagram followers via Meta Graph API v26.0...' });
 
       let summary;
       if (onExecuteBusinessSearch) {
@@ -446,8 +466,12 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           candidatesFound: data.metrics?.businessesRetrieved ?? (data.leads || []).length,
           duplicatesRemoved: data.metrics?.duplicatesRemoved ?? 0,
           finalCount: data.metrics?.finalLeadCount ?? (data.leads || []).length,
-          persistenceStatus: 'confirmed' as LeadPersistenceStatus,
-          persistenceMessage: `Discovered ${(data.leads || []).length} businesses via SalesPilot Maps API.`,
+          leadsSaved: 0,
+          duplicatesSkipped: 0,
+          unqualifiedRejected: 0,
+          dbInsertFailures: 0,
+          persistenceStatus: 'pending' as LeadPersistenceStatus,
+          persistenceMessage: `Discovered ${(data.leads || []).length} qualifying businesses (preview only, not saved to CRM).`,
           metrics: data.metrics,
           exclusionBreakdown: data.exclusionBreakdown,
           searchReport: data.searchReport,
@@ -456,7 +480,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         };
       }
 
-      setProgressState({ step: 5, message: 'Completed business discovery & enrichment.' });
+      setProgressState({ step: 5, message: 'Saving qualified leads & verifying CRM persistence...' });
       setSearchResultSummary(summary);
     } catch (err: any) {
       setSearchError(err.message || 'An error occurred during SalesPilot Maps discovery.');
@@ -1340,11 +1364,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             {/* Step Progress Tracker */}
             <div className="space-y-2 text-left pt-2">
               {[
-                'Preparing search parameters...',
-                'Connecting to server lead provider...',
-                'Validating public lead records...',
-                'Deduplicating provider records...',
-                'Saving unique leads to client database...'
+                'Discovering businesses across search batches...',
+                'Enriching websites & extracting mandatory email/phone...',
+                'Verifying Instagram counts via Meta Graph API v26.0...',
+                'Applying inclusive follower range & qualification gate...',
+                'Saving qualified leads & verifying CRM persistence...'
               ].map((msg, idx) => {
                 const stepNum = idx + 1;
                 const isCompleted = progressState.step > stepNum;
@@ -1395,29 +1419,59 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               ((summaryReport.followerApiAuthFailures ?? 0) > 0 && summaryReport.followerCountRetrieved === 0))
         );
 
+        const dbFailuresCount = searchResultSummary.dbInsertFailures ?? 0;
+        const persistenceFailed = searchResultSummary.persistenceStatus === 'failed';
+        const persistencePartial = searchResultSummary.persistenceStatus === 'partial' || (dbFailuresCount > 0 && !persistenceFailed);
+        const businessesDiscoveredCount = summaryReport?.candidatesDiscovered ?? searchResultSummary.candidatesFound ?? 0;
+        const businessesEnrichedCount = summaryReport?.successfullyEnriched ?? 0;
+        const igFollowersVerifiedCount = summaryReport?.followerCountRetrieved ?? 0;
+        const qualifiedPipelineCount =
+          summaryReport?.finalQualifyingLeads ??
+          searchResultSummary.metrics?.finalLeadCount ??
+          leads.length;
+        const leadsSavedCount = searchResultSummary.leadsSaved ?? leads.length;
+        const duplicatesSkippedCount =
+          (searchResultSummary.duplicatesSkipped ?? 0) + (searchResultSummary.duplicatesRemoved ?? 0);
+        const unqualifiedRejectedCount =
+          searchResultSummary.unqualifiedRejected ??
+          searchResultSummary.exclusionBreakdown?.totalExcluded ??
+          0;
+
         return (
           <div
             className={`rounded-2xl p-6 space-y-4 border ${
-              followerRetrievalFailed
+              persistenceFailed
+                ? 'bg-rose-50 border-rose-300'
+                : followerRetrievalFailed || persistencePartial
                 ? 'bg-amber-50 border-amber-300'
                 : 'bg-emerald-50 border-emerald-200'
             }`}
           >
             <div className="flex items-start gap-3">
-              {followerRetrievalFailed ? (
+              {persistenceFailed ? (
+                <XCircle className="w-7 h-7 text-rose-600 shrink-0 mt-0.5" />
+              ) : followerRetrievalFailed || persistencePartial ? (
                 <AlertTriangle className="w-7 h-7 text-amber-600 shrink-0 mt-0.5" />
               ) : (
                 <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
               )}
-              <div>
+              <div className="flex-1">
                 <h3
                   className={`text-lg font-bold ${
-                    followerRetrievalFailed ? 'text-amber-950' : 'text-emerald-900'
+                    persistenceFailed
+                      ? 'text-rose-950'
+                      : followerRetrievalFailed || persistencePartial
+                      ? 'text-amber-950'
+                      : 'text-emerald-900'
                   }`}
                 >
-                  {followerRetrievalFailed
-                    ? `Follower Filtering Blocked — Follower Retrieval Failed (${searchResultSummary.finalCount} qualifying leads)`
-                    : `Search completed — ${searchResultSummary.finalCount} unique leads found.`}
+                  {persistenceFailed
+                    ? `CRM Save Failed — ${dbFailuresCount} qualified lead(s) could not be saved`
+                    : persistencePartial
+                    ? `Partial CRM Save — ${leadsSavedCount} saved, ${dbFailuresCount} failed`
+                    : followerRetrievalFailed
+                    ? `Follower Filtering Blocked — Follower Retrieval Failed (${leadsSavedCount} saved)`
+                    : `Search completed — ${leadsSavedCount} qualified lead(s) saved to CRM.`}
                 </h3>
                 {followerRetrievalFailed && (
                   <p className="text-xs font-semibold text-rose-800 mt-1">
@@ -1427,7 +1481,9 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 )}
                 <p
                   className={`text-xs mt-0.5 ${
-                    followerRetrievalFailed
+                    persistenceFailed
+                      ? 'text-rose-900 font-semibold'
+                      : followerRetrievalFailed || persistencePartial
                       ? 'text-amber-900'
                       : searchResultSummary.persistenceStatus === 'confirmed'
                       ? 'text-emerald-700'
@@ -1435,41 +1491,67 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   }`}
                 >
                   {searchResultSummary.persistenceMessage}
-                  {searchResultSummary.persistenceStatus === 'confirmed' && (
+                  {searchResultSummary.persistenceStatus === 'confirmed' && leadsSavedCount > 0 && (
                     <> Client: <span className="font-bold">{activeClient?.name}</span>.</>
                   )}
                 </p>
+                {searchResultSummary.persistenceFailures && searchResultSummary.persistenceFailures.length > 0 && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-rose-100/80 border border-rose-300 text-[11px] text-rose-950 space-y-1">
+                    <p className="font-bold">Database Insert / RLS Errors:</p>
+                    {searchResultSummary.persistenceFailures.slice(0, 5).map((f, idx) => (
+                      <p key={`${f.leadName}-${idx}`}>
+                        • <span className="font-semibold">{f.leadName}</span>: {f.error}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Pipeline Volume Stats */}
+            {/* Pipeline & CRM Persistence Counters */}
             <div
-              className={`grid grid-cols-3 gap-3 text-center bg-white/80 p-3 rounded-xl border ${
-                followerRetrievalFailed ? 'border-amber-200' : 'border-emerald-100'
+              className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center bg-white/85 p-3 rounded-xl border ${
+                persistenceFailed
+                  ? 'border-rose-200'
+                  : followerRetrievalFailed || persistencePartial
+                  ? 'border-amber-200'
+                  : 'border-emerald-100'
               }`}
             >
-              <div>
-                <p className="text-[10px] text-gray-500 font-semibold uppercase">Candidates Discovered</p>
-                <p className="text-base font-bold text-gray-900">{searchResultSummary.candidatesFound}</p>
+              <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                <p className="text-[10px] text-gray-600 font-semibold uppercase">Businesses Discovered</p>
+                <p className="text-base font-bold text-gray-900">{businessesDiscoveredCount}</p>
               </div>
-              <div>
-                <p className="text-[10px] text-amber-700 font-semibold uppercase">Duplicates Removed</p>
-                <p className="text-base font-bold text-amber-600">-{searchResultSummary.duplicatesRemoved}</p>
+              <div className="p-2 rounded-lg bg-blue-50/70 border border-blue-200">
+                <p className="text-[10px] text-blue-700 font-semibold uppercase">Businesses Enriched</p>
+                <p className="text-base font-bold text-blue-700">{businessesEnrichedCount}</p>
               </div>
-              <div>
-                <p
-                  className={`text-[10px] font-semibold uppercase ${
-                    followerRetrievalFailed ? 'text-amber-800' : 'text-emerald-700'
-                  }`}
-                >
-                  Final Unique Leads
+              <div className="p-2 rounded-lg bg-purple-50/70 border border-purple-200">
+                <p className="text-[10px] text-purple-700 font-semibold uppercase">Instagram Followers Verified</p>
+                <p className="text-base font-bold text-purple-700">{igFollowersVerifiedCount}</p>
+              </div>
+              <div className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-200">
+                <p className="text-[10px] text-indigo-700 font-semibold uppercase">Qualified Leads</p>
+                <p className="text-base font-bold text-indigo-700">{qualifiedPipelineCount}</p>
+              </div>
+              <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                <p className="text-[10px] text-emerald-700 font-semibold uppercase">Leads Successfully Saved</p>
+                <p className="text-base font-bold text-emerald-700">{leadsSavedCount}</p>
+              </div>
+              <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200">
+                <p className="text-[10px] text-amber-700 font-semibold uppercase">Duplicate Leads Skipped</p>
+                <p className="text-base font-bold text-amber-700">{duplicatesSkippedCount}</p>
+              </div>
+              <div className="p-2 rounded-lg bg-orange-50/70 border border-orange-200">
+                <p className="text-[10px] text-orange-700 font-semibold uppercase">Unqualified Leads Rejected</p>
+                <p className="text-base font-bold text-orange-700">{unqualifiedRejectedCount}</p>
+              </div>
+              <div className={`p-2 rounded-lg border ${dbFailuresCount > 0 ? 'bg-rose-100 border-rose-300' : 'bg-gray-50 border-gray-200'}`}>
+                <p className={`text-[10px] font-semibold uppercase ${dbFailuresCount > 0 ? 'text-rose-800' : 'text-gray-600'}`}>
+                  DB Insert Failures
                 </p>
-                <p
-                  className={`text-base font-bold ${
-                    followerRetrievalFailed ? 'text-amber-800' : 'text-emerald-700'
-                  }`}
-                >
-                  {searchResultSummary.finalCount}
+                <p className={`text-base font-bold ${dbFailuresCount > 0 ? 'text-rose-700' : 'text-gray-700'}`}>
+                  {dbFailuresCount}
                 </p>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Client,
   ExportSelectionMode,
@@ -174,6 +174,7 @@ export default function App() {
   const [leadSessionMeta, setLeadSessionMeta] = useState<
     Record<string, { generationBatchId?: string; createdAt?: string; customizedAt?: string; exportEligible?: boolean }>
   >({});
+  const leadSessionMetaRef = useRef(leadSessionMeta);
 
   const mergeSessionMeta = (
     leads: LeadRecord[],
@@ -212,8 +213,9 @@ export default function App() {
         SupabaseDataService.getAllLeads(wsId),
         SupabaseDataService.getSearches(wsId)
       ]);
+      const metaToMerge = overrideMeta || leadSessionMetaRef.current;
       setClients(cList);
-      setAllLeads(mergeSessionMeta(leads, overrideMeta || leadSessionMeta));
+      setAllLeads(mergeSessionMeta(leads, metaToMerge));
       setAllSearches(searches);
       if (cList.length > 0 && !activeClient) setActiveClient(cList[0]);
     } catch (err: any) {
@@ -268,16 +270,17 @@ export default function App() {
         exportEligible: true
       })
     );
-    const nextMeta = { ...leadSessionMeta };
+    const nextMeta = { ...leadSessionMetaRef.current };
     for (const lead of tagged) {
       const entry = {
         generationBatchId: batchId,
         createdAt: lead.createdAt || nowIso,
-        exportEligible: true
+        exportEligible: Boolean(lead.id && lead.id.trim())
       };
       if (lead.id) nextMeta[lead.id] = { ...nextMeta[lead.id], ...entry };
       if (lead.profileUrl) nextMeta[lead.profileUrl.toLowerCase()] = { ...nextMeta[lead.profileUrl.toLowerCase()], ...entry };
     }
+    leadSessionMetaRef.current = nextMeta;
     setLeadSessionMeta(nextMeta);
     setCurrentGenerationBatchId(batchId);
     setCurrentGeneratedLeads(tagged);
@@ -287,7 +290,7 @@ export default function App() {
   const markLeadsCustomized = (leadIds: string[], updatedLeads?: LeadRecord[]) => {
     const nowIso = new Date().toISOString();
     setCustomizedLeadIds((prev) => Array.from(new Set([...prev, ...leadIds])));
-    const nextMeta = { ...leadSessionMeta };
+    const nextMeta = { ...leadSessionMetaRef.current };
     for (const id of leadIds) {
       nextMeta[id] = { ...nextMeta[id], customizedAt: nowIso };
     }
@@ -301,6 +304,7 @@ export default function App() {
         }
       }
     }
+    leadSessionMetaRef.current = nextMeta;
     setLeadSessionMeta(nextMeta);
     const updatedById = new Map((updatedLeads || []).map((l) => [l.id, l]));
     const idSet = new Set(leadIds);
@@ -329,16 +333,9 @@ export default function App() {
     const leads = searchResult.leads || [];
     const candidatesFound = searchResult.metrics?.rawCandidatesCount ?? leads.length;
 
-    // Save discovered qualifying leads to the selected client
-    if (leads.length > 0) {
-      const saveRes = await SupabaseDataService.saveLeadsForClient(activeWorkspace.id, targetClient.id, leads);
-      const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
-      const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
-      await loadWorkspaceData(activeWorkspace.id, nextMeta);
-    }
-
+    let searchId: string | undefined;
     try {
-      await SupabaseDataService.saveSearchRecord(
+      const savedSearch = await SupabaseDataService.saveSearchRecord(
         activeWorkspace.id,
         targetClient.id,
         targetClient.name,
@@ -349,23 +346,78 @@ export default function App() {
         leads.length,
         user?.email || 'user'
       );
-      await loadWorkspaceData(activeWorkspace.id);
+      searchId = savedSearch?.id;
     } catch (e) {
       console.warn('[Search History] Failed to save search record:', e);
     }
-    
+
+    let persistedLeads: LeadRecord[] = [];
+    let leadsSaved = 0;
+    let duplicatesSkipped = 0;
+    let unqualifiedRejected = 0;
+    let dbInsertFailures = 0;
+    let persistenceFailures: Array<{ leadName: string; profileUrl?: string; error: string }> = [];
+    let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
+    let persistenceMessage =
+      candidatesFound > 0
+        ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria.`
+        : 'No candidates matched the provided search filters.';
+
+    let activeMeta = leadSessionMetaRef.current;
+
+    if (leads.length > 0) {
+      const hasFollowerFilter =
+        filters.minInstagramFollowers !== undefined || filters.maxInstagramFollowers !== undefined;
+      const saveRes = await SupabaseDataService.saveLeadsForClient(
+        activeWorkspace.id,
+        targetClient.id,
+        leads,
+        {
+          searchId,
+          minInstagramFollowers: filters.minInstagramFollowers,
+          maxInstagramFollowers: filters.maxInstagramFollowers,
+          followerFilterActive: hasFollowerFilter,
+          strictQualification: true
+        }
+      );
+
+      persistedLeads = saveRes.leads || [];
+      leadsSaved = saveRes.savedCount ?? saveRes.added ?? persistedLeads.length;
+      duplicatesSkipped = saveRes.duplicatesSkipped ?? 0;
+      unqualifiedRejected = saveRes.unqualifiedRejected ?? 0;
+      dbInsertFailures = saveRes.dbInsertFailures ?? 0;
+      persistenceFailures = saveRes.failures || [];
+      persistenceStatus = saveRes.persistenceStatus === 'pending' ? 'partial' : saveRes.persistenceStatus;
+      persistenceMessage = saveRes.persistenceMessage;
+
+      if (persistedLeads.length > 0) {
+        activeMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+      } else {
+        setCurrentGeneratedLeads([]);
+        setCurrentGenerationBatchId(null);
+      }
+      if (saveRes.persistenceStatus === 'failed') {
+        setDataError(saveRes.persistenceMessage);
+      }
+    } else {
+      setCurrentGeneratedLeads([]);
+      setCurrentGenerationBatchId(null);
+    }
+
+    await loadWorkspaceData(activeWorkspace.id, activeMeta);
+
     return { 
-        uniqueLeads: leads, 
+        uniqueLeads: persistedLeads, 
         candidatesFound, 
         duplicatesRemoved: searchResult.metrics?.totalDuplicatesRemoved ?? 0, 
-        finalCount: searchResult.metrics?.finalLeadCount ?? leads.length, 
-        persistenceStatus: 'confirmed' as any, 
-        persistenceMessage:
-          leads.length > 0
-            ? `Successfully persisted ${leads.length} qualifying leads to ${targetClient.name}.`
-            : candidatesFound > 0
-            ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria. See the exclusion breakdown below.`
-            : 'No candidates matched the provided search filters.',
+        finalCount: persistedLeads.length, 
+        leadsSaved,
+        duplicatesSkipped,
+        unqualifiedRejected,
+        dbInsertFailures,
+        persistenceFailures,
+        persistenceStatus, 
+        persistenceMessage,
         metrics: searchResult.metrics,
         exclusionBreakdown: searchResult.exclusionBreakdown,
         searchReport: searchResult.searchReport,
@@ -403,17 +455,8 @@ export default function App() {
 
     const leads: RawLead[] = payload.leads || [];
     const candidatesFound = payload.metrics?.businessesRetrieved ?? leads.length;
-    if (leads.length > 0) {
-      const saveRes = await SupabaseDataService.saveLeadsForClient(
-        activeWorkspace.id,
-        targetClient.id,
-        leads as LeadRecord[]
-      );
-      const persistedLeads = (saveRes.leads && saveRes.leads.length > 0) ? saveRes.leads : leads;
-      const nextMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
-      await loadWorkspaceData(activeWorkspace.id, nextMeta);
-    }
 
+    let searchId: string | undefined;
     try {
       const bizFilters: LeadFilter = {
         jobTitles: [params.niche],
@@ -426,7 +469,7 @@ export default function App() {
         companySize: [],
         maxLeads: params.maxResults || 20
       };
-      await SupabaseDataService.saveSearchRecord(
+      const savedSearch = await SupabaseDataService.saveSearchRecord(
         activeWorkspace.id,
         targetClient.id,
         targetClient.name,
@@ -437,23 +480,78 @@ export default function App() {
         leads.length,
         user?.email || 'user'
       );
-      await loadWorkspaceData(activeWorkspace.id);
+      searchId = savedSearch?.id;
     } catch (e) {
       console.warn('[Search History] Failed to save business search record:', e);
     }
 
+    let persistedLeads: LeadRecord[] = [];
+    let leadsSaved = 0;
+    let duplicatesSkipped = 0;
+    let unqualifiedRejected = 0;
+    let dbInsertFailures = 0;
+    let persistenceFailures: Array<{ leadName: string; profileUrl?: string; error: string }> = [];
+    let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
+    let persistenceMessage =
+      candidatesFound > 0
+        ? `0 of ${candidatesFound} discovered businesses met all mandatory contact and follower criteria.`
+        : 'No businesses matched the provided SalesPilot Maps query.';
+
+    let activeMeta = leadSessionMetaRef.current;
+
+    if (leads.length > 0) {
+      const hasFollowerFilter =
+        params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
+      const saveRes = await SupabaseDataService.saveLeadsForClient(
+        activeWorkspace.id,
+        targetClient.id,
+        leads as LeadRecord[],
+        {
+          searchId,
+          minInstagramFollowers: params.minInstagramFollowers,
+          maxInstagramFollowers: params.maxInstagramFollowers,
+          followerFilterActive: hasFollowerFilter,
+          strictQualification: true
+        }
+      );
+
+      persistedLeads = saveRes.leads || [];
+      leadsSaved = saveRes.savedCount ?? saveRes.added ?? persistedLeads.length;
+      duplicatesSkipped = saveRes.duplicatesSkipped ?? 0;
+      unqualifiedRejected = saveRes.unqualifiedRejected ?? 0;
+      dbInsertFailures = saveRes.dbInsertFailures ?? 0;
+      persistenceFailures = saveRes.failures || [];
+      persistenceStatus = saveRes.persistenceStatus === 'pending' ? 'partial' : saveRes.persistenceStatus;
+      persistenceMessage = saveRes.persistenceMessage;
+
+      if (persistedLeads.length > 0) {
+        activeMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+      } else {
+        setCurrentGeneratedLeads([]);
+        setCurrentGenerationBatchId(null);
+      }
+      if (saveRes.persistenceStatus === 'failed') {
+        setDataError(saveRes.persistenceMessage);
+      }
+    } else {
+      setCurrentGeneratedLeads([]);
+      setCurrentGenerationBatchId(null);
+    }
+
+    await loadWorkspaceData(activeWorkspace.id, activeMeta);
+
     return {
-      uniqueLeads: leads,
+      uniqueLeads: persistedLeads,
       candidatesFound,
       duplicatesRemoved: payload.metrics?.duplicatesRemoved ?? 0,
-      finalCount: payload.metrics?.finalLeadCount ?? leads.length,
-      persistenceStatus: 'confirmed' as any,
-      persistenceMessage:
-        leads.length > 0
-          ? `Successfully persisted ${leads.length} SalesPilot Maps business leads to ${targetClient.name}.`
-          : candidatesFound > 0
-          ? `0 of ${candidatesFound} discovered businesses met all mandatory contact and follower criteria. See the exclusion breakdown below.`
-          : 'No businesses matched the provided SalesPilot Maps query.',
+      finalCount: persistedLeads.length,
+      leadsSaved,
+      duplicatesSkipped,
+      unqualifiedRejected,
+      dbInsertFailures,
+      persistenceFailures,
+      persistenceStatus,
+      persistenceMessage,
       metrics: payload.metrics,
       exclusionBreakdown: payload.exclusionBreakdown,
       searchReport: payload.searchReport,

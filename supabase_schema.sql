@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS public.leads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id UUID,
   workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+  client_id UUID REFERENCES public.clients(id) ON DELETE SET NULL,
+  search_id UUID REFERENCES public.lead_searches(id) ON DELETE SET NULL,
   full_name TEXT NOT NULL,
   headline TEXT,
   seniority TEXT,
@@ -78,15 +80,22 @@ CREATE TABLE IF NOT EXISTS public.leads (
   business_phone TEXT,
   business_address TEXT,
   business_city TEXT,
+  business_state TEXT,
   business_country TEXT,
   latitude DOUBLE PRECISION,
   longitude DOUBLE PRECISION,
   business_email TEXT,
+  email_source_url TEXT,
   linkedin_profile_url TEXT,
   contact_person TEXT,
   contact_page_url TEXT,
   contact_source TEXT,
   contact_verification_status TEXT,
+  phone_verification_status TEXT,
+  email_verification_status TEXT,
+  website_verification_status TEXT,
+  linkedin_verification_status TEXT,
+  last_verified_at TIMESTAMPTZ,
   enrichment_source TEXT,
   enriched_at TIMESTAMPTZ,
   other_social_urls JSONB,
@@ -99,6 +108,12 @@ CREATE TABLE IF NOT EXISTS public.leads (
   instagram_verification_evidence TEXT,
   instagram_discovery_source TEXT,
   instagram_last_checked_at TIMESTAMPTZ,
+  instagram_profile_status TEXT,
+  instagram_follower_status TEXT,
+  instagram_followers INTEGER,
+  instagram_followers_source TEXT,
+  instagram_followers_retrieved_at TIMESTAMPTZ,
+  instagram_follower_error_reason TEXT,
   relevance_score DOUBLE PRECISION,
   relevance_explanation TEXT,
   relevance_breakdown JSONB,
@@ -183,7 +198,11 @@ CREATE TABLE IF NOT EXISTS public.instagram_integrations (
 -- INDEXES FOR PERFORMANCE
 CREATE INDEX IF NOT EXISTS idx_clients_workspace ON public.clients(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_leads_workspace ON public.leads(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_leads_workspace_website ON public.leads(workspace_id, business_website);
+CREATE INDEX IF NOT EXISTS idx_leads_workspace_email ON public.leads(workspace_id, business_email);
+CREATE INDEX IF NOT EXISTS idx_leads_workspace_ig_followers ON public.leads(workspace_id, instagram_followers);
 CREATE INDEX IF NOT EXISTS idx_client_leads_client ON public.client_leads(client_id);
+CREATE INDEX IF NOT EXISTS idx_client_leads_workspace_client ON public.client_leads(workspace_id, client_id);
 CREATE INDEX IF NOT EXISTS idx_searches_client ON public.lead_searches(client_id);
 CREATE INDEX IF NOT EXISTS idx_instagram_integrations_workspace ON public.instagram_integrations(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_instagram_integrations_client ON public.instagram_integrations(client_id);
