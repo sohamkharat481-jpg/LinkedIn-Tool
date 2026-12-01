@@ -519,46 +519,151 @@ export class SalesPilotMapsProvider {
     const endpointCheck = this.validateEndpointUrl();
 
     const mapsStart = Date.now();
-    let businesses: SalesPilotBusinessRecord[];
-    try {
-      businesses = await this.searchBusinesses(params);
-      pipelineTrace.push({
-        stage: 'salespilot_maps_api',
-        requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary}`,
-        providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
-        responseStatus: 'HTTP 200 OK',
-        recordsProcessed: 1,
-        successfulRecords: 1,
-        errorMessages: [],
-        durationMs: Date.now() - mapsStart
-      });
-    } catch (err: any) {
-      const apiKey = this.getApiKey();
-      const safeErr = redactSecret(err?.message || 'SalesPilot Maps API error', apiKey);
-      pipelineTrace.push({
-        stage: 'salespilot_maps_api',
-        requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary}`,
-        providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
-        responseStatus: 'ERROR',
-        recordsProcessed: 1,
-        successfulRecords: 0,
-        errorMessages: [safeErr],
-        durationMs: Date.now() - mapsStart
-      });
-      throw err;
+    const targetQualifiedLeads = Math.min(Math.max(params.maxResults || 20, 5), 100);
+    const MAX_DISCOVERY_LIMIT = 80;
+
+    let allBusinesses: SalesPilotBusinessRecord[] = [];
+    let enrichedLeads: RawLead[] = [];
+    let deduped: any = null;
+    let batchIndex = 0;
+    let lastMapsError: any = null;
+
+    const seenSourceRefs = new Set<string>();
+    const seenWebsites = new Set<string>();
+    const seenNames = new Set<string>();
+
+    while (allBusinesses.length < MAX_DISCOVERY_LIMIT) {
+      batchIndex++;
+      const currentBatchMax = batchIndex === 1 ? Math.min(targetQualifiedLeads * 2, 40) : 30;
+      const batchParams = {
+        ...params,
+        maxResults: currentBatchMax
+      };
+
+      try {
+        const fetchedBatch = await this.searchBusinesses(batchParams);
+        if (!fetchedBatch || fetchedBatch.length === 0) {
+          break;
+        }
+
+        let newCountAdded = 0;
+        for (const biz of fetchedBatch) {
+          const refKey = biz.sourceReference ? biz.sourceReference.trim().toLowerCase() : '';
+          const webRaw = biz.website;
+          const webKey = webRaw ? normalizeOfficialWebsiteUrl(webRaw)?.toLowerCase() || '' : '';
+          const nameKey = biz.businessName ? biz.businessName.trim().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+
+          if (refKey && seenSourceRefs.has(refKey)) continue;
+          if (webKey && seenWebsites.has(webKey)) continue;
+          if (nameKey && seenNames.has(nameKey)) continue;
+
+          if (refKey) seenSourceRefs.add(refKey);
+          if (webKey) seenWebsites.add(webKey);
+          if (nameKey) seenNames.add(nameKey);
+
+          allBusinesses.push(biz);
+          newCountAdded++;
+        }
+
+        if (newCountAdded === 0 && batchIndex > 1) {
+          break;
+        }
+
+        const rawLeads = allBusinesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+        const shouldEnrich = params.enrichContacts !== false;
+        enrichedLeads = shouldEnrich
+          ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
+              maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
+              concurrency: enrichOptions.concurrency ?? 8,
+              totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
+            })
+          : rawLeads;
+
+        deduped = filterAndDeduplicateLeads(enrichedLeads, {
+          minInstagramFollowers: params.minInstagramFollowers,
+          maxInstagramFollowers: params.maxInstagramFollowers,
+          jobTitles: [],
+          industry: [],
+          country: params.country,
+          seniority: [],
+          companySize: [],
+          maxLeads: targetQualifiedLeads
+        });
+
+        if (deduped.finalUniqueLeads.length >= targetQualifiedLeads || allBusinesses.length >= MAX_DISCOVERY_LIMIT) {
+          break;
+        }
+      } catch (err: any) {
+        lastMapsError = err;
+        if (batchIndex === 1) {
+          const apiKey = this.getApiKey();
+          const safeErr = redactSecret(err?.message || 'SalesPilot Maps API error', apiKey);
+          pipelineTrace.push({
+            stage: 'salespilot_maps_api',
+            requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary}`,
+            providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
+            responseStatus: 'ERROR',
+            recordsProcessed: 1,
+            successfulRecords: 0,
+            errorMessages: [safeErr],
+            durationMs: Date.now() - mapsStart
+          });
+          throw err;
+        }
+        break;
+      }
     }
 
+    if (!deduped && allBusinesses.length === 0) {
+      if (lastMapsError) throw lastMapsError;
+      throw new Error('SalesPilot Maps API returned no businesses.');
+    }
+
+    if (!deduped) {
+      const rawLeads = allBusinesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+      enrichedLeads = params.enrichContacts !== false
+        ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
+            maxLeadsToEnrich: Math.max(rawLeads.length, 25),
+            concurrency: enrichOptions.concurrency ?? 8,
+            totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
+          })
+        : rawLeads;
+      deduped = filterAndDeduplicateLeads(enrichedLeads, {
+        minInstagramFollowers: params.minInstagramFollowers,
+        maxInstagramFollowers: params.maxInstagramFollowers,
+        jobTitles: [],
+        industry: [],
+        country: params.country,
+        seniority: [],
+        companySize: [],
+        maxLeads: targetQualifiedLeads
+      });
+    }
+
+    const businesses = allBusinesses;
+    const rawLeadsForTrace = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
+
+    pipelineTrace.push({
+      stage: 'salespilot_maps_api',
+      requestReceived: `POST /api/salespilot-maps/search — query: ${safeQuerySummary} (Batches: ${batchIndex}, Total discovered: ${businesses.length})`,
+      providerInvoked: `SalesPilot Maps API (${endpointCheck.sanitizedOrigin})`,
+      responseStatus: 'HTTP 200 OK',
+      recordsProcessed: businesses.length,
+      successfulRecords: businesses.length,
+      errorMessages: [],
+      durationMs: Date.now() - mapsStart
+    });
+
     const discoveryStart = Date.now();
-    const rawLeads = businesses.map((biz) => this.mapBusinessToRawLead(biz, params));
-    const withMapsWebsite = rawLeads.filter((l) => Boolean(l.businessWebsite)).length;
-    const withMapsPhone = rawLeads.filter((l) => Boolean(l.businessPhone)).length;
+    const withMapsWebsite = rawLeadsForTrace.filter((l) => Boolean(l.businessWebsite)).length;
+    const withMapsPhone = rawLeadsForTrace.filter((l) => Boolean(l.businessPhone)).length;
     pipelineTrace.push({
       stage: 'business_discovery',
-      requestReceived: `Normalize ${businesses.length} Maps places`,
+      requestReceived: `Normalize ${businesses.length} Maps places across ${batchIndex} discovery batches`,
       providerInvoked: 'SalesPilotMapsProvider.mapBusinessToRawLead',
       responseStatus: businesses.length > 0 ? 'OK' : 'EMPTY',
       recordsProcessed: businesses.length,
-      successfulRecords: rawLeads.length,
+      successfulRecords: rawLeadsForTrace.length,
       errorMessages:
         businesses.length - withMapsWebsite > 0
           ? [`${businesses.length - withMapsWebsite} places returned without an official website`, `${businesses.length - withMapsPhone} places without phone`]
@@ -566,30 +671,9 @@ export class SalesPilotMapsProvider {
       durationMs: Math.max(1, Date.now() - discoveryStart)
     });
 
-    // CRITICAL: Website inspection & contact/social enrichment MUST complete BEFORE mandatory validation!
-    const shouldEnrich = params.enrichContacts !== false;
     const enrichStart = Date.now();
-    const enrichedLeads = shouldEnrich
-      ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
-          maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(rawLeads.length, 25),
-          concurrency: enrichOptions.concurrency ?? 8,
-          totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
-        })
-      : rawLeads;
     const enrichDurationMs = Date.now() - enrichStart;
-
     const dedupeStart = Date.now();
-    // NOW evaluate mandatory contact requirements, follower range filtering, and deduplication on enriched leads!
-    const deduped = filterAndDeduplicateLeads(enrichedLeads, {
-      minInstagramFollowers: params.minInstagramFollowers,
-      maxInstagramFollowers: params.maxInstagramFollowers,
-      jobTitles: [],
-      industry: [],
-      country: params.country,
-      seniority: [],
-      companySize: [],
-      maxLeads: params.maxResults || 50
-    });
     const dedupeDurationMs = Math.max(1, Date.now() - dedupeStart);
 
     const perLeadDiagnostics = deduped.perLeadDiagnostics || [];
@@ -610,7 +694,7 @@ export class SalesPilotMapsProvider {
       stage: 'website_enrichment',
       requestReceived: `Inspect ${sitesAttempted} official business websites`,
       providerInvoked: 'LeadEnrichmentService + InstagramDiscoveryService',
-      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
+      responseStatus: params.enrichContacts !== false ? 'COMPLETED' : 'SKIPPED',
       recordsProcessed: sitesAttempted,
       successfulRecords: sitesSucceeded,
       errorMessages: siteErrors,
@@ -618,19 +702,19 @@ export class SalesPilotMapsProvider {
     });
 
     const emailsExtracted = enrichedLeads.filter((l) => Boolean(l.businessEmail)).length;
-    const emailFailures = Array.from(
+    const emailFailures: string[] = Array.from(
       new Set(
         perLeadDiagnostics
-          .filter((d) => !d.extractedEmail && d.website)
-          .map((d) => `${d.businessName}: ${d.emailExtractionStatus}${d.websiteFetchStatus && d.websiteFetchStatus !== 'HTTP 200 OK' ? ` (${d.websiteFetchStatus})` : ''}`)
+          .filter((d: PerLeadEnrichmentDiagnostic) => !d.extractedEmail && d.website)
+          .map((d: PerLeadEnrichmentDiagnostic) => `${d.businessName}: ${d.emailExtractionStatus}`)
       )
-    ).slice(0, 8);
+    ) as string[];
 
     pipelineTrace.push({
       stage: 'email_extraction',
       requestReceived: `Extract public emails from homepage, /contact, /about, mailto:, and JSON-LD`,
       providerInvoked: 'InstagramDiscoveryService.inspectWebsiteDeep',
-      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
+      responseStatus: params.enrichContacts !== false ? 'COMPLETED' : 'SKIPPED',
       recordsProcessed: sitesAttempted,
       successfulRecords: emailsExtracted,
       errorMessages: emailFailures,
@@ -640,12 +724,12 @@ export class SalesPilotMapsProvider {
     const igFound = deduped.searchReport.instagramProfileFound;
     pipelineTrace.push({
       stage: 'instagram_discovery',
-      requestReceived: `Discover official Instagram profiles for ${rawLeads.length} businesses`,
+      requestReceived: `Discover official Instagram profiles for ${rawLeadsForTrace.length} businesses`,
       providerInvoked: 'InstagramDiscoveryService (Website Links + Wikidata P2003)',
-      responseStatus: shouldEnrich ? 'COMPLETED' : 'SKIPPED',
-      recordsProcessed: rawLeads.length,
+      responseStatus: params.enrichContacts !== false ? 'COMPLETED' : 'SKIPPED',
+      recordsProcessed: rawLeadsForTrace.length,
       successfulRecords: igFound,
-      errorMessages: igFound < rawLeads.length ? [`${rawLeads.length - igFound} businesses had no public Instagram profile discovered`] : [],
+      errorMessages: igFound < rawLeadsForTrace.length ? [`${rawLeadsForTrace.length - igFound} businesses had no public Instagram profile discovered`] : [],
       durationMs: enrichDurationMs
     });
 
@@ -678,7 +762,7 @@ export class SalesPilotMapsProvider {
       successfulRecords: deduped.finalUniqueLeads.length,
       errorMessages:
         deduped.exclusionBreakdown.totalExcluded > 0
-          ? [`Excluded ${deduped.exclusionBreakdown.totalExcluded} candidates`]
+          ? [`Excluded ${deduped.exclusionBreakdown.totalExcluded} candidates across ${batchIndex} discovery batches`]
           : [],
       durationMs: dedupeDurationMs
     });
