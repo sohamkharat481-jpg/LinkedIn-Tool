@@ -30,7 +30,11 @@ import {
 } from '../services/leadNormalizer';
 
 import { checkMandatoryContactInfo, getLeadFollowerCount } from '../services/deduplication';
-import { saveQualifiedLeads } from './leadPersistenceService';
+import {
+    saveQualifiedLeads,
+    scanOrphanedWorkspaceLeads,
+    recoverOrphanedWorkspaceLeads
+} from './leadPersistenceService';
 
 export const dataRouter = express.Router();
 
@@ -947,8 +951,12 @@ const handleSaveWorkspaceLeads = async (req: Request, res: Response, forceStrict
         const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
         res.status(status).json({
             success: false,
+            qualifiedCandidatesCount: 0,
             savedCount: 0,
             added: 0,
+            insertedLeadsCount: 0,
+            linkedClientLeadsCount: 0,
+            readbackVerifiedCount: 0,
             duplicatesSkipped: 0,
             unqualifiedRejected: 0,
             dbInsertFailures: Array.isArray(leads) ? leads.length : 0,
@@ -968,6 +976,161 @@ dataRouter.post('/workspaces/:workspaceId/leads', (req: Request, res: Response) 
 
 dataRouter.post('/workspaces/:workspaceId/leads/qualified', (req: Request, res: Response) => {
     return handleSaveWorkspaceLeads(req, res, true);
+});
+
+dataRouter.get('/workspaces/:workspaceId/leads/orphans', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    try {
+        const clientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : undefined;
+        const minFollowers = req.query.minInstagramFollowers !== undefined && req.query.minInstagramFollowers !== ''
+            ? Number(req.query.minInstagramFollowers)
+            : undefined;
+        const maxFollowers = req.query.maxInstagramFollowers !== undefined && req.query.maxInstagramFollowers !== ''
+            ? Number(req.query.maxInstagramFollowers)
+            : undefined;
+        const followerFilterActive = req.query.followerFilterActive === 'true' || minFollowers !== undefined || maxFollowers !== undefined;
+        const strictQualification = req.query.strictQualification !== 'false';
+
+        const dbClient = getRequestDbClient(req);
+        const result = await scanOrphanedWorkspaceLeads(auth.user?.userId || '', workspaceId, {
+            clientId,
+            minInstagramFollowers: minFollowers,
+            maxInstagramFollowers: maxFollowers,
+            followerFilterActive,
+            strictQualification,
+            dbClient
+        });
+
+        if (!result.success) {
+            const lowerErr = (result.error || '').toLowerCase();
+            const status = lowerErr.includes('unavailable') ? 503 : lowerErr.includes('rls') || lowerErr.includes('permission') ? 403 : 500;
+            return res.status(status).json(result);
+        }
+
+        return res.status(200).json(result);
+    } catch (err: any) {
+        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
+        return res.status(status).json({
+            success: false,
+            workspaceId,
+            scannedTotal: 0,
+            alreadyLinkedCount: 0,
+            orphanedFoundCount: 0,
+            qualifiedOrphansCount: 0,
+            unqualifiedOrphansCount: 0,
+            duplicatesInTargetClientCount: 0,
+            orphans: [],
+            rejectedDetails: [],
+            error: err.message || 'Failed to scan orphaned workspace leads'
+        });
+    }
+});
+
+dataRouter.post('/workspaces/:workspaceId/leads/recover', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    const {
+        clientId,
+        leadIds,
+        searchId,
+        minInstagramFollowers,
+        maxInstagramFollowers,
+        followerFilterActive,
+        strictQualification
+    } = req.body || {};
+
+    if (!clientId || typeof clientId !== 'string' || !clientId.trim()) {
+        return res.status(400).json({
+            success: false,
+            workspaceId,
+            clientId: '',
+            scannedTotal: 0,
+            alreadyLinkedCount: 0,
+            orphanedFoundCount: 0,
+            qualifiedCandidatesCount: 0,
+            recoveredCount: 0,
+            savedCount: 0,
+            added: 0,
+            insertedLeadsCount: 0,
+            linkedClientLeadsCount: 0,
+            readbackVerifiedCount: 0,
+            skippedUnqualifiedCount: 0,
+            duplicatesSkipped: 0,
+            dbInsertFailures: 1,
+            leads: [],
+            failures: [{ leadName: 'Request', error: 'clientId is required to recover orphaned leads.' }],
+            rejectedDetails: [],
+            persistenceStatus: 'failed',
+            persistenceMessage: 'clientId is required to recover orphaned leads.',
+            error: 'clientId is required to recover orphaned leads.'
+        });
+    }
+
+    try {
+        const hasFollowerFilter = Boolean(
+            followerFilterActive === true ||
+            minInstagramFollowers !== undefined ||
+            maxInstagramFollowers !== undefined
+        );
+        const dbClient = getRequestDbClient(req);
+        const result = await recoverOrphanedWorkspaceLeads(auth.user?.userId || '', workspaceId, {
+            clientId: clientId.trim(),
+            leadIds: Array.isArray(leadIds) ? leadIds : undefined,
+            searchId,
+            organizationId: auth.user?.organizationId,
+            minInstagramFollowers,
+            maxInstagramFollowers,
+            followerFilterActive: hasFollowerFilter,
+            strictQualification: strictQualification !== false,
+            dbClient
+        });
+
+        if (result.persistenceStatus === 'failed') {
+            const lowerErr = (result.error || result.persistenceMessage || '').toLowerCase();
+            const status =
+                lowerErr.includes('unavailable')
+                    ? 503
+                    : lowerErr.includes('rls') || lowerErr.includes('denied') || lowerErr.includes('permission')
+                    ? 403
+                    : lowerErr.includes('not found')
+                    ? 404
+                    : 500;
+            return res.status(status).json(result);
+        }
+
+        return res.status(200).json(result);
+    } catch (err: any) {
+        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
+        return res.status(status).json({
+            success: false,
+            workspaceId,
+            clientId: clientId.trim(),
+            scannedTotal: 0,
+            alreadyLinkedCount: 0,
+            orphanedFoundCount: 0,
+            qualifiedCandidatesCount: 0,
+            recoveredCount: 0,
+            savedCount: 0,
+            added: 0,
+            insertedLeadsCount: 0,
+            linkedClientLeadsCount: 0,
+            readbackVerifiedCount: 0,
+            skippedUnqualifiedCount: 0,
+            duplicatesSkipped: 0,
+            dbInsertFailures: 1,
+            leads: [],
+            failures: [{ leadName: 'Request', error: err.message || 'Lead recovery failed' }],
+            rejectedDetails: [],
+            persistenceStatus: 'failed',
+            persistenceMessage: err.message || 'Lead recovery failed',
+            error: err.message || 'Lead recovery failed'
+        });
+    }
 });
 
 dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/status', async (req: Request, res: Response) => {

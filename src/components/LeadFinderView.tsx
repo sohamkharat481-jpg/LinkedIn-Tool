@@ -27,7 +27,11 @@ interface LeadFinderViewProps {
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    qualifiedCandidatesCount?: number;
     leadsSaved?: number;
+    insertedLeadsCount?: number;
+    linkedClientLeadsCount?: number;
+    readbackVerifiedCount?: number;
     duplicatesSkipped?: number;
     unqualifiedRejected?: number;
     dbInsertFailures?: number;
@@ -59,7 +63,48 @@ interface LeadFinderViewProps {
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    qualifiedCandidatesCount?: number;
     leadsSaved?: number;
+    insertedLeadsCount?: number;
+    linkedClientLeadsCount?: number;
+    readbackVerifiedCount?: number;
+    duplicatesSkipped?: number;
+    unqualifiedRejected?: number;
+    dbInsertFailures?: number;
+    persistenceFailures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
+    persistenceStatus: LeadPersistenceStatus;
+    persistenceMessage: string;
+    exclusionBreakdown?: LeadExclusionBreakdown;
+    searchReport?: LeadSearchReport;
+    perLeadDiagnostics?: PerLeadEnrichmentDiagnostic[];
+    pipelineTrace?: PipelineStageTrace[];
+    metrics?: any;
+  }>;
+  onExecuteUnifiedSearch?: (
+    params: {
+      industry?: string | string[];
+      niche?: string;
+      jobTitles?: string | string[];
+      country: string;
+      city?: string;
+      companyName?: string;
+      companySize?: string[];
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
+      maxLeads: number;
+      keywords?: string;
+    },
+    targetClient: Client
+  ) => Promise<{
+    uniqueLeads: RawLead[];
+    candidatesFound: number;
+    duplicatesRemoved: number;
+    finalCount: number;
+    qualifiedCandidatesCount?: number;
+    leadsSaved?: number;
+    insertedLeadsCount?: number;
+    linkedClientLeadsCount?: number;
+    readbackVerifiedCount?: number;
     duplicatesSkipped?: number;
     unqualifiedRejected?: number;
     dbInsertFailures?: number;
@@ -144,6 +189,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   onSelectClient,
   onExecuteSearch,
   onExecuteBusinessSearch,
+  onExecuteUnifiedSearch,
   onNavigateToLeads,
   onNavigateToSettings,
   onExportGeneratedLeads,
@@ -151,8 +197,19 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   providerType,
   onEnableMockMode
 }) => {
-  // Search Mode state: 'business' | 'manual' | 'profile'
-  const [searchMode, setSearchMode] = useState<'business' | 'manual' | 'profile'>('business');
+  // Search Mode state: 'unified' | 'business' | 'manual' | 'profile'
+  const [searchMode, setSearchMode] = useState<'unified' | 'business' | 'manual' | 'profile'>('unified');
+
+  // Unified Multi-Platform Search State
+  const [unifiedIndustry, setUnifiedIndustry] = useState('Technology & SaaS');
+  const [unifiedJobTitle, setUnifiedJobTitle] = useState('Founder, CEO');
+  const [unifiedCountry, setUnifiedCountry] = useState('United States');
+  const [unifiedCity, setUnifiedCity] = useState('');
+  const [unifiedCompanyName, setUnifiedCompanyName] = useState('');
+  const [unifiedCompanySize, setUnifiedCompanySize] = useState<CompanySizeRange[]>([]);
+  const [unifiedMinFollowers, setUnifiedMinFollowers] = useState<string | number>('');
+  const [unifiedMaxFollowers, setUnifiedMaxFollowers] = useState<string | number>('');
+  const [unifiedMaxLeads, setUnifiedMaxLeads] = useState<number>(20);
 
   // Business Discovery (SalesPilot Maps) Mode state
   const [bizNiche, setBizNiche] = useState('Clinical Dietitian');
@@ -205,7 +262,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
     candidatesFound: number;
     duplicatesRemoved: number;
     finalCount: number;
+    qualifiedCandidatesCount?: number;
     leadsSaved?: number;
+    insertedLeadsCount?: number;
+    linkedClientLeadsCount?: number;
+    readbackVerifiedCount?: number;
     duplicatesSkipped?: number;
     unqualifiedRejected?: number;
     dbInsertFailures?: number;
@@ -263,6 +324,14 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       setCompanySize(companySize.filter((c) => c !== size));
     } else {
       setCompanySize([...companySize, size]);
+    }
+  };
+
+  const toggleUnifiedCompanySize = (size: CompanySizeRange) => {
+    if (unifiedCompanySize.includes(size)) {
+      setUnifiedCompanySize(unifiedCompanySize.filter((c) => c !== size));
+    } else {
+      setUnifiedCompanySize([...unifiedCompanySize, size]);
     }
   };
 
@@ -382,7 +451,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         candidatesFound: result.candidatesFound,
         duplicatesRemoved: result.duplicatesRemoved,
         finalCount: result.finalCount,
+        qualifiedCandidatesCount: result.qualifiedCandidatesCount,
         leadsSaved: result.leadsSaved,
+        insertedLeadsCount: result.insertedLeadsCount,
+        linkedClientLeadsCount: result.linkedClientLeadsCount,
+        readbackVerifiedCount: result.readbackVerifiedCount,
         duplicatesSkipped: result.duplicatesSkipped,
         unqualifiedRejected: result.unqualifiedRejected,
         dbInsertFailures: result.dbInsertFailures,
@@ -466,7 +539,11 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           candidatesFound: data.metrics?.businessesRetrieved ?? (data.leads || []).length,
           duplicatesRemoved: data.metrics?.duplicatesRemoved ?? 0,
           finalCount: data.metrics?.finalLeadCount ?? (data.leads || []).length,
+          qualifiedCandidatesCount: data.metrics?.finalLeadCount ?? (data.leads || []).length,
           leadsSaved: 0,
+          insertedLeadsCount: 0,
+          linkedClientLeadsCount: 0,
+          readbackVerifiedCount: 0,
           duplicatesSkipped: 0,
           unqualifiedRejected: 0,
           dbInsertFailures: 0,
@@ -484,6 +561,103 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       setSearchResultSummary(summary);
     } catch (err: any) {
       setSearchError(err.message || 'An error occurred during SalesPilot Maps discovery.');
+    } finally {
+      setIsSearching(false);
+      setProgressState(null);
+    }
+  };
+
+  const handleRunUnifiedSearch = async () => {
+    if (!activeClient) {
+      setSearchError('Please select or create an active target client first.');
+      return;
+    }
+
+    if (!unifiedCountry.trim()) {
+      setSearchError('Country is required for multi-platform lead discovery.');
+      return;
+    }
+
+    const minF = unifiedMinFollowers !== '' ? Number(unifiedMinFollowers) : undefined;
+    const maxF = unifiedMaxFollowers !== '' ? Number(unifiedMaxFollowers) : undefined;
+
+    if (minF !== undefined && minF < 0) {
+      setSearchError('Minimum followers cannot be negative.');
+      return;
+    }
+    if (maxF !== undefined && maxF < 0) {
+      setSearchError('Maximum followers cannot be negative.');
+      return;
+    }
+    if (minF !== undefined && maxF !== undefined && minF > maxF) {
+      setSearchError(`Minimum followers (${minF.toLocaleString()}) cannot be greater than maximum followers (${maxF.toLocaleString()}).`);
+      return;
+    }
+
+    setIsSearching(true);
+    setSearchError(null);
+    setSearchResultSummary(null);
+
+    try {
+      setProgressState({ step: 1, message: 'Discovering prospects across LinkedIn/Wikidata & Maps places...' });
+
+      if (onExecuteUnifiedSearch) {
+        const result = await onExecuteUnifiedSearch({
+          industry: unifiedIndustry.trim() || undefined,
+          niche: unifiedIndustry.trim() || undefined,
+          jobTitles: unifiedJobTitle.trim() ? unifiedJobTitle.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          country: unifiedCountry.trim(),
+          city: unifiedCity.trim() || undefined,
+          companyName: unifiedCompanyName.trim() || undefined,
+          companySize: unifiedCompanySize.length > 0 ? unifiedCompanySize : undefined,
+          minInstagramFollowers: minF,
+          maxInstagramFollowers: maxF,
+          maxLeads: unifiedMaxLeads
+        }, activeClient);
+
+        setSearchResultSummary({
+          candidatesFound: result.candidatesFound,
+          duplicatesRemoved: result.duplicatesRemoved,
+          finalCount: result.finalCount,
+          qualifiedCandidatesCount: result.qualifiedCandidatesCount,
+          leadsSaved: result.leadsSaved,
+          insertedLeadsCount: result.insertedLeadsCount,
+          linkedClientLeadsCount: result.linkedClientLeadsCount,
+          readbackVerifiedCount: result.readbackVerifiedCount,
+          duplicatesSkipped: result.duplicatesSkipped,
+          unqualifiedRejected: result.unqualifiedRejected,
+          dbInsertFailures: result.dbInsertFailures,
+          persistenceFailures: result.persistenceFailures,
+          persistenceStatus: result.persistenceStatus,
+          persistenceMessage: result.persistenceMessage,
+          uniqueLeads: result.uniqueLeads,
+          metrics: result.metrics,
+          exclusionBreakdown: result.exclusionBreakdown,
+          searchReport: result.searchReport,
+          perLeadDiagnostics: result.perLeadDiagnostics,
+          pipelineTrace: result.pipelineTrace
+        });
+      } else {
+        // Fallback to onExecuteSearch with unified parameters
+        const cleanTitles = unifiedJobTitle.trim() ? unifiedJobTitle.split(',').map((s) => s.trim()).filter(Boolean) : [unifiedIndustry.trim() || 'Business'];
+        const cleanIndustries = unifiedIndustry.trim() ? [unifiedIndustry.trim()] : [];
+        const outcome = await onExecuteSearch({
+          jobTitles: cleanTitles,
+          industry: cleanIndustries,
+          country: unifiedCountry.trim(),
+          city: unifiedCity.trim() || undefined,
+          companyName: unifiedCompanyName.trim() || undefined,
+          minInstagramFollowers: minF,
+          maxInstagramFollowers: maxF,
+          seniority: [],
+          companySize: unifiedCompanySize,
+          maxLeads: unifiedMaxLeads
+        }, activeClient);
+
+        setSearchResultSummary(outcome);
+      }
+    } catch (err: any) {
+      setSearchError(err.message || 'Unified multi-platform lead search failed.');
     } finally {
       setIsSearching(false);
       setProgressState(null);
@@ -576,44 +750,340 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       )}
 
       {/* Mode Selector Tabs */}
-        <div className="flex flex-wrap bg-gray-100 p-1 rounded-2xl max-w-2xl gap-1">
-          <button
-            type="button"
-            onClick={() => setSearchMode('business')}
-            className={`flex-1 min-w-[170px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-              searchMode === 'business'
-                ? 'bg-white text-emerald-900 shadow-sm'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <Building2 className="w-4 h-4 text-emerald-600" />
-            A. Business Discovery
-          </button>
-          <button
-            type="button"
-            onClick={() => setSearchMode('manual')}
-            className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-              searchMode === 'manual'
-                ? 'bg-white text-blue-900 shadow-sm'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <Filter className="w-4 h-4 text-blue-600" />
-            B. Manual Filters
-          </button>
-          <button
-            type="button"
-            onClick={() => setSearchMode('profile')}
-            className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-              searchMode === 'profile'
-                ? 'bg-white text-blue-900 shadow-sm'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <Link className="w-4 h-4 text-purple-600" />
-            C. LinkedIn Profile Mode
-          </button>
+      <div className="flex flex-wrap bg-gray-100 p-1 rounded-2xl max-w-3xl gap-1">
+        <button
+          type="button"
+          onClick={() => setSearchMode('unified')}
+          className={`flex-1 min-w-[170px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            searchMode === 'unified'
+              ? 'bg-white text-indigo-950 shadow-xs'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-indigo-600" />
+          Unified Lead Discovery
+        </button>
+        <button
+          type="button"
+          onClick={() => setSearchMode('business')}
+          className={`flex-1 min-w-[150px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            searchMode === 'business'
+              ? 'bg-white text-emerald-900 shadow-xs'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          <Building2 className="w-4 h-4 text-emerald-600" />
+          Business Discovery
+        </button>
+        <button
+          type="button"
+          onClick={() => setSearchMode('manual')}
+          className={`flex-1 min-w-[140px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            searchMode === 'manual'
+              ? 'bg-white text-blue-900 shadow-xs'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          <Filter className="w-4 h-4 text-blue-600" />
+          Manual Filters
+        </button>
+        <button
+          type="button"
+          onClick={() => setSearchMode('profile')}
+          className={`flex-1 min-w-[140px] py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            searchMode === 'profile'
+              ? 'bg-white text-purple-900 shadow-xs'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          <Link className="w-4 h-4 text-purple-600" />
+          Profile Mode
+        </button>
+      </div>
+
+      {/* UNIFIED MULTI-PLATFORM DISCOVERY MODE VIEW */}
+      {searchMode === 'unified' && (
+        <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-600" /> Unified Multi-Platform Lead Discovery
+              </h2>
+              <p className="text-xs text-gray-500">
+                Combines public LinkedIn profile discovery with physical business places, cross-references corporate websites, and enforces strict contact verification.
+              </p>
+            </div>
+            <span className="text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-3 py-1 rounded-xl shrink-0">
+              Multi-Platform Pipeline
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* Industry / Niche */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Industry / Niche *
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Technology & SaaS, Healthcare, Real Estate, Dental Clinic"
+                value={unifiedIndustry}
+                onChange={(e) => setUnifiedIndustry(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {POPULAR_INDUSTRY_PRESETS.slice(0, 4).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setUnifiedIndustry(preset)}
+                    className="text-[11px] bg-gray-50 hover:bg-indigo-50 text-gray-600 hover:text-indigo-700 border border-gray-200 hover:border-indigo-200 px-2 py-0.5 rounded-lg transition-colors cursor-pointer"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Job Title / Profession */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Job Title / Profession (Comma-separated)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Founder, CEO, VP of Sales, Marketing Director"
+                value={unifiedJobTitle}
+                onChange={(e) => setUnifiedJobTitle(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {['Founder', 'CEO', 'Marketing Director', 'Managing Director'].map((title) => (
+                  <button
+                    key={title}
+                    type="button"
+                    onClick={() => {
+                      if (!unifiedJobTitle.includes(title)) {
+                        setUnifiedJobTitle(unifiedJobTitle ? `${unifiedJobTitle}, ${title}` : title);
+                      }
+                    }}
+                    className="text-[11px] bg-gray-50 hover:bg-indigo-50 text-gray-600 hover:text-indigo-700 border border-gray-200 hover:border-indigo-200 px-2 py-0.5 rounded-lg transition-colors cursor-pointer"
+                  >
+                    + {title}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Country */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Country *
+              </label>
+              <select
+                value={unifiedCountry}
+                onChange={(e) => setUnifiedCountry(e.target.value)}
+                className="w-full text-xs font-medium border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              >
+                {POPULAR_COUNTRIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* City */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                City (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. San Francisco, London, Sydney, Austin"
+                value={unifiedCity}
+                onChange={(e) => setUnifiedCity(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+            </div>
+
+            {/* Company Name */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Target Company Name (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Stripe, Shopify, or leave blank for industry-wide search"
+                value={unifiedCompanyName}
+                onChange={(e) => setUnifiedCompanyName(e.target.value)}
+                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+            </div>
+
+            {/* Leads to Deliver */}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                Target Leads to Deliver
+              </label>
+              <div className="flex items-center gap-2">
+                {[10, 20, 50, 100].map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => setUnifiedMaxLeads(num)}
+                    className={`flex-1 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      unifiedMaxLeads === num
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white text-gray-700 border-gray-200 hover:border-gray-300'
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Company Size */}
+          <div>
+            <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+              Company Size (Employees - Optional)
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {COMPANY_SIZE_OPTIONS.map((size) => {
+                const isSelected = unifiedCompanySize.includes(size);
+                return (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => toggleUnifiedCompanySize(size)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
+                        : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'
+                    }`}
+                  >
+                    {size} employees
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Instagram Follower Filter Card */}
+          <div className="bg-gradient-to-r from-pink-50/70 via-purple-50/70 to-indigo-50/70 border border-pink-200 p-4 rounded-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1">
+                  <Instagram className="w-3 h-3" /> Meta Graph API v26.0
+                </span>
+                <span className="text-[11px] text-gray-700 font-medium">
+                  Verified Instagram Follower Range Filter (Inclusive)
+                </span>
+              </div>
+              {(unifiedMinFollowers !== '' || unifiedMaxFollowers !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnifiedMinFollowers('');
+                    setUnifiedMaxFollowers('');
+                  }}
+                  className="text-[11px] text-pink-700 hover:text-pink-900 underline font-medium cursor-pointer"
+                >
+                  Clear filter
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  Minimum Followers
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 1000"
+                  value={unifiedMinFollowers}
+                  onChange={(e) => setUnifiedMinFollowers(e.target.value)}
+                  className="w-full text-xs border border-pink-200 bg-white rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                  Maximum Followers
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 50000"
+                  value={unifiedMaxFollowers}
+                  onChange={(e) => setUnifiedMaxFollowers(e.target.value)}
+                  className="w-full text-xs border border-pink-200 bg-white rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
+                />
+              </div>
+            </div>
+            <p className="text-[10px] text-gray-500">
+              When configured, only prospects with verified Instagram business profiles and follower counts within range are approved.
+            </p>
+          </div>
+
+          {/* Verification Pipeline Standards */}
+          <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-2">
+            <div className="flex items-center gap-2 text-slate-900 font-bold text-xs uppercase tracking-wider">
+              <ShieldCheck className="w-4 h-4 text-indigo-600" />
+              Verified Contact Quality Guarantee
+            </div>
+            <p className="text-xs text-slate-600">
+              All multi-platform leads pass through individual verification steps before qualification:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1 text-xs">
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>DNS MX Mail Resolution</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>E.164 Phone Formatting</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>LinkedIn Profile Cross-Ref</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-gray-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Zero Fabricated Data</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Action Button */}
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleRunUnifiedSearch}
+              disabled={isSearching || !activeClient}
+              className={`flex items-center gap-2 px-6 py-3 rounded-xl text-xs font-bold text-white transition-all shadow-md cursor-pointer ${
+                isSearching || !activeClient
+                  ? 'bg-gray-400 cursor-not-allowed opacity-75'
+                  : 'bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99]'
+              }`}
+            >
+              {isSearching ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Discovering & Verifying Multi-Platform Leads...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Find Multi-Platform Leads</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
+      )}
 
       {/* BUSINESS DISCOVERY (SALESPILOT MAPS API) MODE VIEW */}
       {searchMode === 'business' && (
@@ -1426,10 +1896,13 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         const businessesEnrichedCount = summaryReport?.successfullyEnriched ?? 0;
         const igFollowersVerifiedCount = summaryReport?.followerCountRetrieved ?? 0;
         const qualifiedPipelineCount =
+          searchResultSummary.qualifiedCandidatesCount ??
           summaryReport?.finalQualifyingLeads ??
           searchResultSummary.metrics?.finalLeadCount ??
           leads.length;
-        const leadsSavedCount = searchResultSummary.leadsSaved ?? leads.length;
+        const leadsSavedCount = searchResultSummary.readbackVerifiedCount ?? searchResultSummary.leadsSaved ?? 0;
+        const insertedLeadsCount = searchResultSummary.insertedLeadsCount ?? leadsSavedCount;
+        const linkedClientLeadsCount = searchResultSummary.linkedClientLeadsCount ?? leadsSavedCount;
         const duplicatesSkippedCount =
           (searchResultSummary.duplicatesSkipped ?? 0) + (searchResultSummary.duplicatesRemoved ?? 0);
         const unqualifiedRejectedCount =
@@ -1468,10 +1941,10 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   {persistenceFailed
                     ? `CRM Save Failed — ${dbFailuresCount} qualified lead(s) could not be saved`
                     : persistencePartial
-                    ? `Partial CRM Save — ${leadsSavedCount} saved, ${dbFailuresCount} failed`
+                    ? `Partial CRM Save — ${leadsSavedCount} verified in DB, ${dbFailuresCount} failed`
                     : followerRetrievalFailed
                     ? `Follower Filtering Blocked — Follower Retrieval Failed (${leadsSavedCount} saved)`
-                    : `Search completed — ${leadsSavedCount} qualified lead(s) saved to CRM.`}
+                    : `Search completed — ${leadsSavedCount} qualified lead(s) verified & saved to CRM.`}
                 </h3>
                 {followerRetrievalFailed && (
                   <p className="text-xs font-semibold text-rose-800 mt-1">
@@ -1510,7 +1983,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
 
             {/* Pipeline & CRM Persistence Counters */}
             <div
-              className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center bg-white/85 p-3 rounded-xl border ${
+              className={`grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center bg-white/85 p-3 rounded-xl border ${
                 persistenceFailed
                   ? 'border-rose-200'
                   : followerRetrievalFailed || persistencePartial
@@ -1531,24 +2004,32 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 <p className="text-base font-bold text-purple-700">{igFollowersVerifiedCount}</p>
               </div>
               <div className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-200">
-                <p className="text-[10px] text-indigo-700 font-semibold uppercase">Qualified Leads</p>
+                <p className="text-[10px] text-indigo-700 font-semibold uppercase">Qualified Candidates</p>
                 <p className="text-base font-bold text-indigo-700">{qualifiedPipelineCount}</p>
               </div>
+              <div className="p-2 rounded-lg bg-sky-50/70 border border-sky-200">
+                <p className="text-[10px] text-sky-700 font-semibold uppercase">Inserted in Leads DB</p>
+                <p className="text-base font-bold text-sky-700">{insertedLeadsCount}</p>
+              </div>
+              <div className="p-2 rounded-lg bg-teal-50/70 border border-teal-200">
+                <p className="text-[10px] text-teal-700 font-semibold uppercase">Linked Client Leads</p>
+                <p className="text-base font-bold text-teal-700">{linkedClientLeadsCount}</p>
+              </div>
               <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
-                <p className="text-[10px] text-emerald-700 font-semibold uppercase">Leads Successfully Saved</p>
+                <p className="text-[10px] text-emerald-700 font-semibold uppercase">Verified DB Readback</p>
                 <p className="text-base font-bold text-emerald-700">{leadsSavedCount}</p>
               </div>
               <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200">
-                <p className="text-[10px] text-amber-700 font-semibold uppercase">Duplicate Leads Skipped</p>
+                <p className="text-[10px] text-amber-700 font-semibold uppercase">Duplicates Skipped</p>
                 <p className="text-base font-bold text-amber-700">{duplicatesSkippedCount}</p>
               </div>
               <div className="p-2 rounded-lg bg-orange-50/70 border border-orange-200">
-                <p className="text-[10px] text-orange-700 font-semibold uppercase">Unqualified Leads Rejected</p>
+                <p className="text-[10px] text-orange-700 font-semibold uppercase">Unqualified Rejected</p>
                 <p className="text-base font-bold text-orange-700">{unqualifiedRejectedCount}</p>
               </div>
               <div className={`p-2 rounded-lg border ${dbFailuresCount > 0 ? 'bg-rose-100 border-rose-300' : 'bg-gray-50 border-gray-200'}`}>
                 <p className={`text-[10px] font-semibold uppercase ${dbFailuresCount > 0 ? 'text-rose-800' : 'text-gray-600'}`}>
-                  DB Insert Failures
+                  DB Failures
                 </p>
                 <p className={`text-base font-bold ${dbFailuresCount > 0 ? 'text-rose-700' : 'text-gray-700'}`}>
                   {dbFailuresCount}

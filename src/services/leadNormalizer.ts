@@ -144,6 +144,11 @@ export function isExcludedNonCompanyHost(hostname: string): boolean {
     host.startsWith('10.') ||
     host.startsWith('192.168.') ||
     host.startsWith('169.254.') ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
+    host === '[::1]' ||
+    host === '::1' ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc00:') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host.endsWith('.onion') ||

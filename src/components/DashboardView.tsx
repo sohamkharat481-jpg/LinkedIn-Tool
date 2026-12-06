@@ -24,6 +24,7 @@ import { NavTab } from './Sidebar';
 import { RecoveryView } from './RecoveryView';
 
 interface DashboardViewProps {
+  workspaceId?: string;
   clients: Client[];
   activeClient: Client | null;
   allLeads: LeadRecord[];
@@ -49,6 +50,7 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
+  workspaceId,
   clients,
   activeClient,
   allLeads,
@@ -147,13 +149,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <AlertTriangle className="w-3 h-3 mr-1" /> Recover Leads
             </button>
           </div>
-          {showRecovery && activeClient && (
+          {showRecovery && (activeClient?.workspaceId || workspaceId) && (
             <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-              <RecoveryView 
-                workspaceId={activeClient.workspaceId} 
-                clientId={activeClient.id} 
-                activeClient={activeClient}
-                onClose={() => setShowRecovery(false)} 
+              <RecoveryView
+                workspaceId={activeClient?.workspaceId || workspaceId || ''}
+                clientId={activeClient?.id || clients[0]?.id || ''}
+                activeClient={activeClient || clients[0] || null}
+                clients={clients}
+                onRecoveryComplete={onRetryData}
+                onClose={() => setShowRecovery(false)}
               />
             </div>
           )}

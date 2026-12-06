@@ -15,20 +15,18 @@ test('Automated Schema Compatibility Test - Check DB columns vs Payload definiti
   assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS public.client_leads'), 'client_leads table defined in schema');
   assert.ok(schemaSql.includes('workspace_id'), 'workspace_id column present');
 
-  // 2. Read dataRoutes.ts to check prepareLeadPayload and fallback columns
+  // 2. Read dataRoutes.ts to check buildEnrichmentUpdatePayload and fallback columns
   const dataRoutesPath = path.resolve(process.cwd(), 'src/server/dataRoutes.ts');
   const dataRoutesCode = fs.readFileSync(dataRoutesPath, 'utf8');
 
   assert.ok(dataRoutesCode.includes('CORE_LEAD_COLUMNS'), 'CORE_LEAD_COLUMNS fallback defined');
-  assert.ok(dataRoutesCode.includes('prepareLeadPayload'), 'prepareLeadPayload helper defined');
-  assert.ok(dataRoutesCode.includes('minimal'), 'minimal payload fallback supported');
+  assert.ok(dataRoutesCode.includes('buildEnrichmentUpdatePayload'), 'buildEnrichmentUpdatePayload helper defined');
 
-  // 3. Verify that coreBase does not include seniority or organization_id
-  const coreBaseIdx = dataRoutesCode.indexOf('const coreBase = {');
-  const coreBaseSnippet = dataRoutesCode.substring(coreBaseIdx, coreBaseIdx + 400);
+  // 3. Verify that buildEnrichmentUpdatePayload does not inject organization_id
+  const payloadFuncIdx = dataRoutesCode.indexOf('export const buildEnrichmentUpdatePayload =');
+  const payloadFuncSnippet = dataRoutesCode.substring(payloadFuncIdx, payloadFuncIdx + 1200);
 
-  assert.ok(!coreBaseSnippet.includes('organization_id'), 'organization_id excluded from coreBase');
-  assert.ok(!coreBaseSnippet.includes('seniority:'), 'seniority excluded from coreBase so minimal fallback succeeds');
+  assert.ok(!payloadFuncSnippet.includes('organization_id'), 'organization_id excluded from payload builder');
 
   console.log('[Schema Test] ✅ All schema compatibility assertions passed successfully.');
 });

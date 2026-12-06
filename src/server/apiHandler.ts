@@ -9,6 +9,7 @@ import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
 import { InstagramDiscoveryService } from './instagramDiscoveryService';
+import { UnifiedLeadDiscoveryService } from './unifiedLeadDiscoveryService';
 import { getServerBuildVersionInfo } from '../shared/buildInfo';
 
 export const apiRouter = express.Router();
@@ -276,6 +277,61 @@ apiRouter.post('/search-leads', async (req: Request, res: Response) => {
 
   const result = await executeLeadSearch(filters as LeadFilter);
   res.status(result.status).json(result.body);
+});
+
+apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
+  try {
+    const rawParams = req.body?.filters || req.body;
+    if (!rawParams || typeof rawParams !== 'object') {
+      res.status(400).json({ success: false, error: 'Invalid or missing search parameters.' });
+      return;
+    }
+
+    if (!rawParams.country) {
+      res.status(400).json({ success: false, error: 'Target country is required for unified discovery.' });
+      return;
+    }
+
+    const minFollowers = rawParams.minInstagramFollowers !== undefined && rawParams.minInstagramFollowers !== null
+      ? Number(rawParams.minInstagramFollowers)
+      : undefined;
+    const maxFollowers = rawParams.maxInstagramFollowers !== undefined && rawParams.maxInstagramFollowers !== null
+      ? Number(rawParams.maxInstagramFollowers)
+      : undefined;
+
+    if (minFollowers !== undefined && maxFollowers !== undefined && minFollowers > maxFollowers) {
+      res.status(400).json({
+        success: false,
+        error: `Minimum followers (${minFollowers.toLocaleString()}) cannot be greater than maximum followers (${maxFollowers.toLocaleString()}).`
+      });
+      return;
+    }
+
+    const result = await UnifiedLeadDiscoveryService.searchAndEnrich({
+      industry: rawParams.industry || rawParams.niche,
+      niche: rawParams.niche,
+      jobTitles: rawParams.jobTitles,
+      country: String(rawParams.country),
+      city: rawParams.city ? String(rawParams.city) : undefined,
+      companyName: rawParams.companyName ? String(rawParams.companyName) : undefined,
+      companySize: rawParams.companySize,
+      minInstagramFollowers: minFollowers,
+      maxInstagramFollowers: maxFollowers,
+      maxLeads: Number(rawParams.maxLeads) || 20,
+      keywords: rawParams.keywords ? String(rawParams.keywords) : undefined,
+      clientId: rawParams.clientId ? String(rawParams.clientId) : undefined,
+      workspaceId: rawParams.workspaceId ? String(rawParams.workspaceId) : undefined
+    });
+
+    res.json(result);
+  } catch (error: any) {
+    const msg = error?.message || 'Unified lead search failed.';
+    const isTimeout = Boolean(msg.toLowerCase().includes('time'));
+    res.status(isTimeout ? 504 : 500).json({
+      success: false,
+      error: msg
+    });
+  }
 });
 
 apiRouter.post('/lead-search-proxy', async (req: Request, res: Response) => {

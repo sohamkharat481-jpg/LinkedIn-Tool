@@ -29,14 +29,75 @@ export interface SaveLeadsOptions {
 
 export interface SaveLeadsResponse {
   success?: boolean;
+  qualifiedCandidatesCount?: number;
   added: number;
   savedCount: number;
+  insertedLeadsCount?: number;
+  linkedClientLeadsCount?: number;
+  readbackVerifiedCount?: number;
   duplicatesSkipped: number;
   unqualifiedRejected: number;
   dbInsertFailures: number;
   leads?: LeadRecord[];
   failures?: Array<{ leadName: string; profileUrl?: string; error: string }>;
   rejectedDetails?: Array<{ leadName: string; profileUrl?: string; reason: string }>;
+  persistenceStatus: LeadPersistenceStatus;
+  persistenceMessage: string;
+  error?: string;
+}
+
+export interface OrphanLeadPreviewItem {
+  id: string;
+  companyName: string;
+  fullName: string;
+  profileUrl: string;
+  businessEmail?: string;
+  businessPhone?: string;
+  businessWebsite?: string;
+  instagramUsername?: string;
+  instagramProfileUrl?: string;
+  instagramFollowers?: number | null;
+  createdAt?: string;
+  qualified: boolean;
+  duplicateInTargetClient?: boolean;
+  rejectionReason?: string;
+}
+
+export interface ScanOrphanedLeadsResponse {
+  success: boolean;
+  workspaceId: string;
+  clientId?: string;
+  scannedTotal: number;
+  alreadyLinkedCount: number;
+  orphanedFoundCount: number;
+  qualifiedOrphansCount: number;
+  unqualifiedOrphansCount: number;
+  duplicatesInTargetClientCount: number;
+  orphans: OrphanLeadPreviewItem[];
+  rejectedDetails: Array<{ leadName: string; profileUrl?: string; reason: string }>;
+  error?: string;
+}
+
+export interface RecoverOrphanedLeadsResponse {
+  success: boolean;
+  workspaceId: string;
+  clientId: string;
+  scannedTotal: number;
+  alreadyLinkedCount: number;
+  orphanedFoundCount: number;
+  qualifiedCandidatesCount: number;
+  recoveredCount: number;
+  savedCount: number;
+  added: number;
+  insertedLeadsCount: number;
+  linkedClientLeadsCount: number;
+  readbackVerifiedCount: number;
+  skippedUnqualifiedCount: number;
+  duplicatesSkipped: number;
+  dbInsertFailures: number;
+  leads: LeadRecord[];
+  failures: Array<{ leadName: string; profileUrl?: string; error: string }>;
+  rejectedDetails: Array<{ leadName: string; profileUrl?: string; reason: string }>;
   persistenceStatus: LeadPersistenceStatus;
   persistenceMessage: string;
   error?: string;
@@ -253,8 +314,12 @@ export class SupabaseDataService {
         return {
           ...apiRes.data,
           success: false,
+          qualifiedCandidatesCount: apiRes.data.qualifiedCandidatesCount ?? 0,
           added: apiRes.data.added ?? 0,
           savedCount: apiRes.data.savedCount ?? 0,
+          insertedLeadsCount: apiRes.data.insertedLeadsCount ?? 0,
+          linkedClientLeadsCount: apiRes.data.linkedClientLeadsCount ?? 0,
+          readbackVerifiedCount: apiRes.data.readbackVerifiedCount ?? 0,
           duplicatesSkipped: apiRes.data.duplicatesSkipped ?? 0,
           unqualifiedRejected: apiRes.data.unqualifiedRejected ?? 0,
           dbInsertFailures: apiRes.data.dbInsertFailures ?? newLeads.length,
@@ -268,18 +333,114 @@ export class SupabaseDataService {
     }
 
     const payload = apiRes.data!;
+    const resolvedSaved = payload.readbackVerifiedCount ?? payload.savedCount ?? payload.added ?? (payload.leads?.length || 0);
     return {
       ...payload,
-      savedCount: payload.savedCount ?? payload.added ?? (payload.leads?.length || 0),
-      added: payload.added ?? payload.savedCount ?? (payload.leads?.length || 0),
+      qualifiedCandidatesCount: payload.qualifiedCandidatesCount ?? resolvedSaved,
+      savedCount: resolvedSaved,
+      added: resolvedSaved,
+      insertedLeadsCount: payload.insertedLeadsCount ?? resolvedSaved,
+      linkedClientLeadsCount: payload.linkedClientLeadsCount ?? (clientId ? resolvedSaved : 0),
+      readbackVerifiedCount: payload.readbackVerifiedCount ?? resolvedSaved,
       duplicatesSkipped: payload.duplicatesSkipped ?? 0,
       unqualifiedRejected: payload.unqualifiedRejected ?? 0,
       dbInsertFailures: payload.dbInsertFailures ?? 0,
       persistenceStatus: payload.persistenceStatus || 'confirmed',
-      persistenceMessage: payload.persistenceMessage || `Saved ${payload.savedCount ?? payload.added ?? 0} lead(s).`,
+      persistenceMessage: payload.persistenceMessage || `Saved ${resolvedSaved} lead(s).`,
       leads: Array.isArray(payload.leads)
         ? payload.leads.map((l) => normalizeLeadRecord(l, { workspaceId, clientId }))
         : undefined
+    };
+  }
+
+  /**
+   * Scans Supabase public.leads for authenticated workspace records missing a client_leads link.
+   */
+  static async scanOrphanedLeads(
+    workspaceId: string,
+    clientId?: string,
+    options?: {
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
+      followerFilterActive?: boolean;
+    }
+  ): Promise<ScanOrphanedLeadsResponse> {
+    if (!workspaceId) throw new Error('Workspace ID is required.');
+    const params = new URLSearchParams();
+    if (clientId) params.set('clientId', clientId);
+    if (options?.minInstagramFollowers !== undefined) {
+      params.set('minInstagramFollowers', String(options.minInstagramFollowers));
+    }
+    if (options?.maxInstagramFollowers !== undefined) {
+      params.set('maxInstagramFollowers', String(options.maxInstagramFollowers));
+    }
+    if (options?.followerFilterActive) {
+      params.set('followerFilterActive', 'true');
+    }
+    const qs = params.toString();
+    const apiRes = await callDataApi<ScanOrphanedLeadsResponse>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/orphans${qs ? `?${qs}` : ''}`
+    );
+    if (!apiRes.success || !apiRes.data) {
+      throw new Error(apiRes.error || 'Failed to scan orphaned workspace leads.');
+    }
+    return apiRes.data;
+  }
+
+  /**
+   * Links qualified orphaned leads in Supabase public.leads to a target workspace client via client_leads,
+   * performing strict qualification & readback verification.
+   */
+  static async recoverOrphanedLeads(
+    workspaceId: string,
+    clientId: string,
+    options?: {
+      leadIds?: string[];
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
+      followerFilterActive?: boolean;
+    }
+  ): Promise<RecoverOrphanedLeadsResponse> {
+    if (!workspaceId) throw new Error('Workspace ID is required.');
+    if (!clientId) throw new Error('Target client ID is required for recovery.');
+
+    const apiRes = await callDataApi<RecoverOrphanedLeadsResponse>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/recover`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          clientId,
+          leadIds: options?.leadIds,
+          minInstagramFollowers: options?.minInstagramFollowers,
+          maxInstagramFollowers: options?.maxInstagramFollowers,
+          followerFilterActive: options?.followerFilterActive,
+          strictQualification: true
+        })
+      }
+    );
+
+    if (!apiRes.success) {
+      if (apiRes.data && apiRes.data.persistenceStatus === 'failed') {
+        return {
+          ...apiRes.data,
+          success: false,
+          recoveredCount: apiRes.data.recoveredCount ?? 0,
+          savedCount: apiRes.data.savedCount ?? 0,
+          added: apiRes.data.added ?? 0,
+          readbackVerifiedCount: apiRes.data.readbackVerifiedCount ?? 0,
+          leads: [],
+          persistenceStatus: 'failed'
+        };
+      }
+      throw new Error(apiRes.error || 'Failed to recover orphaned leads.');
+    }
+
+    const payload = apiRes.data!;
+    return {
+      ...payload,
+      leads: Array.isArray(payload.leads)
+        ? payload.leads.map((l) => normalizeLeadRecord(l, { workspaceId, clientId }))
+        : []
     };
   }
 

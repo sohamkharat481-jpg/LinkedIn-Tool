@@ -85,6 +85,12 @@ export const getSupabaseServiceRoleKey = (): string => {
   return '';
 };
 
+export type ServiceRoleKeyStatus =
+  | 'VALID_SERVICE_ROLE'
+  | 'ANON_OR_PUBLISHABLE'
+  | 'MISSING'
+  | 'INVALID';
+
 export function detectKeyType(key: string): {
   type: 'SERVICE_ROLE' | 'ANON' | 'PUBLISHABLE' | 'UNKNOWN' | 'NONE';
   length: number;
@@ -93,29 +99,82 @@ export function detectKeyType(key: string): {
 } {
   if (!key) return { type: 'NONE', length: 0, isServiceRole: false };
   const trimmed = key.trim().replace(/^["']|["']$/g, '');
+  if (!trimmed) return { type: 'NONE', length: 0, isServiceRole: false };
   if (trimmed.startsWith('sb_publishable_')) {
-    return { type: 'PUBLISHABLE', length: trimmed.length, roleClaim: 'publishable', isServiceRole: false };
+    return {
+      type: 'PUBLISHABLE',
+      length: trimmed.length,
+      roleClaim: 'publishable',
+      isServiceRole: false
+    };
   }
   if (trimmed.startsWith('sb_secret_')) {
-    return { type: 'SERVICE_ROLE', length: trimmed.length, roleClaim: 'service_role', isServiceRole: true };
+    const validSecret = trimmed.length >= 20 && !isPlaceholderKey(trimmed);
+    return {
+      type: validSecret ? 'SERVICE_ROLE' : 'UNKNOWN',
+      length: trimmed.length,
+      roleClaim: validSecret ? 'service_role' : undefined,
+      isServiceRole: validSecret
+    };
   }
   const parts = trimmed.split('.');
   if (parts.length === 3) {
     try {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
       const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-      const role = payload.role || payload.iss || 'unknown';
-      const isService = role === 'service_role';
+      if (!header || typeof header !== 'object' || !payload || typeof payload !== 'object') {
+        return { type: 'UNKNOWN', length: trimmed.length, isServiceRole: false };
+      }
+      const role = typeof payload.role === 'string' ? payload.role : undefined;
+      if (role === 'service_role') {
+        return {
+          type: 'SERVICE_ROLE',
+          length: trimmed.length,
+          roleClaim: 'service_role',
+          isServiceRole: !isPlaceholderKey(trimmed)
+        };
+      }
+      if (role === 'anon') {
+        return {
+          type: 'ANON',
+          length: trimmed.length,
+          roleClaim: 'anon',
+          isServiceRole: false
+        };
+      }
       return {
-        type: isService ? 'SERVICE_ROLE' : 'ANON',
+        type: 'UNKNOWN',
         length: trimmed.length,
-        roleClaim: role,
-        isServiceRole: isService
+        roleClaim: role || (typeof payload.iss === 'string' ? payload.iss : undefined),
+        isServiceRole: false
       };
     } catch {
-      // ignore
+      return { type: 'UNKNOWN', length: trimmed.length, isServiceRole: false };
     }
   }
   return { type: 'UNKNOWN', length: trimmed.length, isServiceRole: false };
+}
+
+export function inspectServiceRoleKey(rawKey?: string | null): {
+  status: ServiceRoleKeyStatus;
+  hasServiceRoleKey: boolean;
+  keyType: 'SERVICE_ROLE' | 'ANON' | 'PUBLISHABLE' | 'UNKNOWN' | 'NONE';
+} {
+  const key = (rawKey ?? getSupabaseServiceRoleKey()).trim().replace(/^["']|["']$/g, '');
+  if (!key) {
+    return { status: 'MISSING', hasServiceRoleKey: false, keyType: 'NONE' };
+  }
+  if (isPlaceholderKey(key)) {
+    return { status: 'INVALID', hasServiceRoleKey: false, keyType: 'UNKNOWN' };
+  }
+  const detected = detectKeyType(key);
+  if (detected.isServiceRole && detected.type === 'SERVICE_ROLE') {
+    return { status: 'VALID_SERVICE_ROLE', hasServiceRoleKey: true, keyType: 'SERVICE_ROLE' };
+  }
+  if (detected.type === 'ANON' || detected.type === 'PUBLISHABLE' || detected.roleClaim === 'anon') {
+    return { status: 'ANON_OR_PUBLISHABLE', hasServiceRoleKey: false, keyType: detected.type };
+  }
+  return { status: 'INVALID', hasServiceRoleKey: false, keyType: detected.type };
 }
 
 export function isPlaceholderUrl(url: string): boolean {
@@ -135,7 +194,7 @@ export function isPlaceholderKey(key: string): boolean {
   return (
     lower.startsWith('your-') ||
     lower.includes('placeholder') ||
-    key.length < 30
+    key.length < 20
   );
 }
 
@@ -154,23 +213,21 @@ export function getSupabaseServerClient(): SupabaseClient | null {
   if (!url || isPlaceholderUrl(url)) return null;
 
   const serviceKey = getSupabaseServiceRoleKey();
-  if (serviceKey && !isPlaceholderKey(serviceKey)) {
-    const keyInfo = detectKeyType(serviceKey);
-    if (keyInfo.type !== 'PUBLISHABLE' && keyInfo.roleClaim !== 'anon') {
-      return createClient(url, serviceKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false
-        },
-        global: {
-          headers: {
-            apikey: serviceKey,
-            Authorization: `Bearer ${serviceKey}`
-          }
+  const serviceCheck = inspectServiceRoleKey(serviceKey);
+  if (serviceCheck.status === 'VALID_SERVICE_ROLE') {
+    return createClient(url, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      },
+      global: {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`
         }
-      });
-    }
+      }
+    });
   }
 
   // Server client fallback to anon/publishable key if elevated service role key is not configured
@@ -197,30 +254,28 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
   if (!url || isPlaceholderUrl(url)) return null;
 
   const serviceKey = getSupabaseServiceRoleKey();
-  if (serviceKey && !isPlaceholderKey(serviceKey)) {
-    const keyInfo = detectKeyType(serviceKey);
-    if (keyInfo.type !== 'PUBLISHABLE' && keyInfo.roleClaim !== 'anon') {
-      return createClient(url, serviceKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false
-        },
-        global: {
-          headers: {
-            apikey: serviceKey,
-            Authorization: `Bearer ${serviceKey}`
-          }
+  const serviceCheck = inspectServiceRoleKey(serviceKey);
+  if (serviceCheck.status === 'VALID_SERVICE_ROLE') {
+    return createClient(url, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      },
+      global: {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`
         }
-      });
-    }
+      }
+    });
   }
   return null;
 }
 
 /**
  * Returns a server-side Supabase client with the highest available privilege for the request:
- * 1. service_role admin client if SUPABASE_SERVICE_ROLE_KEY is configured (bypasses RLS after server auth check)
+ * 1. service_role admin client if SUPABASE_SERVICE_ROLE_KEY is a valid service-role/secret key
  * 2. Caller's authenticated Supabase Bearer JWT client (satisfies Postgres RLS auth.uid() checks)
  * 3. Anonymous server client fallback (when neither service key nor user JWT is present)
  */
@@ -323,6 +378,8 @@ export interface SupabaseDiagnosticStatus {
     | 'NONE';
   diagnosticsDetail?: string;
   hasServiceRoleKey?: boolean;
+  serviceRoleKeyStatus?: ServiceRoleKeyStatus;
+  authMode?: 'SERVICE_ROLE_WITH_AUTH_GUARD' | 'USER_JWT_WITH_RLS';
   // Backwards compatible aliases for UI
   supabaseUrlStatus?: 'CONFIGURED' | 'MISSING';
   supabaseClientStatus?: 'CONNECTED' | 'FAILED';
@@ -337,7 +394,12 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
   const url = getSupabaseUrl();
   const key = getSupabaseAnonKey();
   const serviceRoleKey = getSupabaseServiceRoleKey();
-  const hasServiceRoleKey = Boolean(serviceRoleKey && serviceRoleKey.length > 20);
+  const keyCheck = inspectServiceRoleKey(serviceRoleKey);
+  const hasServiceRoleKey = keyCheck.hasServiceRoleKey;
+  const serviceRoleKeyStatus = keyCheck.status;
+  const authMode: 'SERVICE_ROLE_WITH_AUTH_GUARD' | 'USER_JWT_WITH_RLS' = hasServiceRoleKey
+    ? 'SERVICE_ROLE_WITH_AUTH_GUARD'
+    : 'USER_JWT_WITH_RLS';
 
   const missingVarNames: string[] = [];
   if (!url) missingVarNames.push('SUPABASE_URL');
@@ -354,6 +416,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       failureCategory: 'MISSING_CONFIGURATION',
       diagnosticsDetail: `Missing required environment variables: ${missingVarNames.join(', ')}`,
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: url ? 'CONFIGURED' : 'MISSING',
       supabaseClientStatus: 'FAILED',
       databaseQueryStatus: 'FAIL',
@@ -379,6 +443,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       failureCategory: 'MALFORMED_URL',
       diagnosticsDetail: 'SUPABASE_URL is not a valid HTTP/HTTPS URL.',
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: 'CONFIGURED',
       supabaseClientStatus: 'FAILED',
       databaseQueryStatus: 'FAIL',
@@ -398,6 +464,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       failureCategory: 'PLACEHOLDER_CONFIGURATION',
       diagnosticsDetail: 'Supabase credentials contain default placeholder values (e.g., your-project.supabase.co). Please configure production project credentials.',
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: 'CONFIGURED',
       supabaseClientStatus: 'FAILED',
       databaseQueryStatus: 'FAIL',
@@ -427,6 +495,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
         failureCategory: 'HTTP_ERROR',
         diagnosticsDetail: `Supabase REST endpoint returned HTTP status ${probeRes.status}.`,
         hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
         supabaseUrlStatus: 'CONFIGURED',
         supabaseClientStatus: 'FAILED',
         databaseQueryStatus: 'FAIL',
@@ -464,6 +534,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       failureCategory,
       diagnosticsDetail,
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: 'CONFIGURED',
       supabaseClientStatus: 'FAILED',
       databaseQueryStatus: 'FAIL',
@@ -501,6 +573,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
         failureCategory: querySuccess ? 'NONE' : failureCategory,
         diagnosticsDetail: querySuccess ? undefined : diagnosticsDetail,
         hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
         supabaseUrlStatus: 'CONFIGURED',
         supabaseClientStatus: 'CONNECTED',
         databaseQueryStatus: querySuccess ? 'PASS' : 'FAIL',
@@ -517,6 +591,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       missingVariableNames: [],
       failureCategory: 'NONE',
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: 'CONFIGURED',
       supabaseClientStatus: 'CONNECTED',
       databaseQueryStatus: 'PASS',
@@ -533,6 +609,8 @@ export async function testSupabaseHealth(): Promise<SupabaseDiagnosticStatus> {
       failureCategory: 'DATABASE_QUERY_ERROR',
       diagnosticsDetail: 'Unexpected exception during database ping query.',
       hasServiceRoleKey,
+      serviceRoleKeyStatus,
+      authMode,
       supabaseUrlStatus: 'CONFIGURED',
       supabaseClientStatus: 'FAILED',
       databaseQueryStatus: 'FAIL',

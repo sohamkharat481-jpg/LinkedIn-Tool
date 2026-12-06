@@ -1075,7 +1075,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* 4 Required Supabase Diagnostics Metrics */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
           <div>
             <span className="text-[10px] font-bold text-gray-500 uppercase block">Supabase URL</span>
             <span className={`text-xs font-bold mt-1 inline-block ${supabaseDiag?.supabaseUrlStatus === 'CONFIGURED' ? 'text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200' : 'text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200'}`}>
@@ -1103,7 +1103,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {supabaseDiag?.authServiceStatus || 'FAILED'}
             </span>
           </div>
+
+          <div>
+            <span className="text-[10px] font-bold text-gray-500 uppercase block">Server Auth Mode</span>
+            <span
+              className={`text-xs font-bold mt-1 inline-block px-2 py-0.5 rounded border ${
+                supabaseDiag?.serviceRoleKeyStatus === 'VALID_SERVICE_ROLE'
+                  ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                  : supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE' || supabaseDiag?.serviceRoleKeyStatus === 'INVALID'
+                  ? 'text-amber-800 bg-amber-50 border-amber-200'
+                  : 'text-blue-700 bg-blue-50 border-blue-200'
+              }`}
+            >
+              {supabaseDiag?.serviceRoleKeyStatus === 'VALID_SERVICE_ROLE'
+                ? 'SERVICE_ROLE'
+                : supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE'
+                ? 'USER_JWT_RLS (Anon Key Rejected)'
+                : supabaseDiag?.serviceRoleKeyStatus === 'INVALID'
+                ? 'USER_JWT_RLS (Invalid Key)'
+                : 'USER_JWT_RLS'}
+            </span>
+          </div>
         </div>
+
+        {(supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE' || supabaseDiag?.serviceRoleKeyStatus === 'INVALID') && (
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+            <span className="font-bold">Service Role Key Notice:</span>{' '}
+            {supabaseDiag.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE'
+              ? 'The configured server service key env var holds an anon/publishable key, not a service_role key. Server requests are safely enforcing user JWT + RLS.'
+              : 'The configured server service key env var is invalid/malformed. Server requests are safely enforcing user JWT + RLS.'}
+          </div>
+        )}
 
         {supabaseDiag?.missingVariableNames && supabaseDiag.missingVariableNames.length > 0 && (
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-1">

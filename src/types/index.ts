@@ -8,7 +8,7 @@ export type CompanySizeRange = '1-10' | '11-50' | '51-200' | '201-500' | '501-10
 
 export type LeadStatus = 'Not Contacted' | 'Contacted' | 'Follow-up Required' | 'Replied' | 'Interested' | 'Not Interested' | 'Converted';
 
-export type FieldVerificationStatus = 'VERIFIED' | 'FOUND_NOT_VERIFIED' | 'NOT_FOUND';
+export type FieldVerificationStatus = 'VERIFIED' | 'FOUND_NOT_VERIFIED' | 'NOT_FOUND' | 'LOOKUP_FAILED';
 
 export type ExportSelectionMode = 'current_generated' | 'selected_customized';
 

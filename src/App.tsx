@@ -16,7 +16,8 @@ import {
     supabaseSignOut,
     googleSheetsAuthorize,
     googleSignOut,
-    getPersistentGoogleToken
+    getPersistentGoogleToken,
+    getAuthToken
 } from './services/auth';
 import { RefreshCw } from 'lucide-react';
 import { supabase } from './services/supabase';
@@ -352,7 +353,11 @@ export default function App() {
     }
 
     let persistedLeads: LeadRecord[] = [];
+    let qualifiedCandidatesCount = 0;
     let leadsSaved = 0;
+    let insertedLeadsCount = 0;
+    let linkedClientLeadsCount = 0;
+    let readbackVerifiedCount = 0;
     let duplicatesSkipped = 0;
     let unqualifiedRejected = 0;
     let dbInsertFailures = 0;
@@ -382,7 +387,11 @@ export default function App() {
       );
 
       persistedLeads = saveRes.leads || [];
-      leadsSaved = saveRes.savedCount ?? saveRes.added ?? persistedLeads.length;
+      qualifiedCandidatesCount = saveRes.qualifiedCandidatesCount ?? leads.length;
+      readbackVerifiedCount = saveRes.readbackVerifiedCount ?? saveRes.savedCount ?? persistedLeads.length;
+      insertedLeadsCount = saveRes.insertedLeadsCount ?? readbackVerifiedCount;
+      linkedClientLeadsCount = saveRes.linkedClientLeadsCount ?? readbackVerifiedCount;
+      leadsSaved = readbackVerifiedCount;
       duplicatesSkipped = saveRes.duplicatesSkipped ?? 0;
       unqualifiedRejected = saveRes.unqualifiedRejected ?? 0;
       dbInsertFailures = saveRes.dbInsertFailures ?? 0;
@@ -411,7 +420,11 @@ export default function App() {
         candidatesFound, 
         duplicatesRemoved: searchResult.metrics?.totalDuplicatesRemoved ?? 0, 
         finalCount: persistedLeads.length, 
+        qualifiedCandidatesCount,
         leadsSaved,
+        insertedLeadsCount,
+        linkedClientLeadsCount,
+        readbackVerifiedCount,
         duplicatesSkipped,
         unqualifiedRejected,
         dbInsertFailures,
@@ -486,7 +499,11 @@ export default function App() {
     }
 
     let persistedLeads: LeadRecord[] = [];
+    let qualifiedCandidatesCount = 0;
     let leadsSaved = 0;
+    let insertedLeadsCount = 0;
+    let linkedClientLeadsCount = 0;
+    let readbackVerifiedCount = 0;
     let duplicatesSkipped = 0;
     let unqualifiedRejected = 0;
     let dbInsertFailures = 0;
@@ -516,7 +533,11 @@ export default function App() {
       );
 
       persistedLeads = saveRes.leads || [];
-      leadsSaved = saveRes.savedCount ?? saveRes.added ?? persistedLeads.length;
+      qualifiedCandidatesCount = saveRes.qualifiedCandidatesCount ?? leads.length;
+      readbackVerifiedCount = saveRes.readbackVerifiedCount ?? saveRes.savedCount ?? persistedLeads.length;
+      insertedLeadsCount = saveRes.insertedLeadsCount ?? readbackVerifiedCount;
+      linkedClientLeadsCount = saveRes.linkedClientLeadsCount ?? readbackVerifiedCount;
+      leadsSaved = readbackVerifiedCount;
       duplicatesSkipped = saveRes.duplicatesSkipped ?? 0;
       unqualifiedRejected = saveRes.unqualifiedRejected ?? 0;
       dbInsertFailures = saveRes.dbInsertFailures ?? 0;
@@ -545,7 +566,169 @@ export default function App() {
       candidatesFound,
       duplicatesRemoved: payload.metrics?.duplicatesRemoved ?? 0,
       finalCount: persistedLeads.length,
+      qualifiedCandidatesCount,
       leadsSaved,
+      insertedLeadsCount,
+      linkedClientLeadsCount,
+      readbackVerifiedCount,
+      duplicatesSkipped,
+      unqualifiedRejected,
+      dbInsertFailures,
+      persistenceFailures,
+      persistenceStatus,
+      persistenceMessage,
+      metrics: payload.metrics,
+      exclusionBreakdown: payload.exclusionBreakdown,
+      searchReport: payload.searchReport,
+      perLeadDiagnostics: payload.perLeadDiagnostics,
+      pipelineTrace: payload.pipelineTrace
+    };
+  };
+
+  const handleExecuteUnifiedSearch = async (
+    params: {
+      industry?: string | string[];
+      niche?: string;
+      jobTitles?: string | string[];
+      country: string;
+      city?: string;
+      companyName?: string;
+      companySize?: string[];
+      minInstagramFollowers?: number;
+      maxInstagramFollowers?: number;
+      maxLeads: number;
+      keywords?: string;
+    },
+    targetClient: Client
+  ) => {
+    if (!activeWorkspace) throw new Error('No active workspace');
+
+    const token = await getAuthToken();
+    const response = await fetch(apiUrl('/api/leads/unified-search'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({
+        ...params,
+        clientId: targetClient.id,
+        workspaceId: activeWorkspace.id
+      })
+    });
+
+    const payload = await response.json();
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || 'Unified lead search failed.');
+    }
+
+    const leads: RawLead[] = payload.leads || [];
+    const candidatesFound = payload.metrics?.totalDiscovered ?? leads.length;
+
+    let searchId: string | undefined;
+    try {
+      const cleanTitles = Array.isArray(params.jobTitles) ? params.jobTitles : [params.jobTitles || ''];
+      const cleanIndustries = Array.isArray(params.industry) ? params.industry : [params.industry || params.niche || ''];
+      const savedSearch = await SupabaseDataService.saveSearchRecord(
+        activeWorkspace.id,
+        targetClient.id,
+        targetClient.name,
+        {
+          jobTitles: cleanTitles.filter(Boolean),
+          industry: cleanIndustries.filter(Boolean),
+          country: params.country,
+          city: params.city,
+          companyName: params.companyName,
+          minInstagramFollowers: params.minInstagramFollowers,
+          maxInstagramFollowers: params.maxInstagramFollowers,
+          companySize: (params.companySize as any) || [],
+          seniority: [],
+          maxLeads: params.maxLeads
+        },
+        candidatesFound,
+        leads.length,
+        payload.metrics?.duplicatesRemoved ?? 0,
+        leads.length,
+        user?.email || 'user'
+      );
+      searchId = savedSearch?.id;
+    } catch (e) {
+      console.warn('[Search History] Failed to save search record:', e);
+    }
+
+    let persistedLeads: LeadRecord[] = [];
+    let qualifiedCandidatesCount = 0;
+    let leadsSaved = 0;
+    let insertedLeadsCount = 0;
+    let linkedClientLeadsCount = 0;
+    let readbackVerifiedCount = 0;
+    let duplicatesSkipped = 0;
+    let unqualifiedRejected = 0;
+    let dbInsertFailures = 0;
+    let persistenceFailures: Array<{ leadName: string; profileUrl?: string; error: string }> = [];
+    let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
+    let persistenceMessage =
+      candidatesFound > 0
+        ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria.`
+        : 'No candidates matched the provided search filters.';
+
+    let activeMeta = leadSessionMetaRef.current;
+
+    if (leads.length > 0) {
+      const hasFollowerFilter =
+        params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
+      const saveRes = await SupabaseDataService.saveLeadsForClient(
+        activeWorkspace.id,
+        targetClient.id,
+        leads as LeadRecord[],
+        {
+          searchId,
+          minInstagramFollowers: params.minInstagramFollowers,
+          maxInstagramFollowers: params.maxInstagramFollowers,
+          followerFilterActive: hasFollowerFilter,
+          strictQualification: true
+        }
+      );
+
+      persistedLeads = saveRes.leads || [];
+      qualifiedCandidatesCount = saveRes.qualifiedCandidatesCount ?? leads.length;
+      readbackVerifiedCount = saveRes.readbackVerifiedCount ?? saveRes.savedCount ?? persistedLeads.length;
+      insertedLeadsCount = saveRes.insertedLeadsCount ?? readbackVerifiedCount;
+      linkedClientLeadsCount = saveRes.linkedClientLeadsCount ?? readbackVerifiedCount;
+      leadsSaved = readbackVerifiedCount;
+      duplicatesSkipped = saveRes.duplicatesSkipped ?? 0;
+      unqualifiedRejected = saveRes.unqualifiedRejected ?? 0;
+      dbInsertFailures = saveRes.dbInsertFailures ?? 0;
+      persistenceFailures = saveRes.failures || [];
+      persistenceStatus = saveRes.persistenceStatus === 'pending' ? 'partial' : saveRes.persistenceStatus;
+      persistenceMessage = saveRes.persistenceMessage;
+
+      if (persistedLeads.length > 0) {
+        activeMeta = recordGeneratedBatch(persistedLeads, activeWorkspace.id, targetClient.id);
+      } else {
+        setCurrentGeneratedLeads([]);
+        setCurrentGenerationBatchId(null);
+      }
+      if (saveRes.persistenceStatus === 'failed') {
+        setDataError(saveRes.persistenceMessage);
+      }
+    } else {
+      setCurrentGeneratedLeads([]);
+      setCurrentGenerationBatchId(null);
+    }
+
+    await loadWorkspaceData(activeWorkspace.id, activeMeta);
+
+    return {
+      uniqueLeads: persistedLeads,
+      candidatesFound,
+      duplicatesRemoved: payload.metrics?.duplicatesRemoved ?? 0,
+      finalCount: persistedLeads.length,
+      qualifiedCandidatesCount,
+      leadsSaved,
+      insertedLeadsCount,
+      linkedClientLeadsCount,
+      readbackVerifiedCount,
       duplicatesSkipped,
       unqualifiedRejected,
       dbInsertFailures,
@@ -650,6 +833,7 @@ export default function App() {
           {activeTab === 'finder' && (
             <div className="space-y-8">
               <DashboardView
+                workspaceId={activeWorkspace?.id}
                 clients={clients}
                 activeClient={activeClient}
                 allLeads={allLeads}
@@ -688,6 +872,7 @@ export default function App() {
                   onSelectClient={handleSelectClient}
                   onExecuteSearch={handleExecuteSearch}
                   onExecuteBusinessSearch={handleExecuteBusinessSearch}
+                  onExecuteUnifiedSearch={handleExecuteUnifiedSearch}
                   onNavigateToLeads={() => setActiveTab('clients')}
                   onNavigateToSettings={() => setActiveTab('settings')}
                   onExportGeneratedLeads={() => {

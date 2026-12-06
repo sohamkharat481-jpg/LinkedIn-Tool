@@ -8,7 +8,16 @@ import {
   createSignedTestToken,
   registerWorkspaceAuthorization
 } from '../src/server/serverAuthService';
-import { saveQualifiedLeads } from '../src/server/leadPersistenceService';
+import {
+  saveQualifiedLeads,
+  scanOrphanedWorkspaceLeads,
+  recoverOrphanedWorkspaceLeads
+} from '../src/server/leadPersistenceService';
+import {
+  inspectServiceRoleKey,
+  getSupabaseAdminClient,
+  testSupabaseHealth
+} from '../src/services/supabase';
 import { dbService } from '../src/services/storage';
 import { filterEligibleLeadsForExport } from '../src/services/sheetsExportFilter';
 import { LeadRecord } from '../src/types';
@@ -67,16 +76,21 @@ function buildQualifiedLead(overrides: Record<string, any> = {}) {
 }
 
 /**
- * Lightweight mock Supabase client supporting table queries, upsert, column-mismatch errors,
- * RLS policy denials, client_leads junction writes, and SELECT readback verification.
+ * Lightweight mock Supabase client supporting table queries, select, insert, update, upsert,
+ * missing unique constraints (42P10), column-mismatch errors, RLS policy denials,
+ * client_leads junction writes, and SELECT readback verification.
  */
 function createMockSupabaseDbClient(options: {
-  clients?: Array<{ id: string; workspace_id: string }>;
+  clients?: Array<{ id: string; workspace_id: string; name?: string }>;
   missingColumns?: string[];
   missingClientLeadsColumns?: string[];
+  missingLeadsUniqueConstraint?: boolean;
+  missingClientLeadsUniqueConstraint?: boolean;
   denyLeadsRlsForNames?: string[];
   denyAllLeadsRls?: boolean;
   denyClientLeadsRls?: boolean;
+  denyClientLeadsForLeadIds?: string[];
+  dropReadbackClientLeadsForLeadIds?: string[];
 } = {}) {
   const store = {
     clients: new Map<string, any>((options.clients || []).map((c) => [c.id, { ...c }])),
@@ -86,22 +100,42 @@ function createMockSupabaseDbClient(options: {
   const missingCols = new Set(options.missingColumns || []);
   const missingClCols = new Set(options.missingClientLeadsColumns || ['organization_id']);
   const denyNames = new Set((options.denyLeadsRlsForNames || []).map((n) => n.toLowerCase()));
+  const denyClLeadIds = new Set(options.denyClientLeadsForLeadIds || []);
+  const dropReadbackClLeadIds = new Set(options.dropReadbackClientLeadsForLeadIds || []);
   const capturedUpserts: any[] = [];
-  const capturedClientLeadUpserts: any[] = [];
+  const capturedClientLeadWrites: any[] = [];
 
   const from = (table: string) => {
     const filters: Array<(row: any) => boolean> = [];
-    let pendingAction: 'select' | 'upsert' = 'select';
-    let upsertRows: any[] = [];
+    let pendingAction: 'select' | 'upsert' | 'insert' | 'update' = 'select';
+    let writeRows: any[] = [];
+    let updatePatch: Record<string, any> | null = null;
     let singleMode: 'maybeSingle' | 'single' | null = null;
 
+    const getSourceRows = () =>
+      table === 'clients'
+        ? Array.from(store.clients.values())
+        : table === 'leads'
+        ? Array.from(store.leads.values())
+        : Array.from(store.client_leads.values());
+
     const execute = async (): Promise<{ data: any; error: any }> => {
-      if (pendingAction === 'upsert') {
+      if (pendingAction === 'upsert' || pendingAction === 'insert' || pendingAction === 'update') {
         if (table === 'leads') {
+          if (pendingAction === 'upsert' && options.missingLeadsUniqueConstraint) {
+            return {
+              data: null,
+              error: {
+                code: '42P10',
+                message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification'
+              }
+            };
+          }
           if (options.denyAllLeadsRls) {
             return { data: null, error: { message: 'new row violates row-level security policy for table "leads"' } };
           }
-          for (const row of upsertRows) {
+          const rowsToCheck = pendingAction === 'update' ? [updatePatch || {}] : writeRows;
+          for (const row of rowsToCheck) {
             for (const col of Object.keys(row)) {
               if (missingCols.has(col)) {
                 return {
@@ -111,16 +145,34 @@ function createMockSupabaseDbClient(options: {
               }
             }
             const name = String(row.company_name || row.full_name || '').toLowerCase();
-            if (denyNames.has(name)) {
+            if (name && denyNames.has(name)) {
               return { data: null, error: { message: `RLS policy denied insert for ${row.full_name}` } };
             }
           }
+
+          if (pendingAction === 'update') {
+            const matched = getSourceRows().filter((row) => filters.every((fn) => fn(row)));
+            const written: any[] = [];
+            for (const existing of matched) {
+              const updated = { ...existing, ...updatePatch, id: existing.id };
+              store.leads.set(existing.id, updated);
+              written.push(updated);
+            }
+            return { data: written, error: null };
+          }
+
           const written: any[] = [];
-          for (const row of upsertRows) {
+          for (const row of writeRows) {
             capturedUpserts.push({ ...row });
             const existing = Array.from(store.leads.values()).find(
               (r) => r.workspace_id === row.workspace_id && r.profile_url === row.profile_url
             );
+            if (pendingAction === 'insert' && existing) {
+              return {
+                data: null,
+                error: { code: '23505', message: 'duplicate key value violates unique constraint "unique_workspace_profile_url"' }
+              };
+            }
             const id = existing?.id || row.id;
             const saved = { ...existing, ...row, id };
             store.leads.set(id, saved);
@@ -130,10 +182,20 @@ function createMockSupabaseDbClient(options: {
         }
 
         if (table === 'client_leads') {
+          if (pendingAction === 'upsert' && options.missingClientLeadsUniqueConstraint) {
+            return {
+              data: null,
+              error: {
+                code: '42P10',
+                message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification'
+              }
+            };
+          }
           if (options.denyClientLeadsRls) {
             return { data: null, error: { message: 'new row violates row-level security policy for table "client_leads"' } };
           }
-          for (const row of upsertRows) {
+          const rowsToCheck = pendingAction === 'update' ? [updatePatch || {}] : writeRows;
+          for (const row of rowsToCheck) {
             for (const col of Object.keys(row)) {
               if (missingClCols.has(col)) {
                 return {
@@ -142,11 +204,36 @@ function createMockSupabaseDbClient(options: {
                 };
               }
             }
+            if (row.lead_id && denyClLeadIds.has(String(row.lead_id))) {
+              return {
+                data: null,
+                error: { message: `new row violates row-level security policy for table "client_leads" (lead ${row.lead_id})` }
+              };
+            }
           }
+
+          if (pendingAction === 'update') {
+            const matched = getSourceRows().filter((row) => filters.every((fn) => fn(row)));
+            const written: any[] = [];
+            for (const existing of matched) {
+              const updated = { ...existing, ...updatePatch, id: existing.id };
+              const key = `${updated.client_id}::${updated.lead_id}`;
+              store.client_leads.set(key, updated);
+              written.push(updated);
+            }
+            return { data: written, error: null };
+          }
+
           const written: any[] = [];
-          for (const row of upsertRows) {
-            capturedClientLeadUpserts.push({ ...row });
+          for (const row of writeRows) {
+            capturedClientLeadWrites.push({ ...row });
             const key = `${row.client_id}::${row.lead_id}`;
+            if (pendingAction === 'insert' && store.client_leads.has(key)) {
+              return {
+                data: null,
+                error: { code: '23505', message: 'duplicate key value violates unique constraint "unique_client_lead"' }
+              };
+            }
             const saved = { ...store.client_leads.get(key), ...row };
             store.client_leads.set(key, saved);
             written.push(saved);
@@ -155,13 +242,9 @@ function createMockSupabaseDbClient(options: {
         }
       }
 
-      const sourceRows =
-        table === 'clients'
-          ? Array.from(store.clients.values())
-          : table === 'leads'
-          ? Array.from(store.leads.values())
-          : Array.from(store.client_leads.values());
-
+      const sourceRows = getSourceRows().filter((row) =>
+        table === 'client_leads' ? !dropReadbackClLeadIds.has(String(row.lead_id)) : true
+      );
       const matched = sourceRows.filter((row) => filters.every((fn) => fn(row)));
       if (singleMode === 'maybeSingle') {
         return { data: matched[0] || null, error: null };
@@ -176,9 +259,21 @@ function createMockSupabaseDbClient(options: {
 
     const builder: any = {
       select: () => builder,
+      order: () => builder,
+      limit: () => builder,
       upsert: (payload: any) => {
         pendingAction = 'upsert';
-        upsertRows = Array.isArray(payload) ? payload : [payload];
+        writeRows = Array.isArray(payload) ? payload : [payload];
+        return builder;
+      },
+      insert: (payload: any) => {
+        pendingAction = 'insert';
+        writeRows = Array.isArray(payload) ? payload : [payload];
+        return builder;
+      },
+      update: (patch: Record<string, any>) => {
+        pendingAction = 'update';
+        updatePatch = patch;
         return builder;
       },
       eq: (col: string, val: any) => {
@@ -207,7 +302,8 @@ function createMockSupabaseDbClient(options: {
     client: { from } as any,
     store,
     capturedUpserts,
-    capturedClientLeadUpserts
+    capturedClientLeadUpserts: capturedClientLeadWrites,
+    capturedClientLeadWrites
   };
 }
 
@@ -772,4 +868,463 @@ test('18. Orphaned leads in public.leads without client_leads link are recovered
   assert.equal(res.duplicatesSkipped, 0);
   assert.equal(mockDb.store.client_leads.size, 1);
   assert.equal(res.leads[0].id, existingLeadId);
+});
+
+test('19. Missing unique constraints (Postgres 42P10) on leads & client_leads fall back cleanly without failing', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111133';
+  const clientId = '22222222-2222-4222-8222-222222222243';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    missingLeadsUniqueConstraint: true,
+    missingClientLeadsUniqueConstraint: true
+  });
+
+  const lead1 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic One', instagramFollowers: 1100 });
+  const lead2 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic Two', instagramFollowers: 1300 });
+
+  const res = await saveQualifiedLeads([lead1, lead2], 'user-prod', wsId, {
+    clientId,
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000,
+    followerFilterActive: true,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.persistenceStatus, 'confirmed');
+  assert.equal(res.qualifiedCandidatesCount, 2);
+  assert.equal(res.insertedLeadsCount, 2);
+  assert.equal(res.linkedClientLeadsCount, 2);
+  assert.equal(res.readbackVerifiedCount, 2);
+  assert.equal(res.savedCount, 2);
+  assert.equal(mockDb.store.leads.size, 2);
+  assert.equal(mockDb.store.client_leads.size, 2);
+});
+
+test('20. Server-side orphan detection identifies unlinked workspace leads and filters already-linked ones', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111134';
+  const clientId = '22222222-2222-4222-8222-222222222244';
+  const otherWsId = '99999999-9999-4999-8999-999999999999';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }]
+  });
+
+  // Linked lead (should NOT appear as orphan)
+  mockDb.store.leads.set('lead-linked-1', {
+    id: 'lead-linked-1',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=linked1',
+    company_name: 'Already Linked Clinic',
+    full_name: 'Already Linked Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'linked@clinic.in',
+    business_phone: '+91 98200 11111',
+    business_website: 'https://linkedclinic.in'
+  });
+  mockDb.store.client_leads.set(`${clientId}::lead-linked-1`, {
+    id: 'cl-1',
+    workspace_id: wsId,
+    client_id: clientId,
+    lead_id: 'lead-linked-1'
+  });
+
+  // Qualified orphan in workspace
+  mockDb.store.leads.set('lead-orphan-q', {
+    id: 'lead-orphan-q',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=orphanq',
+    company_name: 'Qualified Orphan Clinic',
+    full_name: 'Qualified Orphan Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'orphan@clinic.in',
+    business_phone: '+91 98200 22222',
+    business_website: 'https://orphanclinic.in'
+  });
+
+  // Unqualified orphan (missing website & email)
+  mockDb.store.leads.set('lead-orphan-u', {
+    id: 'lead-orphan-u',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=orphanbad',
+    company_name: 'Unqualified Orphan Clinic',
+    full_name: 'Unqualified Orphan Clinic',
+    current_job_title: 'Nutritionist',
+    business_phone: '+91 98200 33333'
+  });
+
+  // Other workspace lead (must stay isolated)
+  mockDb.store.leads.set('lead-other-ws', {
+    id: 'lead-other-ws',
+    workspace_id: otherWsId,
+    profile_url: 'https://maps.google.com/?cid=otherws',
+    company_name: 'Foreign Workspace Clinic',
+    full_name: 'Foreign Workspace Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'other@clinic.in',
+    business_phone: '+91 98200 44444',
+    business_website: 'https://otherclinic.in'
+  });
+
+  const scan = await scanOrphanedWorkspaceLeads('user-1', wsId, {
+    clientId,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(scan.success, true);
+  assert.equal(scan.scannedTotal, 3);
+  assert.equal(scan.alreadyLinkedCount, 1);
+  assert.equal(scan.orphanedFoundCount, 2);
+  assert.equal(scan.qualifiedOrphansCount, 1);
+  assert.equal(scan.unqualifiedOrphansCount, 1);
+  assert.equal(scan.orphans.some((o) => o.id === 'lead-other-ws'), false);
+});
+
+test('21. Qualified-only & duplicate-safe server orphan recovery links valid orphans and rejects unqualified/duplicates', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111135';
+  const clientId = '22222222-2222-4222-8222-222222222245';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    missingClientLeadsUniqueConstraint: true
+  });
+
+  // Already linked to client
+  mockDb.store.leads.set('lead-existing', {
+    id: 'lead-existing',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=existing',
+    company_name: 'Existing Linked Clinic',
+    full_name: 'Existing Linked Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'existing@dup.in',
+    business_phone: '+91 98200 10000',
+    business_website: 'https://dup-target.in'
+  });
+  mockDb.store.client_leads.set(`${clientId}::lead-existing`, {
+    id: 'cl-existing',
+    workspace_id: wsId,
+    client_id: clientId,
+    lead_id: 'lead-existing'
+  });
+
+  // Orphan 1: Qualified & unique
+  mockDb.store.leads.set('orphan-valid-1', {
+    id: 'orphan-valid-1',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=valid1',
+    company_name: 'Valid Recovery Clinic',
+    full_name: 'Valid Recovery Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'care@validrecovery.in',
+    business_phone: '+91 98200 20000',
+    business_website: 'https://validrecovery.in',
+    instagram_profile_url: 'https://www.instagram.com/validrecovery/',
+    instagram_followers: 1250,
+    instagram_followers_source: 'Instagram Graph API (business_discovery)',
+    instagram_follower_status: 'RETRIEVED'
+  });
+
+  // Orphan 2: Duplicate website of already-linked lead
+  mockDb.store.leads.set('orphan-dup-domain', {
+    id: 'orphan-dup-domain',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=dupdomain',
+    company_name: 'Duplicate Website Clinic',
+    full_name: 'Duplicate Website Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'dup@dup-target.in',
+    business_phone: '+91 98200 30000',
+    business_website: 'https://www.dup-target.in/',
+    instagram_profile_url: 'https://www.instagram.com/duptarget/',
+    instagram_followers: 900,
+    instagram_followers_source: 'Instagram Graph API (business_discovery)',
+    instagram_follower_status: 'RETRIEVED'
+  });
+
+  // Orphan 3: Duplicate within batch of Orphan 1
+  mockDb.store.leads.set('orphan-dup-batch', {
+    id: 'orphan-dup-batch',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=valid1dup',
+    company_name: 'Batch Duplicate Clinic',
+    full_name: 'Batch Duplicate Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'care2@validrecovery.in',
+    business_phone: '+91 98200 40000',
+    business_website: 'https://validrecovery.in',
+    instagram_profile_url: 'https://www.instagram.com/validrecovery2/',
+    instagram_followers: 1100,
+    instagram_followers_source: 'Instagram Graph API (business_discovery)',
+    instagram_follower_status: 'RETRIEVED'
+  });
+
+  // Orphan 4: Unqualified (missing email & out-of-range followers)
+  mockDb.store.leads.set('orphan-bad', {
+    id: 'orphan-bad',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=bad1',
+    company_name: 'Unqualified Orphan',
+    full_name: 'Unqualified Orphan',
+    current_job_title: 'Nutritionist',
+    business_phone: '+91 98200 50000',
+    business_website: 'https://badclinic.in',
+    instagram_profile_url: 'https://www.instagram.com/badclinic/',
+    instagram_followers: 150,
+    instagram_followers_source: 'Instagram Graph API (business_discovery)',
+    instagram_follower_status: 'RETRIEVED'
+  });
+
+  const recRes = await recoverOrphanedWorkspaceLeads('user-1', wsId, {
+    clientId,
+    minInstagramFollowers: 500,
+    maxInstagramFollowers: 2000,
+    followerFilterActive: true,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(recRes.success, true);
+  assert.equal(recRes.persistenceStatus, 'confirmed');
+  assert.equal(recRes.orphanedFoundCount, 4);
+  assert.equal(recRes.qualifiedCandidatesCount, 1);
+  assert.equal(recRes.linkedClientLeadsCount, 1);
+  assert.equal(recRes.readbackVerifiedCount, 1);
+  assert.equal(recRes.recoveredCount, 1);
+  assert.equal(recRes.savedCount, 1);
+  assert.equal(recRes.skippedUnqualifiedCount, 1);
+  assert.equal(recRes.duplicatesSkipped, 2);
+  assert.equal(recRes.dbInsertFailures, 0);
+  assert.equal(recRes.leads.length, 1);
+  assert.equal(recRes.leads[0].id, 'orphan-valid-1');
+  for (const write of mockDb.capturedClientLeadWrites) {
+    assert.equal('organization_id' in write, false, 'recovery client_leads insert must never inject organization_id');
+  }
+});
+
+test('22. Partial batch recovery and RLS rejection report exact readback vs failed counts', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111136';
+  const clientId = '22222222-2222-4222-8222-222222222246';
+  const mockDb = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    denyClientLeadsForLeadIds: ['orphan-rls-deny']
+  });
+
+  mockDb.store.leads.set('orphan-rls-pass', {
+    id: 'orphan-rls-pass',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=rlspass',
+    company_name: 'Passing Recovery Clinic',
+    full_name: 'Passing Recovery Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'pass@recovery.in',
+    business_phone: '+91 98200 61111',
+    business_website: 'https://passrecovery.in'
+  });
+
+  mockDb.store.leads.set('orphan-rls-deny', {
+    id: 'orphan-rls-deny',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=rlsdeny',
+    company_name: 'Denied Recovery Clinic',
+    full_name: 'Denied Recovery Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'deny@recovery.in',
+    business_phone: '+91 98200 62222',
+    business_website: 'https://denyrecovery.in'
+  });
+
+  const partialRes = await recoverOrphanedWorkspaceLeads('user-1', wsId, {
+    clientId,
+    strictQualification: true,
+    dbClient: mockDb.client
+  });
+
+  assert.equal(partialRes.success, true);
+  assert.equal(partialRes.persistenceStatus, 'partial');
+  assert.equal(partialRes.qualifiedCandidatesCount, 2);
+  assert.equal(partialRes.linkedClientLeadsCount, 1);
+  assert.equal(partialRes.readbackVerifiedCount, 1);
+  assert.equal(partialRes.recoveredCount, 1);
+  assert.equal(partialRes.dbInsertFailures, 1);
+  assert.equal(partialRes.leads[0].id, 'orphan-rls-pass');
+  assert.match(partialRes.failures[0].error, /row-level security/i);
+});
+
+test('23. Failed recovery and readback mismatch return 0 recovered/saved and persistenceStatus=failed', async () => {
+  const wsId = '11111111-1111-4111-8111-111111111137';
+  const clientId = '22222222-2222-4222-8222-222222222247';
+
+  // Case A: RLS denies client_leads completely
+  const mockDenied = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    denyClientLeadsRls: true
+  });
+  mockDenied.store.leads.set('orphan-all-denied', {
+    id: 'orphan-all-denied',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=alldenied',
+    company_name: 'Blocked Client Link Clinic',
+    full_name: 'Blocked Client Link Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'blocked@recovery.in',
+    business_phone: '+91 98200 71111',
+    business_website: 'https://blockedrecovery.in'
+  });
+
+  const deniedRes = await recoverOrphanedWorkspaceLeads('user-1', wsId, {
+    clientId,
+    strictQualification: true,
+    dbClient: mockDenied.client
+  });
+  assert.equal(deniedRes.success, false);
+  assert.equal(deniedRes.persistenceStatus, 'failed');
+  assert.equal(deniedRes.recoveredCount, 0);
+  assert.equal(deniedRes.savedCount, 0);
+  assert.equal(deniedRes.readbackVerifiedCount, 0);
+  assert.equal(deniedRes.dbInsertFailures, 1);
+
+  // Case B: Insert/link succeeded silently or failed readback SELECT visibility check
+  const mockReadbackDrop = createMockSupabaseDbClient({
+    clients: [{ id: clientId, workspace_id: wsId }],
+    dropReadbackClientLeadsForLeadIds: ['orphan-ghost-link']
+  });
+  mockReadbackDrop.store.leads.set('orphan-ghost-link', {
+    id: 'orphan-ghost-link',
+    workspace_id: wsId,
+    profile_url: 'https://maps.google.com/?cid=ghostlink',
+    company_name: 'Ghost Link Clinic',
+    full_name: 'Ghost Link Clinic',
+    current_job_title: 'Nutritionist',
+    business_email: 'ghost@recovery.in',
+    business_phone: '+91 98200 72222',
+    business_website: 'https://ghostrecovery.in'
+  });
+
+  const ghostRes = await recoverOrphanedWorkspaceLeads('user-1', wsId, {
+    clientId,
+    strictQualification: true,
+    dbClient: mockReadbackDrop.client
+  });
+  assert.equal(ghostRes.success, false);
+  assert.equal(ghostRes.persistenceStatus, 'failed');
+  assert.equal(ghostRes.linkedClientLeadsCount, 1);
+  assert.equal(ghostRes.readbackVerifiedCount, 0);
+  assert.equal(ghostRes.recoveredCount, 0);
+  assert.equal(ghostRes.savedCount, 0);
+  assert.match(ghostRes.failures[0].error, /not visible in client_leads junction after readback/i);
+});
+
+test('24. Database orphan endpoints enforce workspace isolation (403), bad bounds (400), and DB-backed recovery', async () => {
+  const userA = 'user-orphan-api-a';
+  const wsA = 'ws-orphan-api-a';
+  const wsB = 'ws-orphan-api-b';
+  registerWorkspaceAuthorization(userA, wsA);
+  const tokenA = createSignedTestToken({ userId: userA, email: 'api-a@example.com' });
+
+  const client = dbService.addClient(wsA, 'Recovery Target Client', 'Wellness', '');
+  dbService.syncLeadsForWorkspace(wsA, [
+    {
+      ...(buildQualifiedLead({ companyName: 'DB API Orphan Lead' }) as any),
+      id: 'api-orphan-1',
+      workspaceId: wsA,
+      clientId: '',
+      status: 'Not Contacted',
+      notes: '',
+      dateAdded: '2026-12-01'
+    }
+  ]);
+
+  // Cross-workspace scan forbidden
+  const crossScanRes = await fetch(`${baseUrl}/api/workspaces/${wsB}/leads/orphans`, {
+    headers: { Authorization: `Bearer ${tokenA}` }
+  });
+  assert.equal(crossScanRes.status, 403);
+
+  // Authorized scan finds orphan
+  const scanRes = await fetch(
+    `${baseUrl}/api/workspaces/${wsA}/leads/orphans?clientId=${encodeURIComponent(client.id)}`,
+    { headers: { Authorization: `Bearer ${tokenA}` } }
+  );
+  assert.equal(scanRes.status, 200);
+  const scanJson = await scanRes.json();
+  assert.equal(scanJson.orphanedFoundCount, 1);
+  assert.equal(scanJson.qualifiedOrphansCount, 1);
+
+  // Missing clientId rejected with 400
+  const missingClientRes = await fetch(`${baseUrl}/api/workspaces/${wsA}/leads/recover`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+    body: JSON.stringify({})
+  });
+  assert.equal(missingClientRes.status, 400);
+
+  // Valid recovery succeeds & CRM lead query returns recovered lead
+  const recoverRes = await fetch(`${baseUrl}/api/workspaces/${wsA}/leads/recover`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+    body: JSON.stringify({ clientId: client.id })
+  });
+  assert.equal(recoverRes.status, 200);
+  const recoverJson = await recoverRes.json();
+  assert.equal(recoverJson.recoveredCount, 1);
+  assert.equal(recoverJson.readbackVerifiedCount, 1);
+  assert.equal(recoverJson.leads[0].id, 'api-orphan-1');
+
+  const crmLeadsRes = await fetch(
+    `${baseUrl}/api/workspaces/${wsA}/leads?clientId=${encodeURIComponent(client.id)}`,
+    { headers: { Authorization: `Bearer ${tokenA}` } }
+  );
+  const crmLeadsJson = await crmLeadsRes.json();
+  assert.equal(crmLeadsJson.leads.length, 1);
+  assert.equal(crmLeadsJson.leads[0].id, 'api-orphan-1');
+});
+
+test('25. Service-role validation never reports anon, publishable, placeholder, or invalid strings as service_role', async () => {
+  const makeJwt = (role: string) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ role, iss: 'supabase', ref: 'test' })).toString('base64url');
+    return `${header}.${payload}.signature`;
+  };
+
+  assert.equal(inspectServiceRoleKey('').status, 'MISSING');
+  assert.equal(inspectServiceRoleKey('').hasServiceRoleKey, false);
+
+  assert.equal(inspectServiceRoleKey(makeJwt('anon')).status, 'ANON_OR_PUBLISHABLE');
+  assert.equal(inspectServiceRoleKey(makeJwt('anon')).hasServiceRoleKey, false);
+
+  assert.equal(inspectServiceRoleKey('sb_publishable_1234567890abcdef1234567890').status, 'ANON_OR_PUBLISHABLE');
+  assert.equal(inspectServiceRoleKey('sb_publishable_1234567890abcdef1234567890').hasServiceRoleKey, false);
+
+  assert.equal(inspectServiceRoleKey('random-non-jwt-string-longer-than-20-chars').status, 'INVALID');
+  assert.equal(inspectServiceRoleKey('random-non-jwt-string-longer-than-20-chars').hasServiceRoleKey, false);
+
+  assert.equal(inspectServiceRoleKey(makeJwt('service_role')).status, 'VALID_SERVICE_ROLE');
+  assert.equal(inspectServiceRoleKey(makeJwt('service_role')).hasServiceRoleKey, true);
+
+  assert.equal(inspectServiceRoleKey('sb_secret_1234567890abcdef1234567890').status, 'VALID_SERVICE_ROLE');
+  assert.equal(inspectServiceRoleKey('sb_secret_1234567890abcdef1234567890').hasServiceRoleKey, true);
+
+  // Test getSupabaseAdminClient & testSupabaseHealth with a bogus anon key in SUPABASE_SERVICE_ROLE_KEY
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevAnon = process.env.SUPABASE_ANON_KEY;
+  const prevSvc = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    process.env.SUPABASE_URL = 'https://your-project.supabase.co';
+    process.env.SUPABASE_ANON_KEY = makeJwt('anon');
+    process.env.SUPABASE_SERVICE_ROLE_KEY = makeJwt('anon');
+
+    assert.equal(getSupabaseAdminClient(), null);
+    const diag = await testSupabaseHealth();
+    assert.equal(diag.hasServiceRoleKey, false);
+    assert.equal(diag.serviceRoleKeyStatus, 'ANON_OR_PUBLISHABLE');
+    assert.equal(diag.authMode, 'USER_JWT_WITH_RLS');
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = prevUrl;
+    if (prevAnon === undefined) delete process.env.SUPABASE_ANON_KEY;
+    else process.env.SUPABASE_ANON_KEY = prevAnon;
+    if (prevSvc === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevSvc;
+  }
 });
