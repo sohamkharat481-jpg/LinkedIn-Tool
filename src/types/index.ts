@@ -511,6 +511,7 @@ export type InstagramGraphConnectionStatus =
   | 'Not Configured'
   | 'Not Tested'
   | 'Connected'
+  | 'REAUTHORIZATION_REQUIRED'
   | 'Authentication Failed'
   | 'Permission Error'
   | 'Rate Limited'
@@ -601,6 +602,8 @@ export interface InstagramGraphDiagnostics {
   permissionDiagnostics?: InstagramGraphPermissionDiagnostics | null;
   pageAssociation?: InstagramGraphPageAssociation | null;
   diagnosisSummary?: string | null;
+  reauthorizationRequired?: boolean;
+  tokenExpired?: boolean;
   runtimeStats?: InstagramGraphRuntimeStats;
 }
 
@@ -617,6 +620,8 @@ export interface InstagramGraphValidationResult {
   connectedAccountVerified?: boolean;
   businessDiscoveryStatus?: Exclude<InstagramGraphConnectionStatus, 'Not Tested'>;
   authenticated: boolean;
+  reauthorizationRequired?: boolean;
+  tokenExpired?: boolean;
   accountProfile?: {
     id?: string;
     username?: string;

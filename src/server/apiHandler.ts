@@ -718,3 +718,98 @@ apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) 
     });
   }
 });
+
+// Secure Meta Instagram Graph API Reconnect Endpoint (Preserves Business Account ID, never returns or logs tokens)
+apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const authorized = await isAuthorizedAdmin(req);
+    if (!authorized) {
+      const auth = await verifyServerAuthToken(req);
+      if (auth.status === 200) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden: Administrator authorization required to reconnect Instagram.'
+        });
+        return;
+      }
+      res.status(401).json({
+        success: false,
+        error: 'Unauthorized: Sign in with an administrator or owner account to reconnect Instagram.'
+      });
+      return;
+    }
+
+    const rawAccessToken =
+      typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
+    if (!rawAccessToken) {
+      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
+      res.status(400).json({
+        success: false,
+        ...diag,
+        errorMessage: 'A valid Meta Instagram Graph API access token is required to reconnect.',
+        error: 'A valid Meta Instagram Graph API access token is required to reconnect.'
+      });
+      return;
+    }
+
+    const rawTestUsername =
+      typeof req.body?.testUsername === 'string' && req.body.testUsername.trim()
+        ? req.body.testUsername.trim().replace(/^@/, '')
+        : undefined;
+
+    if (rawTestUsername && !/^[a-zA-Z0-9._]{2,30}$/.test(rawTestUsername)) {
+      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
+      res.status(400).json({
+        success: false,
+        ...diag,
+        connectionStatus: 'Error',
+        authenticated: false,
+        testedUsername: rawTestUsername,
+        errorMessage: 'Invalid testUsername format. Use an Instagram handle like "instagram".',
+        error: 'Invalid testUsername format. Use an Instagram handle like "instagram".'
+      });
+      return;
+    }
+
+    const rawAccountIdOverride =
+      typeof req.body?.igBusinessAccountId === 'string' && req.body.igBusinessAccountId.trim()
+        ? req.body.igBusinessAccountId.trim()
+        : undefined;
+
+    if (rawAccountIdOverride && !/^\d{5,30}$/.test(rawAccountIdOverride)) {
+      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
+      res.status(400).json({
+        success: false,
+        ...diag,
+        connectionStatus: 'Error',
+        authenticated: false,
+        errorMessage:
+          'Invalid igBusinessAccountId format. Must be a numeric Instagram Business Account ID.',
+        error:
+          'Invalid igBusinessAccountId format. Must be a numeric Instagram Business Account ID.'
+      });
+      return;
+    }
+
+    const validation = await InstagramDiscoveryService.reconnectGraphToken({
+      accessToken: rawAccessToken,
+      igBusinessAccountId: rawAccountIdOverride,
+      testUsername: rawTestUsername,
+      timeoutMs: 6000
+    });
+
+    res.status(200).json({
+      success:
+        validation.authenticated &&
+        validation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
+        validation.connectionStatus !== 'Authentication Failed',
+      ...validation
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to reconnect Instagram Graph API.'
+    });
+  }
+});

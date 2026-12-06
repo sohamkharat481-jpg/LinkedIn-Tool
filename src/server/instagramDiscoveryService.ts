@@ -9,6 +9,7 @@
  *    Verified, Needs Review, Unverified, Not Found, Lookup Failed, Not Checked
  */
 
+import crypto from 'node:crypto';
 import {
   InstagramFollowerErrorCategory,
   InstagramFollowerStatus,
@@ -719,6 +720,41 @@ export class InstagramDiscoveryService {
     { accountId: string; username: string; followersCount: number; retrievedAt: string }
   >();
 
+  private static runtimeReconnectedAccessToken: string | null = null;
+  private static runtimeReconnectedAccountId: string | null = null;
+  private static expiredTokenSha256: string | null = null;
+
+  private static hashTokenFingerprint(token?: string): string | null {
+    if (!token || !token.trim()) return null;
+    return crypto.createHash('sha256').update(token.trim()).digest('hex');
+  }
+
+  public static isExpiredTokenGraphError(
+    errorCode?: number | null,
+    errorSubcode?: number | null,
+    rawMsg?: string
+  ): boolean {
+    const code = typeof errorCode === 'number' ? errorCode : Number(errorCode);
+    const subcode = typeof errorSubcode === 'number' ? errorSubcode : Number(errorSubcode);
+    const msg = String(rawMsg || '').toLowerCase();
+
+    if (code === 190 && subcode === 463) {
+      return true;
+    }
+    if (
+      code === 190 &&
+      /session has expired|access token has expired|token has expired|error validating access token:\s*session has expired/i.test(
+        msg
+      )
+    ) {
+      return true;
+    }
+    if (subcode === 463 && /expired/i.test(msg)) {
+      return true;
+    }
+    return false;
+  }
+
   public static resetGraphDiagnostics(): void {
     this.lastGraphCheckAt = null;
     this.lastGraphConnectionStatus = null;
@@ -744,6 +780,9 @@ export class InstagramDiscoveryService {
     this.graphApiUnavailableProfiles = 0;
     this.graphApiAuthFailures = 0;
     this.graphApiRateLimits = 0;
+    this.runtimeReconnectedAccessToken = null;
+    this.runtimeReconnectedAccountId = null;
+    this.expiredTokenSha256 = null;
     this.verifiedConnectedAccountCache.clear();
   }
 
@@ -805,11 +844,13 @@ export class InstagramDiscoveryService {
   } {
     const rawToken =
       override?.accessToken?.trim() ||
+      this.runtimeReconnectedAccessToken?.trim() ||
       process.env.INSTAGRAM_ACCESS_TOKEN?.trim() ||
       process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim() ||
       undefined;
     const rawAccountId =
       override?.igBusinessAccountId?.trim() ||
+      this.runtimeReconnectedAccountId?.trim() ||
       process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID?.trim() ||
       process.env.META_IG_USER_ID?.trim() ||
       process.env.INSTAGRAM_USER_ID?.trim() ||
@@ -854,9 +895,21 @@ export class InstagramDiscoveryService {
   }
 
   private static mapCategoryToConnectionStatus(
-    category?: InstagramFollowerErrorCategory
+    category?: InstagramFollowerErrorCategory,
+    details?: { errorCode?: number | null; errorSubcode?: number | null; errorMessage?: string | null }
   ): Exclude<InstagramGraphConnectionStatus, 'Not Configured' | 'Not Tested' | 'Connected'> {
-    if (category === 'AUTH_ERROR') return 'Authentication Failed';
+    if (category === 'AUTH_ERROR') {
+      if (
+        this.isExpiredTokenGraphError(
+          details?.errorCode,
+          details?.errorSubcode,
+          details?.errorMessage || undefined
+        )
+      ) {
+        return 'REAUTHORIZATION_REQUIRED';
+      }
+      return 'Authentication Failed';
+    }
     if (category === 'PERMISSION_ERROR') return 'Permission Error';
     if (category === 'RATE_LIMIT') return 'Rate Limited';
     return 'Error';
@@ -1147,6 +1200,8 @@ export class InstagramDiscoveryService {
       permissionDiagnostics: this.lastGraphPermissionDiagnostics,
       pageAssociation: this.lastGraphPageAssociation,
       diagnosisSummary: this.lastGraphDiagnosisSummary,
+      reauthorizationRequired: connectionStatus === 'REAUTHORIZATION_REQUIRED',
+      tokenExpired: connectionStatus === 'REAUTHORIZATION_REQUIRED',
       runtimeStats: {
         apiSuccesses: this.graphApiSuccesses,
         permissionErrors: this.graphApiPermissionErrors,
@@ -1429,13 +1484,18 @@ export class InstagramDiscoveryService {
           authPayload?.error?.message || `Instagram Graph API returned HTTP ${authRes.status}`;
         const safeErr = this.redactGraphSecret(`Instagram Graph API: ${rawErr}`, accessToken);
         const category = this.classifyGraphApiError(authRes.status, authPayload, rawErr);
-        const connStatus = this.mapCategoryToConnectionStatus(category);
         const errorCode =
           typeof authPayload?.error?.code === 'number' ? authPayload.error.code : null;
         const errorSubcode =
           typeof authPayload?.error?.error_subcode === 'number'
             ? authPayload.error.error_subcode
             : null;
+        const connStatus = this.mapCategoryToConnectionStatus(category, {
+          errorCode,
+          errorSubcode,
+          errorMessage: rawErr
+        });
+        const reauthorizationRequired = connStatus === 'REAUTHORIZATION_REQUIRED';
         const errorType =
           typeof authPayload?.error?.type === 'string' ? authPayload.error.type : null;
         const fbtraceId =
@@ -1483,7 +1543,12 @@ export class InstagramDiscoveryService {
           this.lastGraphRequestDiagnostic = requestDiagnostic;
           this.lastGraphPermissionDiagnostics = extraDiag.permissionDiagnostics;
           this.lastGraphPageAssociation = extraDiag.pageAssociation;
-          this.lastGraphDiagnosisSummary = null;
+          this.lastGraphDiagnosisSummary = reauthorizationRequired
+            ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
+            : null;
+          if (reauthorizationRequired) {
+            this.expiredTokenSha256 = this.hashTokenFingerprint(accessToken);
+          }
           if (category === 'AUTH_ERROR') this.graphApiAuthFailures++;
           else if (category === 'PERMISSION_ERROR') this.graphApiPermissionErrors++;
           else if (category === 'RATE_LIMIT') this.graphApiRateLimits++;
@@ -1502,6 +1567,8 @@ export class InstagramDiscoveryService {
           connectedAccountVerified: false,
           businessDiscoveryStatus: connStatus,
           authenticated: false,
+          reauthorizationRequired,
+          tokenExpired: reauthorizationRequired,
           businessDiscoveryTested: false,
           businessDiscoveryAccessible: false,
           testedUsername: rawCandidate,
@@ -1515,6 +1582,9 @@ export class InstagramDiscoveryService {
           requestDiagnostic,
           permissionDiagnostics: extraDiag.permissionDiagnostics,
           pageAssociation: extraDiag.pageAssociation,
+          diagnosisSummary: reauthorizationRequired
+            ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
+            : null,
           checkedAt,
           durationMs: Date.now() - startTime
         };
@@ -1842,6 +1912,7 @@ export class InstagramDiscoveryService {
       discoveryRes.source === 'Instagram Graph API (business_discovery)'
     ) {
       if (isEnvCheck) {
+        this.expiredTokenSha256 = null;
         this.lastGraphCheckAt = checkedAt;
         this.lastGraphConnectionStatus = 'Connected';
         this.lastGraphConnectedAccountVerified = true;
@@ -1874,6 +1945,8 @@ export class InstagramDiscoveryService {
         connectedAccountVerified: true,
         businessDiscoveryStatus: 'Connected',
         authenticated: true,
+        reauthorizationRequired: false,
+        tokenExpired: false,
         accountProfile,
         businessDiscoveryTested: true,
         businessDiscoveryAccessible: true,
@@ -1893,17 +1966,24 @@ export class InstagramDiscoveryService {
       };
     }
 
-    const connStatus = this.mapCategoryToConnectionStatus(discoveryRes.errorCategory);
+    const connStatus = this.mapCategoryToConnectionStatus(discoveryRes.errorCategory, {
+      errorCode: discoveryRes.errorCode,
+      errorSubcode: discoveryRes.errorSubcode,
+      errorMessage: discoveryRes.errorReason
+    });
+    const reauthorizationRequired = connStatus === 'REAUTHORIZATION_REQUIRED';
     const safeErr =
       discoveryRes.errorReason ||
       `business_discovery did not return followers_count for @${rawCandidate}`;
-    const diagnosisSummary = this.buildPermissionDiagnosisSummary({
-      errorCode: discoveryRes.errorCode ?? null,
-      errorCategory: discoveryRes.errorCategory,
-      permissionDiagnostics,
-      pageAssociation,
-      targetAccountIdMasked: accountIdMasked
-    });
+    const diagnosisSummary = reauthorizationRequired
+      ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
+      : this.buildPermissionDiagnosisSummary({
+          errorCode: discoveryRes.errorCode ?? null,
+          errorCategory: discoveryRes.errorCategory,
+          permissionDiagnostics,
+          pageAssociation,
+          targetAccountIdMasked: accountIdMasked
+        });
 
     if (isEnvCheck) {
       this.lastGraphCheckAt = checkedAt;
@@ -1923,6 +2003,9 @@ export class InstagramDiscoveryService {
       this.lastGraphPermissionDiagnostics = permissionDiagnostics;
       this.lastGraphPageAssociation = pageAssociation;
       this.lastGraphDiagnosisSummary = diagnosisSummary;
+      if (reauthorizationRequired) {
+        this.expiredTokenSha256 = this.hashTokenFingerprint(accessToken);
+      }
     }
 
     return {
@@ -1938,6 +2021,8 @@ export class InstagramDiscoveryService {
       connectedAccountVerified: true,
       businessDiscoveryStatus: connStatus,
       authenticated: discoveryRes.errorCategory !== 'AUTH_ERROR',
+      reauthorizationRequired,
+      tokenExpired: reauthorizationRequired,
       accountProfile,
       businessDiscoveryTested: true,
       businessDiscoveryAccessible: false,
@@ -1956,6 +2041,102 @@ export class InstagramDiscoveryService {
       checkedAt,
       durationMs: Date.now() - startTime
     };
+  }
+
+  /**
+   * Reconnects the Instagram Graph API with a new access token while strictly preserving
+   * the existing Instagram Business Account ID (unless explicitly overridden) and never exposing secrets.
+   */
+  public static async reconnectGraphToken(options: {
+    accessToken?: string;
+    igBusinessAccountId?: string;
+    testUsername?: string;
+    timeoutMs?: number;
+  }): Promise<InstagramGraphValidationResult> {
+    const candidateToken = options.accessToken?.trim();
+    const { igBusinessAccountId: currentAccountId } = this.inspectGraphCredentials();
+    const explicitAccountId = options.igBusinessAccountId?.trim();
+    const preservedAccountId =
+      (explicitAccountId && !this.isPlaceholderCredential(explicitAccountId)
+        ? explicitAccountId
+        : currentAccountId) || this.DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID;
+
+    if (!candidateToken || this.isPlaceholderCredential(candidateToken)) {
+      const accountIdValidFormat = /^\d{5,30}$/.test(preservedAccountId);
+      const masked = this.maskAccountId(preservedAccountId);
+      const apiVersion = this.resolveGraphApiVersion();
+      return {
+        configured: false,
+        hasAccessToken: false,
+        hasAccountId: Boolean(preservedAccountId),
+        accountIdValidFormat,
+        accountIdMasked: masked,
+        apiVersion,
+        endpointHost: this.lastGraphEndpointHost,
+        authModel: this.resolveAuthModel(this.lastGraphEndpointHost),
+        connectionStatus: this.lastGraphConnectionStatus === 'REAUTHORIZATION_REQUIRED'
+          ? 'REAUTHORIZATION_REQUIRED'
+          : 'Authentication Failed',
+        connectedAccountVerified: false,
+        businessDiscoveryStatus: this.lastGraphBusinessDiscoveryStatus === 'REAUTHORIZATION_REQUIRED'
+          ? 'REAUTHORIZATION_REQUIRED'
+          : 'Authentication Failed',
+        authenticated: false,
+        reauthorizationRequired: true,
+        tokenExpired: true,
+        businessDiscoveryTested: false,
+        businessDiscoveryAccessible: false,
+        testedUsername: options.testUsername?.trim().replace(/^@/, '') || 'instagram',
+        followerCountReturned: false,
+        followerCount: null,
+        errorCategory: 'AUTH_ERROR',
+        errorCode: 190,
+        errorSubcode: 463,
+        fbtraceId: null,
+        errorMessage: 'A valid non-placeholder Meta Instagram Graph API access token is required to reconnect.',
+        checkedAt: new Date().toISOString(),
+        durationMs: 0
+      };
+    }
+
+    const validation = await this.validateGraphApiToken({
+      accessToken: candidateToken,
+      igBusinessAccountId: preservedAccountId,
+      testUsername: options.testUsername,
+      timeoutMs: options.timeoutMs ?? 6000
+    });
+
+    if (
+      validation.authenticated &&
+      validation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
+      validation.connectionStatus !== 'Authentication Failed'
+    ) {
+      this.runtimeReconnectedAccessToken = candidateToken;
+      this.runtimeReconnectedAccountId = preservedAccountId;
+      this.expiredTokenSha256 = null;
+      this.lastGraphCheckAt = validation.checkedAt;
+      this.lastGraphConnectionStatus = validation.connectionStatus;
+      this.lastGraphConnectedAccountVerified = Boolean(validation.connectedAccountVerified);
+      this.lastGraphBusinessDiscoveryStatus =
+        validation.businessDiscoveryStatus || validation.connectionStatus;
+      this.lastGraphBusinessDiscoveryAccessible = Boolean(validation.businessDiscoveryAccessible);
+      this.lastGraphAuthenticated = true;
+      this.lastGraphError = validation.errorMessage;
+      this.lastGraphErrorCode = validation.errorCode ?? null;
+      this.lastGraphErrorSubcode = validation.errorSubcode ?? null;
+      this.lastGraphFbtraceId = validation.fbtraceId ?? null;
+      this.lastGraphTestedUsername = validation.testedUsername;
+      this.lastGraphFollowerCountReturned = validation.followerCountReturned;
+      this.lastGraphFollowerCount = validation.followerCount;
+      this.lastGraphEndpointHost = validation.endpointHost || 'graph.facebook.com';
+      this.lastGraphAccountProfile = validation.accountProfile ?? null;
+      this.lastGraphRequestDiagnostic = validation.requestDiagnostic ?? null;
+      this.lastGraphPermissionDiagnostics = validation.permissionDiagnostics ?? null;
+      this.lastGraphPageAssociation = validation.pageAssociation ?? null;
+      this.lastGraphDiagnosisSummary = validation.diagnosisSummary ?? null;
+    }
+
+    return validation;
   }
 
   /**
@@ -2006,6 +2187,31 @@ export class InstagramDiscoveryService {
         errorReason:
           'Authorized Instagram Graph API credentials (INSTAGRAM_ACCESS_TOKEN / numeric INSTAGRAM_BUSINESS_ACCOUNT_ID) are not configured',
         errorCategory: 'NOT_CONFIGURED',
+        apiAttempted: false
+      };
+    }
+
+    // Do not repeatedly retry an already-known expired token on background pipeline calls
+    const tokenFingerprint = this.hashTokenFingerprint(accessToken);
+    if (
+      !options.isValidationCall &&
+      isEnvLookup &&
+      this.lastGraphConnectionStatus === 'REAUTHORIZATION_REQUIRED' &&
+      this.expiredTokenSha256 &&
+      tokenFingerprint &&
+      this.expiredTokenSha256 === tokenFingerprint
+    ) {
+      return {
+        found: false,
+        retrievedAt,
+        errorReason:
+          this.lastGraphError ||
+          'Instagram Graph API session has expired (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.',
+        errorCategory: 'AUTH_ERROR',
+        errorCode: this.lastGraphErrorCode ?? 190,
+        errorSubcode: this.lastGraphErrorSubcode ?? 463,
+        fbtraceId: this.lastGraphFbtraceId,
+        requestDiagnostic: this.lastGraphRequestDiagnostic,
         apiAttempted: false
       };
     }
@@ -2113,12 +2319,20 @@ export class InstagramDiscoveryService {
             this.lastGraphConnectionStatus === 'Connected';
 
           if (!isTargetOnlyUnavailable) {
+            const mappedStatus = this.mapCategoryToConnectionStatus(errorCategory, {
+              errorCode,
+              errorSubcode,
+              errorMessage: rawErr
+            });
             this.lastGraphCheckAt = retrievedAt;
-            this.lastGraphConnectionStatus = this.mapCategoryToConnectionStatus(errorCategory);
-            this.lastGraphBusinessDiscoveryStatus = this.mapCategoryToConnectionStatus(errorCategory);
+            this.lastGraphConnectionStatus = mappedStatus;
+            this.lastGraphBusinessDiscoveryStatus = mappedStatus;
             this.lastGraphBusinessDiscoveryAccessible = false;
             if (errorCategory === 'AUTH_ERROR') {
               this.lastGraphAuthenticated = false;
+            }
+            if (mappedStatus === 'REAUTHORIZATION_REQUIRED') {
+              this.expiredTokenSha256 = tokenFingerprint;
             }
             this.lastGraphError = safeErr;
             this.lastGraphErrorCode = errorCode;

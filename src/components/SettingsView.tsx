@@ -22,7 +22,8 @@ import {
   FileCode,
   AlertCircle,
   RefreshCw,
-  GitBranch
+  GitBranch,
+  KeyRound
 } from 'lucide-react';
 import { googleSignIn, googleSignOut } from '../services/auth';
 import { SupabaseDiagnosticStatus, testSupabaseHealth } from '../services/supabase';
@@ -114,6 +115,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [igTestUsername, setIgTestUsername] = useState('instagram');
   const [igTestAccountId, setIgTestAccountId] = useState('');
   const [isValidatingIgToken, setIsValidatingIgToken] = useState(false);
+  const [isIgReconnectOpen, setIsIgReconnectOpen] = useState(false);
+  const [igReconnectToken, setIgReconnectToken] = useState('');
+  const [isReconnectingIg, setIsReconnectingIg] = useState(false);
+  const [igReconnectFeedback, setIgReconnectFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const fetchServerBuildVersion = async () => {
     try {
@@ -248,6 +256,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     } finally {
       setIsValidatingIgToken(false);
+    }
+  };
+
+  const handleReconnectIgGraphToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const tokenInput = igReconnectToken.trim();
+    if (!tokenInput) {
+      setIgReconnectFeedback({
+        type: 'error',
+        message: 'Enter a new Meta Instagram Graph API access token to reconnect.'
+      });
+      return;
+    }
+
+    setIsReconnectingIg(true);
+    setIgReconnectFeedback(null);
+    try {
+      const tenantHeaders: Record<string, string> = {
+        'Content-Type': 'application/json'
+      };
+      if (activeWorkspace?.organizationId) {
+        tenantHeaders['x-organization-id'] = activeWorkspace.organizationId;
+      }
+      if (activeWorkspace?.id) {
+        tenantHeaders['x-workspace-id'] = activeWorkspace.id;
+      }
+
+      const payload: Record<string, string> = {
+        accessToken: tokenInput,
+        testUsername: igTestUsername.trim() || 'instagram'
+      };
+      if (igTestAccountId.trim()) {
+        payload.igBusinessAccountId = igTestAccountId.trim();
+      }
+
+      const res = await authenticatedFetch('/api/instagram-graph/reconnect', {
+        method: 'POST',
+        headers: tenantHeaders,
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setIgReconnectFeedback({
+          type: 'error',
+          message:
+            data?.errorMessage ||
+            data?.error ||
+            `Instagram reconnect failed (HTTP ${res.status}). Ensure you are signed in as an administrator.`
+        });
+        return;
+      }
+
+      setIgValidationResult(data);
+      await fetchIgGraphDiag();
+
+      const stillNeedsReauth =
+        data?.connectionStatus === 'REAUTHORIZATION_REQUIRED' ||
+        data?.connectionStatus === 'Authentication Failed' ||
+        (data?.errorCode === 190 && data?.errorSubcode === 463);
+
+      if (stillNeedsReauth || !data?.authenticated) {
+        setIgReconnectFeedback({
+          type: 'error',
+          message:
+            data?.errorMessage ||
+            'The provided token could not be authenticated. Your existing Business Account ID was preserved.'
+        });
+      } else {
+        setIgReconnectFeedback({
+          type: 'success',
+          message: `Instagram reconnected (Business Account ID ${data?.accountIdMasked || 'preserved'}).`
+        });
+        setIsIgReconnectOpen(false);
+      }
+    } catch (err: any) {
+      setIgReconnectFeedback({
+        type: 'error',
+        message: err?.message || 'Unable to reach Instagram reconnect endpoint.'
+      });
+    } finally {
+      setIgReconnectToken('');
+      setIsReconnectingIg(false);
     }
   };
 
@@ -683,13 +774,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${isValidatingIgToken ? 'animate-spin' : ''}`} />
               {isValidatingIgToken ? 'Validating...' : 'Validate Token & Test Discovery'}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIgReconnectFeedback(null);
+                setIsIgReconnectOpen((prev) => !prev);
+              }}
+              className="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Reconnect Instagram
+            </button>
           </div>
         </div>
 
         {(() => {
           const activeIg = igValidationResult || igGraphDiag;
-          const status = activeIg?.connectionStatus || 'Checking...';
+          const activeReqDiag =
+            igValidationResult?.requestDiagnostic || igGraphDiag?.lastRequestDiagnostic || null;
+          const activeErrorCode =
+            igValidationResult?.errorCode ??
+            igGraphDiag?.lastErrorCode ??
+            activeReqDiag?.errorCode ??
+            null;
+          const activeErrorSubcode =
+            igValidationResult?.errorSubcode ??
+            igGraphDiag?.lastErrorSubcode ??
+            activeReqDiag?.errorSubcode ??
+            null;
+          const rawErrorText =
+            igValidationResult?.errorMessage ||
+            igGraphDiag?.lastError ||
+            activeReqDiag?.errorMessage ||
+            null;
+          const isMetaExpired190_463 =
+            activeIg?.connectionStatus === 'REAUTHORIZATION_REQUIRED' ||
+            activeIg?.reauthorizationRequired === true ||
+            (activeErrorCode === 190 &&
+              (activeErrorSubcode === 463 ||
+                /session has expired|access token has expired|token has expired/i.test(
+                  rawErrorText || ''
+                )));
+
+          const status = isMetaExpired190_463
+            ? 'REAUTHORIZATION_REQUIRED'
+            : activeIg?.connectionStatus || 'Checking...';
           const isBusinessDiscoveryConnected =
+            !isMetaExpired190_463 &&
             status === 'Connected' &&
             Boolean(activeIg?.authenticated) &&
             (activeIg?.endpointHost === 'graph.instagram.com'
@@ -702,20 +833,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           const statusColor = isBusinessDiscoveryConnected
             ? 'text-emerald-400'
-            : status === 'Not Tested' || status === 'Not Configured'
+            : status === 'Not Tested' ||
+              status === 'Not Configured' ||
+              status === 'REAUTHORIZATION_REQUIRED'
             ? 'text-amber-400'
             : 'text-rose-400';
 
-          const errorText =
-            igValidationResult?.errorMessage || igGraphDiag?.lastError || null;
+          const errorText = rawErrorText;
           const activeAccountProfile =
             igValidationResult?.accountProfile || igGraphDiag?.lastAccountProfile || null;
           const activePermDiag =
             igValidationResult?.permissionDiagnostics || igGraphDiag?.permissionDiagnostics || null;
           const activePageAssoc =
             igValidationResult?.pageAssociation || igGraphDiag?.pageAssociation || null;
-          const activeReqDiag =
-            igValidationResult?.requestDiagnostic || igGraphDiag?.lastRequestDiagnostic || null;
           const activeDiagnosisSummary =
             igValidationResult?.diagnosisSummary || igGraphDiag?.diagnosisSummary || null;
           const runtimeStats = igGraphDiag?.runtimeStats;
@@ -727,10 +857,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <p className="text-[10px] uppercase font-bold text-slate-400">Access Token</p>
                   <p
                     className={`text-xs font-bold mt-1 ${
-                      activeIg?.hasAccessToken ? 'text-emerald-400' : 'text-amber-400'
+                      !activeIg?.hasAccessToken || isMetaExpired190_463
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
                     }`}
                   >
-                    {activeIg ? (activeIg.hasAccessToken ? 'Configured (Hidden)' : 'Missing') : 'Checking...'}
+                    {activeIg
+                      ? !activeIg.hasAccessToken
+                        ? 'Missing'
+                        : isMetaExpired190_463
+                        ? 'Expired (Reauth Required)'
+                        : 'Configured (Hidden)'
+                      : 'Checking...'}
                   </p>
                 </div>
 
@@ -760,7 +898,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
                   <p className="text-[10px] uppercase font-bold text-slate-400">Business Discovery</p>
-                  <p className={`text-xs font-bold mt-1 ${statusColor}`}>
+                  <p className={`text-xs font-bold mt-1 break-all ${statusColor}`}>
                     {isBusinessDiscoveryConnected
                       ? 'Connected'
                       : status === 'Connected'
@@ -782,6 +920,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
+
+              {isIgReconnectOpen && (
+                <form
+                  onSubmit={handleReconnectIgGraphToken}
+                  className="bg-slate-800/90 border border-amber-500/40 rounded-xl p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-amber-300">
+                        Reconnect Instagram Graph API
+                      </p>
+                      <p className="text-[11px] text-slate-300">
+                        Existing Business Account ID{' '}
+                        <span className="font-mono font-bold text-white">
+                          {activeIg?.accountIdMasked || '1784***7107'}
+                        </span>{' '}
+                        will be preserved. Access tokens are sent securely to the server and never exposed.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={igReconnectToken}
+                      onChange={(e) => setIgReconnectToken(e.target.value)}
+                      placeholder="Paste refreshed Meta Graph API access token"
+                      aria-label="New Meta Instagram Graph API access token"
+                      className="flex-1 bg-slate-900 border border-slate-700 text-xs text-white rounded-xl px-3 py-2 focus:outline-none focus:border-amber-400 font-mono"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isReconnectingIg}
+                      className="flex items-center justify-center gap-1.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isReconnectingIg ? 'animate-spin' : ''}`} />
+                      {isReconnectingIg ? 'Reconnecting...' : 'Save & Verify Connection'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIgReconnectToken('');
+                        setIsIgReconnectOpen(false);
+                      }}
+                      className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold px-3 py-2 rounded-xl transition-all cursor-pointer shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {igReconnectFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs border ${
+                    igReconnectFeedback.type === 'success'
+                      ? 'bg-emerald-950/60 border-emerald-700/70 text-emerald-200'
+                      : 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+                  }`}
+                >
+                  {igReconnectFeedback.message}
+                </div>
+              )}
 
               {runtimeStats && (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-slate-800/40 p-3 rounded-xl border border-slate-800">
@@ -911,14 +1112,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
-              {(errorText || activeReqDiag || activeDiagnosisSummary) && (
-                <div className="p-3 bg-rose-950/70 border border-rose-700/70 rounded-xl text-xs text-rose-200 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1 min-w-0">
-                    <p className="font-bold text-rose-100">Meta Graph API Error</p>
+              {(errorText || activeReqDiag || activeDiagnosisSummary || isMetaExpired190_463) && (
+                <div
+                  className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
+                    isMetaExpired190_463
+                      ? 'bg-amber-950/60 border-amber-600/70 text-amber-100'
+                      : 'bg-rose-950/70 border-rose-700/70 text-rose-200'
+                  }`}
+                >
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      isMetaExpired190_463 ? 'text-amber-400' : 'text-rose-400'
+                    }`}
+                  />
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className={`font-bold ${isMetaExpired190_463 ? 'text-amber-200' : 'text-rose-100'}`}>
+                        {isMetaExpired190_463
+                          ? 'REAUTHORIZATION_REQUIRED — Meta Instagram Session Expired'
+                          : 'Meta Graph API Error'}
+                      </p>
+                      {isMetaExpired190_463 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIgReconnectFeedback(null);
+                            setIsIgReconnectOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg transition-all cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          Reconnect Instagram
+                        </button>
+                      )}
+                    </div>
                     {errorText && <p className="font-mono text-[11px] break-all">{errorText}</p>}
                     {activeReqDiag && (
-                      <div className="font-mono text-[11px] text-rose-300/90 space-y-0.5 pt-1 border-t border-rose-800/60 break-all">
+                      <div
+                        className={`font-mono text-[11px] space-y-0.5 pt-1 border-t break-all ${
+                          isMetaExpired190_463
+                            ? 'text-amber-200/90 border-amber-700/60'
+                            : 'text-rose-300/90 border-rose-800/60'
+                        }`}
+                      >
                         <p>Endpoint: {activeReqDiag.endpoint}</p>
                         <p>Fields: {activeReqDiag.requestedFields}</p>
                         <p>
