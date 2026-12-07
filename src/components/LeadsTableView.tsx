@@ -38,7 +38,7 @@ import {
   UserCheck,
   Eye
 } from 'lucide-react';
-import { apiUrl } from '../services/apiClient';
+import { authenticatedFetch } from '../services/apiClient';
 import {
   buildMergedEnrichmentUpdate,
   discoverLeadInstagramProfile,
@@ -315,10 +315,19 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         return;
       }
 
-      const response = await fetch(apiUrl('/api/enrich-leads'), {
+      const firstLead = targetLeads[0];
+      const response = await authenticatedFetch('/api/enrich-leads', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ leads: targetLeads })
+        headers: {
+          'Content-Type': 'application/json',
+          ...(firstLead?.workspaceId ? { 'x-workspace-id': firstLead.workspaceId } : {}),
+          ...(firstLead?.clientId ? { 'x-client-id': firstLead.clientId } : {})
+        },
+        body: JSON.stringify({
+          leads: targetLeads,
+          ...(firstLead?.workspaceId ? { workspaceId: firstLead.workspaceId } : {}),
+          ...(firstLead?.clientId ? { clientId: firstLead.clientId } : {})
+        })
       });
 
       const data = await response.json().catch(() => ({}));

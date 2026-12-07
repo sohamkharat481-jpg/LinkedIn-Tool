@@ -598,7 +598,8 @@ export class SalesPilotMapsProvider {
           ? await LeadEnrichmentService.enrichLeadsBatch(newRawLeads, {
               maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(newRawLeads.length, 25),
               concurrency: enrichOptions.concurrency ?? 8,
-              totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
+              totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000,
+              graphCredentials: enrichOptions.graphCredentials
             })
           : newRawLeads;
 
@@ -654,7 +655,8 @@ export class SalesPilotMapsProvider {
         ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
             maxLeadsToEnrich: Math.max(rawLeads.length, 25),
             concurrency: enrichOptions.concurrency ?? 8,
-            totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
+            totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000,
+            graphCredentials: enrichOptions.graphCredentials
           })
         : rawLeads;
       deduped = filterAndDeduplicateLeads(enrichedLeads, {

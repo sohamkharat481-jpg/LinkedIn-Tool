@@ -604,6 +604,11 @@ export interface InstagramGraphDiagnostics {
   diagnosisSummary?: string | null;
   reauthorizationRequired?: boolean;
   tokenExpired?: boolean;
+  tokenRevoked?: boolean;
+  tokenExpiresAt?: string | null;
+  tokenSource?: 'supabase' | 'environment' | 'none';
+  persistedInDatabase?: boolean;
+  encryptionConfigured?: boolean;
   runtimeStats?: InstagramGraphRuntimeStats;
 }
 
@@ -622,6 +627,12 @@ export interface InstagramGraphValidationResult {
   authenticated: boolean;
   reauthorizationRequired?: boolean;
   tokenExpired?: boolean;
+  tokenRevoked?: boolean;
+  tokenExpiresAt?: string | null;
+  tokenSource?: 'supabase' | 'environment' | 'none';
+  persistedInDatabase?: boolean;
+  readbackVerified?: boolean;
+  encryptionConfigured?: boolean;
   accountProfile?: {
     id?: string;
     username?: string;

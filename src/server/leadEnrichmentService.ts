@@ -10,6 +10,7 @@
 
 import { LeadRecord, RawLead } from '../types';
 import {
+  GraphCredentialsOverride,
   InstagramDiscoveryResult,
   InstagramDiscoveryService
 } from './instagramDiscoveryService';
@@ -26,6 +27,7 @@ export interface EnrichmentBatchOptions {
   maxLeadsToEnrich?: number;
   concurrency?: number;
   totalBudgetMs?: number;
+  graphCredentials?: GraphCredentialsOverride;
 }
 
 /**
@@ -302,7 +304,10 @@ export class LeadEnrichmentService {
                 businessCategory: lead.businessCategory,
                 currentUsername: lead.instagramUsername
               },
-              { inspectBudgetMs }
+              {
+                inspectBudgetMs,
+                graphCredentials: options.graphCredentials
+              }
             ),
             new Promise<null>((resolve) => {
               raceTimer = setTimeout(() => resolve(null), perLeadTimeoutMs);

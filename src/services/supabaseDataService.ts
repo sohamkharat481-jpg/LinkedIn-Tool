@@ -495,7 +495,8 @@ export class SupabaseDataService {
    */
   static async enrichWorkspaceLeads(
     workspaceId: string,
-    leadIds?: string[]
+    leadIds?: string[],
+    clientId?: string
   ): Promise<{
     processed: number;
     updatedCount: number;
@@ -510,7 +511,8 @@ export class SupabaseDataService {
       failures: Array<{ leadId: string; error: string }>;
     }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leads/enrich`, {
       method: 'POST',
-      body: JSON.stringify({ leadIds })
+      headers: clientId ? { 'x-client-id': clientId } : undefined,
+      body: JSON.stringify({ leadIds, ...(clientId ? { clientId } : {}) })
     });
     if (!apiRes.success || !apiRes.data) {
       throw new Error(apiRes.error || 'Failed to enrich workspace leads.');

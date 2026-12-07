@@ -23,6 +23,7 @@ import { RefreshCw } from 'lucide-react';
 import { supabase } from './services/supabase';
 import { useAuthStartup } from './hooks/useAuthStartup';
 import { apiUrl } from './services/apiClient';
+import { authenticatedFetch } from './services/apiClient';
 
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopBar } from './components/TopBar';
@@ -318,11 +319,21 @@ export default function App() {
   const handleExecuteSearch = async (filters: LeadFilter, targetClient: Client) => {
     if (!activeWorkspace) throw new Error('No active workspace');
     
-    // Call the backend search API
-    const response = await fetch(apiUrl('/api/search-leads'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filters })
+    // Call the backend search API with authenticated workspace & client scope
+    const response = await authenticatedFetch('/api/search-leads', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-workspace-id': activeWorkspace.id,
+        'x-organization-id': activeWorkspace.organizationId || '',
+        'x-client-id': targetClient.id
+      },
+      body: JSON.stringify({
+        filters,
+        workspaceId: activeWorkspace.id,
+        organizationId: activeWorkspace.organizationId,
+        clientId: targetClient.id
+      })
     });
     
     if (!response.ok) {
@@ -455,10 +466,22 @@ export default function App() {
   ) => {
     if (!activeWorkspace) throw new Error('No active workspace');
 
+    const token = await getAuthToken();
     const response = await fetch(apiUrl('/api/salespilot-maps/search'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
+      headers: {
+        'Content-Type': 'application/json',
+        'x-workspace-id': activeWorkspace.id,
+        'x-organization-id': activeWorkspace.organizationId || '',
+        'x-client-id': targetClient.id,
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({
+        ...params,
+        workspaceId: activeWorkspace.id,
+        organizationId: activeWorkspace.organizationId,
+        clientId: targetClient.id
+      })
     });
 
     const payload = await response.json();
@@ -608,12 +631,16 @@ export default function App() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-workspace-id': activeWorkspace.id,
+        'x-organization-id': activeWorkspace.organizationId || '',
+        'x-client-id': targetClient.id,
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       body: JSON.stringify({
         ...params,
         clientId: targetClient.id,
-        workspaceId: activeWorkspace.id
+        workspaceId: activeWorkspace.id,
+        organizationId: activeWorkspace.organizationId
       })
     });
 
@@ -933,7 +960,11 @@ export default function App() {
                 }}
                 onBatchEnrichLeads={async (leadIds) => {
                     if (!activeWorkspace) throw new Error('No active workspace selected.');
-                    const res = await SupabaseDataService.enrichWorkspaceLeads(activeWorkspace.id, leadIds);
+                    const res = await SupabaseDataService.enrichWorkspaceLeads(
+                      activeWorkspace.id,
+                      leadIds,
+                      activeClient?.id
+                    );
                     if (res.leads.length > 0) {
                       const nextMeta = markLeadsCustomized(res.leads.map((l) => l.id), res.leads);
                       const byId = new Map(res.leads.map(l => [l.id, l]));

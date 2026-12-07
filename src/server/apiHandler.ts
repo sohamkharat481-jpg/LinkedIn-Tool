@@ -3,16 +3,145 @@ import { LeadFilter, RawLead } from '../types';
 import { filterAndDeduplicateLeads } from '../services/deduplication';
 import { ServerLeadProviderService } from './leadProviderService';
 import { testSupabaseHealth } from '../services/supabase';
-import { isAuthorizedAdmin, verifyServerAuthToken } from './serverAuthService';
+import {
+  isAuthorizedAdmin,
+  verifyServerAuthToken,
+  verifyWorkspaceAccess
+} from './serverAuthService';
 import { dataRouter } from './dataRoutes';
 import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
-import { InstagramDiscoveryService } from './instagramDiscoveryService';
+import {
+  GraphCredentialsOverride,
+  InstagramDiscoveryService
+} from './instagramDiscoveryService';
+import {
+  InstagramCredentialService,
+  type PersistedInstagramCredentialResolution
+} from './instagramCredentialService';
 import { UnifiedLeadDiscoveryService } from './unifiedLeadDiscoveryService';
 import { getServerBuildVersionInfo } from '../shared/buildInfo';
 
 export const apiRouter = express.Router();
+
+function extractScopeFromRequest(
+  req: Request,
+  explicitScope?: { workspaceId?: string; organizationId?: string; clientId?: string }
+): { workspaceId?: string; organizationId?: string; clientId?: string } {
+  const workspaceId =
+    explicitScope?.workspaceId?.trim() ||
+    (typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : '') ||
+    (typeof req.headers?.['x-workspace-id'] === 'string'
+      ? req.headers['x-workspace-id'].trim()
+      : '') ||
+    (typeof req.query?.workspaceId === 'string' ? req.query.workspaceId.trim() : '') ||
+    undefined;
+  const organizationId =
+    explicitScope?.organizationId?.trim() ||
+    (typeof req.body?.organizationId === 'string' ? req.body.organizationId.trim() : '') ||
+    (typeof req.headers?.['x-organization-id'] === 'string'
+      ? req.headers['x-organization-id'].trim()
+      : '') ||
+    (typeof req.query?.organizationId === 'string' ? req.query.organizationId.trim() : '') ||
+    undefined;
+  const clientId =
+    explicitScope?.clientId?.trim() ||
+    (typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '') ||
+    (typeof req.headers?.['x-client-id'] === 'string' ? req.headers['x-client-id'].trim() : '') ||
+    (typeof req.query?.clientId === 'string' ? req.query.clientId.trim() : '') ||
+    undefined;
+
+  return { workspaceId, organizationId, clientId };
+}
+
+async function resolveScopedInstagramContext(
+  req: Request,
+  explicitScope?: { workspaceId?: string; organizationId?: string; clientId?: string }
+): Promise<{
+  userId?: string;
+  organizationId?: string;
+  scope: { workspaceId?: string; organizationId?: string; clientId?: string };
+  persisted?: PersistedInstagramCredentialResolution;
+  graphCredentials?: GraphCredentialsOverride;
+  authError?: { status: number; error: string };
+}> {
+  const scope = extractScopeFromRequest(req, explicitScope);
+  const authHeader =
+    (req.headers?.['authorization'] as string) || (req.headers?.['Authorization'] as string);
+
+  if (!authHeader) {
+    return { scope };
+  }
+
+  const auth = await verifyServerAuthToken(req);
+  if (auth.status !== 200 || !auth.user) {
+    return {
+      scope,
+      authError: { status: auth.status, error: auth.error || 'Authentication failed.' }
+    };
+  }
+
+  if (scope.workspaceId) {
+    const wsAuth = await verifyWorkspaceAccess(req, scope.workspaceId);
+    if (!wsAuth.authorized) {
+      return {
+        scope,
+        authError: {
+          status: wsAuth.status,
+          error: wsAuth.error || 'Access denied to target workspace.'
+        }
+      };
+    }
+  }
+
+  let persisted = await InstagramCredentialService.resolvePersistedInstagramCredential({
+    workspaceId: scope.workspaceId,
+    organizationId: scope.organizationId || auth.user.organizationId,
+    clientId: scope.clientId,
+    userId: auth.user.userId
+  });
+
+  if (persisted.found && persisted.accessToken && persisted.connectionStatus === 'Connected') {
+    persisted = await InstagramDiscoveryService.refreshPersistedTokenIfNeeded(persisted);
+  }
+
+  let graphCredentials: GraphCredentialsOverride | undefined;
+  if (persisted.found) {
+    if (persisted.decryptionError) {
+      graphCredentials = {
+        igBusinessAccountId: persisted.igBusinessAccountId,
+        blockEnvFallbackReason: persisted.decryptionError
+      };
+    } else if (persisted.connectionStatus === 'REAUTHORIZATION_REQUIRED') {
+      graphCredentials = {
+        igBusinessAccountId: persisted.igBusinessAccountId,
+        blockEnvFallbackReason:
+          persisted.dbConnectionStatus === 'Revoked'
+            ? 'Persisted Instagram Graph API token was revoked (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
+            : 'Persisted Instagram Graph API session has expired (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
+      };
+    } else if (persisted.accessToken) {
+      graphCredentials = {
+        accessToken: persisted.accessToken,
+        igBusinessAccountId: persisted.igBusinessAccountId
+      };
+    } else {
+      graphCredentials = {
+        igBusinessAccountId: persisted.igBusinessAccountId,
+        blockEnvFallbackReason: 'Persisted Instagram credential row is missing an encrypted token.'
+      };
+    }
+  }
+
+  return {
+    userId: auth.user.userId,
+    organizationId: persisted.organizationId || scope.organizationId || auth.user.organizationId,
+    scope,
+    persisted,
+    graphCredentials
+  };
+}
 
 apiRouter.use((req: any, res: any, next) => {
   if (typeof res.status !== 'function') {
@@ -71,9 +200,12 @@ apiRouter.get('/supabase-status', async (_req: Request, res: Response) => {
   }
 });
 
-apiRouter.get('/env-diagnostic', async (_req: Request, res: Response) => {
+apiRouter.get('/env-diagnostic', async (req: Request, res: Response) => {
   // Only return existence/format, never values!
-  const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+  const ctx = await resolveScopedInstagramContext(req);
+  const igDiag = ctx.persisted?.found
+    ? InstagramDiscoveryService.buildPersistedDiagnostics(ctx.persisted)
+    : InstagramDiscoveryService.getGraphApiDiagnostics();
   res.json({
     hasSupabaseUrl: !!process.env.SUPABASE_URL,
     hasSupabaseAnonKey: !!process.env.SUPABASE_ANON_KEY,
@@ -85,12 +217,15 @@ apiRouter.get('/env-diagnostic', async (_req: Request, res: Response) => {
   });
 });
 
-apiRouter.get('/diagnostics', async (_req: Request, res: Response) => {
+apiRouter.get('/diagnostics', async (req: Request, res: Response) => {
   try {
     const providerDiag = ServerLeadProviderService.getDiagnostics();
     const salesPilotDiag = SalesPilotMapsProvider.getDiagnostics();
     const supabaseDiag = await testSupabaseHealth();
-    const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
+    const ctx = await resolveScopedInstagramContext(req);
+    const igDiag = ctx.persisted?.found
+      ? InstagramDiscoveryService.buildPersistedDiagnostics(ctx.persisted)
+      : InstagramDiscoveryService.getGraphApiDiagnostics();
     
     res.json({
       timestamp: new Date().toISOString(),
@@ -201,6 +336,7 @@ apiRouter.all('/provider-status/test', async (_req: Request, res: Response) => {
 
 const executeLeadSearch = async (
   filters: LeadFilter,
+  graphCredentials?: GraphCredentialsOverride
 ) => {
   filters.maxLeads = Math.min(Math.max(Number(filters.maxLeads) || 50, 1), 500);
 
@@ -210,7 +346,8 @@ const executeLeadSearch = async (
     const enrichedCandidates = await LeadEnrichmentService.enrichLeadsBatch(rawCandidates, {
       maxLeadsToEnrich: Math.min(rawCandidates.length, 25),
       concurrency: 4,
-      totalBudgetMs: 8000
+      totalBudgetMs: 8000,
+      graphCredentials
     });
     const dedupeResult = filterAndDeduplicateLeads(enrichedCandidates, filters);
 
@@ -275,7 +412,16 @@ apiRouter.post('/search-leads', async (req: Request, res: Response) => {
     return;
   }
 
-  const result = await executeLeadSearch(filters as LeadFilter);
+  const igCtx = await resolveScopedInstagramContext(req, {
+    workspaceId: req.body?.workspaceId ? String(req.body.workspaceId) : undefined,
+    clientId: req.body?.clientId ? String(req.body.clientId) : undefined
+  });
+  if (igCtx.authError) {
+    res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+    return;
+  }
+
+  const result = await executeLeadSearch(filters as LeadFilter, igCtx.graphCredentials);
   res.status(result.status).json(result.body);
 });
 
@@ -307,6 +453,15 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
       return;
     }
 
+    const igCtx = await resolveScopedInstagramContext(req, {
+      workspaceId: rawParams.workspaceId ? String(rawParams.workspaceId) : undefined,
+      clientId: rawParams.clientId ? String(rawParams.clientId) : undefined
+    });
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({ success: false, error: igCtx.authError.error });
+      return;
+    }
+
     const result = await UnifiedLeadDiscoveryService.searchAndEnrich({
       industry: rawParams.industry || rawParams.niche,
       niche: rawParams.niche,
@@ -320,7 +475,8 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
       maxLeads: Number(rawParams.maxLeads) || 20,
       keywords: rawParams.keywords ? String(rawParams.keywords) : undefined,
       clientId: rawParams.clientId ? String(rawParams.clientId) : undefined,
-      workspaceId: rawParams.workspaceId ? String(rawParams.workspaceId) : undefined
+      workspaceId: rawParams.workspaceId ? String(rawParams.workspaceId) : undefined,
+      graphCredentials: igCtx.graphCredentials
     });
 
     res.json(result);
@@ -341,7 +497,16 @@ apiRouter.post('/lead-search-proxy', async (req: Request, res: Response) => {
     return;
   }
 
-  const result = await executeLeadSearch(filters as LeadFilter);
+  const igCtx = await resolveScopedInstagramContext(req, {
+    workspaceId: req.body?.workspaceId ? String(req.body.workspaceId) : undefined,
+    clientId: req.body?.clientId ? String(req.body.clientId) : undefined
+  });
+  if (igCtx.authError) {
+    res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+    return;
+  }
+
+  const result = await executeLeadSearch(filters as LeadFilter, igCtx.graphCredentials);
   if (result.status !== 200) {
     res.status(result.status).json(result.body);
     return;
@@ -405,8 +570,14 @@ apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
       return;
     }
 
-    const { InstagramDiscoveryService } = await import('./instagramDiscoveryService');
-    const result = await InstagramDiscoveryService.discoverForLead({
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+      return;
+    }
+
+    const { InstagramDiscoveryService: IgDiscoverySvc } = await import('./instagramDiscoveryService');
+    const result = await IgDiscoverySvc.discoverForLead({
       leadId: lead.id,
       fullName: resolvedFullName,
       companyName: lead.companyName,
@@ -416,7 +587,8 @@ apiRouter.post('/discover-instagram', async (req: Request, res: Response) => {
       city: lead.businessCity,
       country: lead.businessCountry,
       businessCategory: lead.businessCategory,
-      currentUsername: req.body.currentUsername || lead.instagramUsername
+      currentUsername: req.body.currentUsername || lead.instagramUsername,
+      graphCredentials: igCtx.graphCredentials
     });
 
     res.json({
@@ -439,7 +611,13 @@ apiRouter.post('/batch-discover-instagram', async (req: Request, res: Response) 
       return;
     }
 
-    const { InstagramDiscoveryService } = await import('./instagramDiscoveryService');
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+      return;
+    }
+
+    const { InstagramDiscoveryService: IgDiscoverySvc } = await import('./instagramDiscoveryService');
     const targets = leads.map((l: any) => ({
       leadId: l.id,
       fullName: l.fullName,
@@ -453,7 +631,9 @@ apiRouter.post('/batch-discover-instagram', async (req: Request, res: Response) 
       currentUsername: l.instagramUsername
     }));
 
-    const results = await InstagramDiscoveryService.discoverBatch(targets);
+    const results = await IgDiscoverySvc.discoverBatch(targets, {
+      graphCredentials: igCtx.graphCredentials
+    });
 
     res.json({
       success: true,
@@ -475,11 +655,18 @@ apiRouter.post('/enrich-leads', async (req: Request, res: Response) => {
       return;
     }
 
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+      return;
+    }
+
     const { LeadEnrichmentService } = await import('./leadEnrichmentService');
     const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(leads, {
       maxLeadsToEnrich: Math.min(leads.length, 25),
       concurrency: 4,
-      totalBudgetMs: 12000
+      totalBudgetMs: 12000,
+      graphCredentials: igCtx.graphCredentials
     });
 
     res.json({
@@ -570,18 +757,32 @@ apiRouter.post('/salespilot-maps/search', async (req: Request, res: Response) =>
       return Number.isFinite(num) ? num : undefined;
     };
 
-    const result = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
-      niche: String(params.niche),
-      category: params.category ? String(params.category) : undefined,
-      country: String(params.country),
-      state: params.state ? String(params.state) : undefined,
-      city: params.city ? String(params.city) : undefined,
-      radiusMeters: params.radiusMeters !== undefined ? Number(params.radiusMeters) : undefined,
-      maxResults: params.maxResults !== undefined ? Number(params.maxResults) : undefined,
-      enrichContacts: params.enrichContacts !== false,
-      minInstagramFollowers: parseOptionalBound(params.minInstagramFollowers),
-      maxInstagramFollowers: parseOptionalBound(params.maxInstagramFollowers)
-    });
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({
+        success: false,
+        error: igCtx.authError.error
+      });
+      return;
+    }
+
+    const result = await SalesPilotMapsProvider.discoverAndEnrichBusinesses(
+      {
+        niche: String(params.niche),
+        category: params.category ? String(params.category) : undefined,
+        country: String(params.country),
+        state: params.state ? String(params.state) : undefined,
+        city: params.city ? String(params.city) : undefined,
+        radiusMeters: params.radiusMeters !== undefined ? Number(params.radiusMeters) : undefined,
+        maxResults: params.maxResults !== undefined ? Number(params.maxResults) : undefined,
+        enrichContacts: params.enrichContacts !== false,
+        minInstagramFollowers: parseOptionalBound(params.minInstagramFollowers),
+        maxInstagramFollowers: parseOptionalBound(params.maxInstagramFollowers)
+      },
+      {
+        graphCredentials: igCtx.graphCredentials
+      }
+    );
 
     res.json({
       success: true,
@@ -644,9 +845,20 @@ apiRouter.get('/salespilot-maps/auth-fingerprint', async (req: Request, res: Res
 });
 
 // Secure Instagram Graph API Configuration & Token Validation Diagnostics (Never exposes token)
-apiRouter.get('/instagram-graph/diagnostics', (_req: Request, res: Response) => {
+apiRouter.get('/instagram-graph/diagnostics', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({ error: igCtx.authError.error });
+      return;
+    }
+
+    if (igCtx.persisted?.found) {
+      res.json(InstagramDiscoveryService.buildPersistedDiagnostics(igCtx.persisted));
+      return;
+    }
+
     res.json(InstagramDiscoveryService.getGraphApiDiagnostics());
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to read Instagram Graph API diagnostics.' });
@@ -656,16 +868,44 @@ apiRouter.get('/instagram-graph/diagnostics', (_req: Request, res: Response) => 
 apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
+    const igCtx = await resolveScopedInstagramContext(req);
+    if (igCtx.authError) {
+      res.status(igCtx.authError.status).json({
+        success: false,
+        error: igCtx.authError.error,
+        errorMessage: igCtx.authError.error
+      });
+      return;
+    }
+
+    if (igCtx.persisted?.found && igCtx.persisted.decryptionError) {
+      const diag = InstagramDiscoveryService.buildPersistedDiagnostics(igCtx.persisted);
+      res.status(500).json({
+        success: false,
+        ...diag,
+        businessDiscoveryTested: false,
+        testedUsername: 'instagram',
+        followerCountReturned: false,
+        followerCount: null,
+        errorMessage: igCtx.persisted.decryptionError,
+        error: igCtx.persisted.decryptionError
+      });
+      return;
+    }
+
+    const baseDiag = igCtx.persisted?.found
+      ? InstagramDiscoveryService.buildPersistedDiagnostics(igCtx.persisted)
+      : InstagramDiscoveryService.getGraphApiDiagnostics();
+
     const rawTestUsername =
       typeof req.body?.testUsername === 'string' && req.body.testUsername.trim()
         ? req.body.testUsername.trim().replace(/^@/, '')
         : undefined;
 
     if (rawTestUsername && !/^[a-zA-Z0-9._]{2,30}$/.test(rawTestUsername)) {
-      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
       res.status(400).json({
         success: false,
-        ...diag,
+        ...baseDiag,
         connectionStatus: 'Error',
         authenticated: false,
         businessDiscoveryTested: false,
@@ -684,10 +924,9 @@ apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) 
         : undefined;
 
     if (rawAccountIdOverride && !/^\d{5,30}$/.test(rawAccountIdOverride)) {
-      const diag = InstagramDiscoveryService.getGraphApiDiagnostics();
       res.status(400).json({
         success: false,
-        ...diag,
+        ...baseDiag,
         connectionStatus: 'Error',
         authenticated: false,
         businessDiscoveryTested: false,
@@ -701,15 +940,37 @@ apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) 
       return;
     }
 
+    const persistedOverride = igCtx.persisted?.found
+      ? {
+          accessToken: igCtx.persisted.accessToken,
+          igBusinessAccountId: rawAccountIdOverride || igCtx.persisted.igBusinessAccountId
+        }
+      : {
+          igBusinessAccountId: rawAccountIdOverride
+        };
+
     const validation = await InstagramDiscoveryService.validateGraphApiToken({
       testUsername: rawTestUsername,
-      igBusinessAccountId: rawAccountIdOverride,
+      accessToken: persistedOverride.accessToken,
+      igBusinessAccountId: persistedOverride.igBusinessAccountId,
       timeoutMs: 6000
     });
 
+    if (igCtx.persisted?.found && igCtx.persisted.workspaceId && igCtx.persisted.clientId) {
+      await InstagramCredentialService.updatePersistedConnectionStatus({
+        workspaceId: igCtx.persisted.workspaceId,
+        clientId: igCtx.persisted.clientId,
+        connectionStatus: validation.connectionStatus,
+        reauthReason: validation.tokenRevoked ? 'Revoked' : 'Expired',
+        igUsername: validation.accountProfile?.username || null
+      });
+    }
+
     res.status(validation.configured ? 200 : 503).json({
       success: validation.connectionStatus === 'Connected',
-      ...validation
+      ...validation,
+      tokenSource: igCtx.persisted?.found ? 'supabase' : validation.hasAccessToken ? 'environment' : 'none',
+      persistedInDatabase: Boolean(igCtx.persisted?.found)
     });
   } catch (err: any) {
     res.status(500).json({
@@ -719,7 +980,7 @@ apiRouter.post('/instagram-graph/validate', async (req: Request, res: Response) 
   }
 });
 
-// Secure Meta Instagram Graph API Reconnect Endpoint (Preserves Business Account ID, never returns or logs tokens)
+// Secure Meta Instagram Graph API Reconnect Endpoint (Persists encrypted token in Supabase, preserves Account ID, never returns/logs tokens)
 apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
@@ -740,6 +1001,22 @@ apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response)
       return;
     }
 
+    const scope = extractScopeFromRequest(req);
+    const authHeader =
+      (req.headers?.['authorization'] as string) || (req.headers?.['Authorization'] as string);
+    const authRes = authHeader ? await verifyServerAuthToken(req) : null;
+
+    if (scope.workspaceId && authHeader) {
+      const wsAuth = await verifyWorkspaceAccess(req, scope.workspaceId);
+      if (!wsAuth.authorized) {
+        res.status(wsAuth.status).json({
+          success: false,
+          error: wsAuth.error || 'Access denied to target workspace.'
+        });
+        return;
+      }
+    }
+
     const rawAccessToken =
       typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
     if (!rawAccessToken) {
@@ -747,6 +1024,8 @@ apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response)
       res.status(400).json({
         success: false,
         ...diag,
+        persistedInDatabase: false,
+        readbackVerified: false,
         errorMessage: 'A valid Meta Instagram Graph API access token is required to reconnect.',
         error: 'A valid Meta Instagram Graph API access token is required to reconnect.'
       });
@@ -765,6 +1044,8 @@ apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response)
         ...diag,
         connectionStatus: 'Error',
         authenticated: false,
+        persistedInDatabase: false,
+        readbackVerified: false,
         testedUsername: rawTestUsername,
         errorMessage: 'Invalid testUsername format. Use an Instagram handle like "instagram".',
         error: 'Invalid testUsername format. Use an Instagram handle like "instagram".'
@@ -784,6 +1065,8 @@ apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response)
         ...diag,
         connectionStatus: 'Error',
         authenticated: false,
+        persistedInDatabase: false,
+        readbackVerified: false,
         errorMessage:
           'Invalid igBusinessAccountId format. Must be a numeric Instagram Business Account ID.',
         error:
@@ -796,20 +1079,36 @@ apiRouter.post('/instagram-graph/reconnect', async (req: Request, res: Response)
       accessToken: rawAccessToken,
       igBusinessAccountId: rawAccountIdOverride,
       testUsername: rawTestUsername,
-      timeoutMs: 6000
+      timeoutMs: 6000,
+      workspaceId: scope.workspaceId,
+      organizationId: scope.organizationId || authRes?.user?.organizationId,
+      clientId: scope.clientId,
+      userId: authRes?.user?.userId,
+      requirePersistence: true
     });
 
+    const isSuccess =
+      validation.authenticated &&
+      validation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
+      validation.connectionStatus !== 'Authentication Failed' &&
+      Boolean(validation.persistedInDatabase) &&
+      Boolean(validation.readbackVerified);
+
     res.status(200).json({
-      success:
-        validation.authenticated &&
-        validation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
-        validation.connectionStatus !== 'Authentication Failed',
+      success: isSuccess,
       ...validation
     });
   } catch (err: any) {
-    res.status(500).json({
+    const msg = err?.message || 'Failed to reconnect and persist Instagram Graph API token.';
+    const isClientScopeError = /workspaceId|No client found|Access denied/i.test(msg);
+    res.status(isClientScopeError ? 400 : 500).json({
       success: false,
-      error: err?.message || 'Failed to reconnect Instagram Graph API.'
+      connectionStatus: 'Error',
+      authenticated: false,
+      persistedInDatabase: false,
+      readbackVerified: false,
+      errorMessage: msg,
+      error: msg
     });
   }
 });

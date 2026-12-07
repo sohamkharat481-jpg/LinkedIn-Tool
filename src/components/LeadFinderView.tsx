@@ -14,7 +14,7 @@ import {
   PipelineStageTrace
 } from '../types';
 import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp, Instagram, ExternalLink, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
-import { apiUrl } from '../services/apiClient';
+import { apiUrl, authenticatedFetch } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
 import { extractInstagramUsername, computeFollowerFilteringDecision } from '../services/deduplication';
 
@@ -525,10 +525,16 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       if (onExecuteBusinessSearch) {
         summary = await onExecuteBusinessSearch(payload, activeClient);
       } else {
-        const response = await fetch(apiUrl('/api/salespilot-maps/search'), {
+        const response = await authenticatedFetch('/api/salespilot-maps/search', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeClient?.id ? { 'x-client-id': activeClient.id } : {})
+          },
+          body: JSON.stringify({
+            ...payload,
+            ...(activeClient?.id ? { clientId: activeClient.id } : {})
+          })
         });
         const data = await response.json();
         if (!response.ok || !data.success) {

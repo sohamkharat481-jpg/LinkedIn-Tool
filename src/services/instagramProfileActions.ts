@@ -1,5 +1,5 @@
 import { LeadRecord } from '../types';
-import { apiUrl } from './apiClient';
+import { apiUrl, authenticatedFetch } from './apiClient';
 import {
   getSafeVerifiedInstagramUrl,
   hasVerifiedContactEvidence,
@@ -201,7 +201,7 @@ export interface DiscoverLeadInstagramOptions {
  */
 export async function discoverLeadInstagramProfile({
   lead,
-  fetchImpl = fetch,
+  fetchImpl,
   resolveApiUrl = apiUrl,
   persistEnrichment,
   windowOpener
@@ -221,11 +221,28 @@ export async function discoverLeadInstagramProfile({
     businessWebsite: normalizedWebsite
   };
 
-  const response = await fetchImpl(resolveApiUrl('/api/discover-instagram'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ lead: requestLead })
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(lead.workspaceId ? { 'x-workspace-id': lead.workspaceId } : {}),
+    ...(lead.clientId ? { 'x-client-id': lead.clientId } : {})
+  };
+  const requestBody = JSON.stringify({
+    lead: requestLead,
+    ...(lead.workspaceId ? { workspaceId: lead.workspaceId } : {}),
+    ...(lead.clientId ? { clientId: lead.clientId } : {})
   });
+
+  const response = fetchImpl
+    ? await fetchImpl(resolveApiUrl('/api/discover-instagram'), {
+        method: 'POST',
+        headers: requestHeaders,
+        body: requestBody
+      })
+    : await authenticatedFetch('/api/discover-instagram', {
+        method: 'POST',
+        headers: requestHeaders,
+        body: requestBody
+      });
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data?.success || !data?.result) {

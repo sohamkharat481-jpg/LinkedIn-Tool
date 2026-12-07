@@ -44,6 +44,7 @@ export interface UnifiedDiscoveryParams {
   keywords?: string;
   clientId?: string;
   workspaceId?: string;
+  graphCredentials?: import('./instagramDiscoveryService').GraphCredentialsOverride;
 }
 
 export interface UnifiedDiscoveryResult {
@@ -260,7 +261,8 @@ export class UnifiedLeadDiscoveryService {
     const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(mergedList, {
       maxLeadsToEnrich: Math.min(mergedList.length, 35),
       concurrency: 6,
-      totalBudgetMs: 25000
+      totalBudgetMs: 25000,
+      graphCredentials: params.graphCredentials
     });
 
     for (let i = 0; i < enrichedLeads.length; i++) {

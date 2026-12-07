@@ -32,6 +32,17 @@ import {
   normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 import { WebsiteDiscoveryService } from './websiteDiscoveryService';
+import {
+  InstagramCredentialService,
+  type PersistedInstagramCredentialResolution
+} from './instagramCredentialService';
+import { hasEncryptionKeyConfigured } from './cryptoService';
+
+export interface GraphCredentialsOverride {
+  accessToken?: string;
+  igBusinessAccountId?: string;
+  blockEnvFallbackReason?: string;
+}
 
 export interface InstagramDiscoveryTarget {
   leadId?: string;
@@ -44,6 +55,7 @@ export interface InstagramDiscoveryTarget {
   country?: string;
   businessCategory?: string;
   currentUsername?: string;
+  graphCredentials?: GraphCredentialsOverride;
 }
 
 export interface InstagramCandidateMatch {
@@ -137,8 +149,13 @@ export class InstagramDiscoveryService {
    */
   static async discoverForLead(
     target: InstagramDiscoveryTarget,
-    options: { checkPlatform?: boolean; inspectBudgetMs?: number } = {}
+    options: {
+      checkPlatform?: boolean;
+      inspectBudgetMs?: number;
+      graphCredentials?: GraphCredentialsOverride;
+    } = {}
   ): Promise<InstagramDiscoveryResult> {
+    const effectiveGraphCredentials = options.graphCredentials ?? target.graphCredentials;
     const checkedAt = new Date().toISOString();
     const shouldCheckPlatform = options.checkPlatform !== false;
 
@@ -401,7 +418,9 @@ export class InstagramDiscoveryService {
     // Priority A: Source-confirmed Wikidata Instagram P2003
     if (wikidataInsta) {
       const platformCheck = shouldCheckPlatform
-        ? await this.verifyInstagramPlatform(wikidataInsta.username)
+        ? await this.verifyInstagramPlatform(wikidataInsta.username, {
+            graphCredentials: effectiveGraphCredentials
+          })
         : {
             status: 'Not Checked' as InstagramPlatformStatus,
             checkedAt,
@@ -463,7 +482,9 @@ export class InstagramDiscoveryService {
           validWebsite
         );
         const platformCheck = shouldCheckPlatform
-          ? await this.verifyInstagramPlatform(inspection.username)
+          ? await this.verifyInstagramPlatform(inspection.username, {
+              graphCredentials: effectiveGraphCredentials
+            })
           : {
               status: 'Not Checked' as InstagramPlatformStatus,
               checkedAt,
@@ -557,7 +578,9 @@ export class InstagramDiscoveryService {
       const cleanHandle = target.currentUsername.replace(/^@/, '').trim();
       const platformCheck =
         options.checkPlatform === true
-          ? await this.verifyInstagramPlatform(cleanHandle)
+          ? await this.verifyInstagramPlatform(cleanHandle, {
+              graphCredentials: effectiveGraphCredentials
+            })
           : {
               status: 'Not Checked' as InstagramPlatformStatus,
               checkedAt,
@@ -720,8 +743,6 @@ export class InstagramDiscoveryService {
     { accountId: string; username: string; followersCount: number; retrievedAt: string }
   >();
 
-  private static runtimeReconnectedAccessToken: string | null = null;
-  private static runtimeReconnectedAccountId: string | null = null;
   private static expiredTokenSha256: string | null = null;
 
   private static hashTokenFingerprint(token?: string): string | null {
@@ -755,6 +776,29 @@ export class InstagramDiscoveryService {
     return false;
   }
 
+  public static isRevokedTokenGraphError(
+    errorCode?: number | null,
+    errorSubcode?: number | null,
+    rawMsg?: string
+  ): boolean {
+    const code = typeof errorCode === 'number' ? errorCode : Number(errorCode);
+    const subcode = typeof errorSubcode === 'number' ? errorSubcode : Number(errorSubcode);
+    const msg = String(rawMsg || '').toLowerCase();
+
+    if (code === 190 && (subcode === 458 || subcode === 459 || subcode === 460 || subcode === 467)) {
+      return true;
+    }
+    if (
+      code === 190 &&
+      /has been invalidated|user has not authorized application|not authorized application|changed their password|revoked/i.test(
+        msg
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   public static resetGraphDiagnostics(): void {
     this.lastGraphCheckAt = null;
     this.lastGraphConnectionStatus = null;
@@ -780,8 +824,6 @@ export class InstagramDiscoveryService {
     this.graphApiUnavailableProfiles = 0;
     this.graphApiAuthFailures = 0;
     this.graphApiRateLimits = 0;
-    this.runtimeReconnectedAccessToken = null;
-    this.runtimeReconnectedAccountId = null;
     this.expiredTokenSha256 = null;
     this.verifiedConnectedAccountCache.clear();
   }
@@ -833,24 +875,34 @@ export class InstagramDiscoveryService {
 
   private static readonly DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID = '17841465081227107';
 
-  private static inspectGraphCredentials(override?: {
-    accessToken?: string;
-    igBusinessAccountId?: string;
-  }): {
+  private static inspectGraphCredentials(override?: GraphCredentialsOverride): {
     accessToken?: string;
     igBusinessAccountId?: string;
     tokenPlaceholderDetected: boolean;
     accountIdPlaceholderDetected: boolean;
+    blockEnvFallbackReason?: string;
   } {
+    if (override?.blockEnvFallbackReason) {
+      const explicitAccountId = override.igBusinessAccountId?.trim();
+      const accountIdPlaceholder = Boolean(
+        explicitAccountId && this.isPlaceholderCredential(explicitAccountId)
+      );
+      return {
+        accessToken: undefined,
+        igBusinessAccountId: explicitAccountId && !accountIdPlaceholder ? explicitAccountId : undefined,
+        tokenPlaceholderDetected: false,
+        accountIdPlaceholderDetected: accountIdPlaceholder,
+        blockEnvFallbackReason: override.blockEnvFallbackReason
+      };
+    }
+
     const rawToken =
       override?.accessToken?.trim() ||
-      this.runtimeReconnectedAccessToken?.trim() ||
       process.env.INSTAGRAM_ACCESS_TOKEN?.trim() ||
       process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim() ||
       undefined;
     const rawAccountId =
       override?.igBusinessAccountId?.trim() ||
-      this.runtimeReconnectedAccountId?.trim() ||
       process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID?.trim() ||
       process.env.META_IG_USER_ID?.trim() ||
       process.env.INSTAGRAM_USER_ID?.trim() ||
@@ -873,12 +925,14 @@ export class InstagramDiscoveryService {
     };
   }
 
-  private static resolveGraphCredentials(override?: {
+  private static resolveGraphCredentials(override?: GraphCredentialsOverride): {
     accessToken?: string;
     igBusinessAccountId?: string;
-  }): { accessToken?: string; igBusinessAccountId?: string } {
-    const { accessToken, igBusinessAccountId } = this.inspectGraphCredentials(override);
-    return { accessToken, igBusinessAccountId };
+    blockEnvFallbackReason?: string;
+  } {
+    const { accessToken, igBusinessAccountId, blockEnvFallbackReason } =
+      this.inspectGraphCredentials(override);
+    return { accessToken, igBusinessAccountId, blockEnvFallbackReason };
   }
 
   private static resolveGraphApiVersion(): string {
@@ -904,6 +958,11 @@ export class InstagramDiscoveryService {
           details?.errorCode,
           details?.errorSubcode,
           details?.errorMessage || undefined
+        ) ||
+        this.isRevokedTokenGraphError(
+          details?.errorCode,
+          details?.errorSubcode,
+          details?.errorMessage || undefined
         )
       ) {
         return 'REAUTHORIZATION_REQUIRED';
@@ -913,6 +972,180 @@ export class InstagramDiscoveryService {
     if (category === 'PERMISSION_ERROR') return 'Permission Error';
     if (category === 'RATE_LIMIT') return 'Rate Limited';
     return 'Error';
+  }
+
+  private static resolveMetaAppCredentials(): { appId: string; appSecret: string } | null {
+    const rawAppId =
+      process.env.META_APP_ID?.trim() ||
+      process.env.FACEBOOK_APP_ID?.trim() ||
+      process.env.INSTAGRAM_APP_ID?.trim() ||
+      '';
+    const rawAppSecret =
+      process.env.META_APP_SECRET?.trim() ||
+      process.env.FACEBOOK_APP_SECRET?.trim() ||
+      process.env.INSTAGRAM_APP_SECRET?.trim() ||
+      '';
+    if (
+      !rawAppId ||
+      !rawAppSecret ||
+      this.isPlaceholderCredential(rawAppId) ||
+      this.isPlaceholderCredential(rawAppSecret)
+    ) {
+      return null;
+    }
+    return { appId: rawAppId, appSecret: rawAppSecret };
+  }
+
+  private static async exchangeLongLivedFacebookToken(params: {
+    accessToken: string;
+    apiVersion: string;
+    timeoutMs: number;
+  }): Promise<{ upgraded: boolean; accessToken: string; tokenExpiresAt: string | null }> {
+    const appCreds = this.resolveMetaAppCredentials();
+    if (!appCreds) {
+      return { upgraded: false, accessToken: params.accessToken, tokenExpiresAt: null };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(params.timeoutMs, 4000));
+    try {
+      const url = `https://graph.facebook.com/${params.apiVersion}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(
+        appCreds.appId
+      )}&client_secret=${encodeURIComponent(
+        appCreds.appSecret
+      )}&fb_exchange_token=${encodeURIComponent(params.accessToken)}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      const payload: any = await res.json().catch(() => null);
+      if (res.ok && typeof payload?.access_token === 'string' && payload.access_token.trim()) {
+        const expiresInSec =
+          typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in) && payload.expires_in > 0
+            ? payload.expires_in
+            : null;
+        return {
+          upgraded: true,
+          accessToken: payload.access_token.trim(),
+          tokenExpiresAt: expiresInSec ? new Date(Date.now() + expiresInSec * 1000).toISOString() : null
+        };
+      }
+    } catch {
+      // Non-fatal: retain already-validated token
+    } finally {
+      clearTimeout(timer);
+    }
+    return { upgraded: false, accessToken: params.accessToken, tokenExpiresAt: null };
+  }
+
+  private static async inspectTokenExpirationViaDebugToken(params: {
+    accessToken: string;
+    apiVersion: string;
+    timeoutMs: number;
+  }): Promise<string | null> {
+    const appCreds = this.resolveMetaAppCredentials();
+    if (!appCreds) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(params.timeoutMs, 3500));
+    try {
+      const appToken = `${appCreds.appId}|${appCreds.appSecret}`;
+      const url = `https://graph.facebook.com/${params.apiVersion}/debug_token?input_token=${encodeURIComponent(
+        params.accessToken
+      )}&access_token=${encodeURIComponent(appToken)}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      const payload: any = await res.json().catch(() => null);
+      const expiresAtUnix = payload?.data?.expires_at;
+      if (res.ok && typeof expiresAtUnix === 'number' && Number.isFinite(expiresAtUnix) && expiresAtUnix > 0) {
+        return new Date(expiresAtUnix * 1000).toISOString();
+      }
+    } catch {
+      // Optional metadata inspection
+    } finally {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  private static async refreshInstagramLoginToken(params: {
+    accessToken: string;
+    timeoutMs: number;
+  }): Promise<{ refreshed: boolean; accessToken: string; tokenExpiresAt: string | null }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(params.timeoutMs, 4000));
+    try {
+      const url = `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(
+        params.accessToken
+      )}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      const payload: any = await res.json().catch(() => null);
+      if (res.ok && typeof payload?.access_token === 'string' && payload.access_token.trim()) {
+        const expiresInSec =
+          typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in) && payload.expires_in > 0
+            ? payload.expires_in
+            : null;
+        return {
+          refreshed: true,
+          accessToken: payload.access_token.trim(),
+          tokenExpiresAt: expiresInSec ? new Date(Date.now() + expiresInSec * 1000).toISOString() : null
+        };
+      }
+    } catch {
+      // Non-fatal: retain already-validated token
+    } finally {
+      clearTimeout(timer);
+    }
+    return { refreshed: false, accessToken: params.accessToken, tokenExpiresAt: null };
+  }
+
+  /**
+   * Automatically refreshes a valid near-expiry persisted token ONLY when supported by Meta
+   * (Instagram Login ig_refresh_token for valid tokens within 7 days of expiration).
+   * Never attempts to auto-revive an already-expired or revoked token.
+   */
+  public static async refreshPersistedTokenIfNeeded(
+    persisted: PersistedInstagramCredentialResolution
+  ): Promise<PersistedInstagramCredentialResolution> {
+    if (
+      !persisted.found ||
+      !persisted.accessToken ||
+      persisted.connectionStatus !== 'Connected' ||
+      !persisted.workspaceId ||
+      !persisted.clientId ||
+      !persisted.tokenExpiresAt
+    ) {
+      return persisted;
+    }
+
+    const expiresAtMs = Date.parse(persisted.tokenExpiresAt);
+    const nowMs = Date.now();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs || expiresAtMs - nowMs > sevenDaysMs) {
+      return persisted;
+    }
+
+    if (this.detectGraphHost(persisted.accessToken) !== 'graph.instagram.com') {
+      return persisted;
+    }
+
+    const refreshRes = await this.refreshInstagramLoginToken({
+      accessToken: persisted.accessToken,
+      timeoutMs: 4000
+    });
+    if (!refreshRes.refreshed) {
+      return persisted;
+    }
+
+    const stored = await InstagramCredentialService.updatePersistedRefreshedToken({
+      workspaceId: persisted.workspaceId,
+      clientId: persisted.clientId,
+      accessToken: refreshRes.accessToken,
+      tokenExpiresAt: refreshRes.tokenExpiresAt
+    });
+    if (!stored.updated) {
+      return persisted;
+    }
+
+    return {
+      ...persisted,
+      accessToken: refreshRes.accessToken,
+      tokenExpiresAt: stored.tokenExpiresAt || refreshRes.tokenExpiresAt || persisted.tokenExpiresAt
+    };
   }
 
   private static resolveAuthModel(
@@ -1145,17 +1378,181 @@ export class InstagramDiscoveryService {
     return parts.length > 0 ? parts.join(' ') : null;
   }
 
-  public static getGraphApiDiagnostics(override?: {
-    accessToken?: string;
-    igBusinessAccountId?: string;
-  }): InstagramGraphDiagnostics {
-    const { accessToken, igBusinessAccountId } = this.inspectGraphCredentials(override);
+  public static buildPersistedDiagnostics(
+    persisted: PersistedInstagramCredentialResolution
+  ): InstagramGraphDiagnostics {
+    const accountId = persisted.igBusinessAccountId?.trim() || undefined;
+    const hasAccountId = Boolean(accountId);
+    const accountIdValidFormat = Boolean(accountId && /^\d{5,30}$/.test(accountId));
+    const accountIdMasked = this.maskAccountId(accountId);
+    const encryptionConfigured = hasEncryptionKeyConfigured();
+    const apiVersion = this.resolveGraphApiVersion();
+
+    if (persisted.decryptionError) {
+      return {
+        configured: false,
+        hasAccessToken: false,
+        hasAccountId,
+        accountIdValidFormat,
+        accountIdMasked,
+        apiVersion,
+        endpointHost: 'graph.facebook.com',
+        authModel: this.resolveAuthModel('graph.facebook.com'),
+        connectionStatus: 'Error',
+        connectedAccountVerified: false,
+        businessDiscoveryStatus: 'Error',
+        businessDiscoveryAccessible: false,
+        authenticated: false,
+        lastCheckedAt: persisted.updatedAt || null,
+        lastError: persisted.decryptionError,
+        lastErrorCode: null,
+        lastErrorSubcode: null,
+        lastFbtraceId: null,
+        lastTestedUsername: null,
+        lastFollowerCountReturned: null,
+        lastFollowerCount: null,
+        lastAccountProfile: null,
+        lastRequestDiagnostic: null,
+        permissionDiagnostics: null,
+        pageAssociation: null,
+        diagnosisSummary: persisted.decryptionError,
+        reauthorizationRequired: false,
+        tokenExpired: false,
+        tokenSource: 'supabase',
+        persistedInDatabase: true,
+        encryptionConfigured,
+        runtimeStats: {
+          apiSuccesses: this.graphApiSuccesses,
+          permissionErrors: this.graphApiPermissionErrors,
+          unavailableProfiles: this.graphApiUnavailableProfiles,
+          authFailures: this.graphApiAuthFailures,
+          rateLimits: this.graphApiRateLimits
+        }
+      };
+    }
+
+    const hasAccessToken = Boolean(persisted.accessToken);
+    const endpointHost = persisted.accessToken
+      ? this.detectGraphHost(persisted.accessToken)
+      : 'graph.facebook.com';
+    const authModel = this.resolveAuthModel(endpointHost);
+    const status = persisted.connectionStatus || 'Not Tested';
+    const isRevoked = persisted.dbConnectionStatus === 'Revoked';
+    const isReauth = status === 'REAUTHORIZATION_REQUIRED';
+    const isConnected = status === 'Connected' && hasAccessToken && accountIdValidFormat;
+
+    return {
+      configured: Boolean(hasAccessToken && hasAccountId && accountIdValidFormat),
+      hasAccessToken,
+      hasAccountId,
+      accountIdValidFormat,
+      accountIdMasked,
+      apiVersion,
+      endpointHost,
+      authModel,
+      connectionStatus: status,
+      connectedAccountVerified: isConnected,
+      businessDiscoveryStatus: status,
+      businessDiscoveryAccessible: isConnected && endpointHost === 'graph.facebook.com',
+      authenticated: isConnected,
+      lastCheckedAt: persisted.updatedAt || null,
+      lastError: isReauth
+        ? isRevoked
+          ? 'Persisted Instagram Graph API token was revoked by Meta (REAUTHORIZATION_REQUIRED). Reconnect Instagram to issue a fresh access token.'
+          : 'Persisted Instagram Graph API session has expired (REAUTHORIZATION_REQUIRED). Reconnect Instagram to issue a fresh access token.'
+        : status === 'Error'
+        ? 'Persisted Instagram Graph API integration reported an error. Validate or reconnect Instagram.'
+        : null,
+      lastErrorCode: isReauth ? 190 : null,
+      lastErrorSubcode: isReauth ? (isRevoked ? 458 : 463) : null,
+      lastFbtraceId: null,
+      lastTestedUsername: null,
+      lastFollowerCountReturned: null,
+      lastFollowerCount: null,
+      lastAccountProfile: persisted.igUsername
+        ? { id: accountIdMasked || undefined, username: persisted.igUsername }
+        : null,
+      lastRequestDiagnostic: null,
+      permissionDiagnostics: null,
+      pageAssociation: null,
+      diagnosisSummary: isReauth
+        ? isRevoked
+          ? 'Persisted Meta OAuth token was revoked (190). Reconnect Instagram while other discovery providers continue working.'
+          : 'Persisted Meta OAuth session expired (190/463). Reconnect Instagram while other discovery providers continue working.'
+        : isConnected
+        ? 'Instagram credentials are encrypted and persisted in Supabase.'
+        : null,
+      reauthorizationRequired: isReauth,
+      tokenExpired: isReauth && !isRevoked,
+      tokenRevoked: isRevoked,
+      tokenExpiresAt: persisted.tokenExpiresAt || null,
+      tokenSource: 'supabase',
+      persistedInDatabase: true,
+      encryptionConfigured,
+      runtimeStats: {
+        apiSuccesses: this.graphApiSuccesses,
+        permissionErrors: this.graphApiPermissionErrors,
+        unavailableProfiles: this.graphApiUnavailableProfiles,
+        authFailures: this.graphApiAuthFailures,
+        rateLimits: this.graphApiRateLimits
+      }
+    };
+  }
+
+  public static getGraphApiDiagnostics(override?: GraphCredentialsOverride): InstagramGraphDiagnostics {
+    const { accessToken, igBusinessAccountId, blockEnvFallbackReason } =
+      this.inspectGraphCredentials(override);
     const hasAccessToken = Boolean(accessToken);
     const hasAccountId = Boolean(igBusinessAccountId);
     const accountIdValidFormat = Boolean(igBusinessAccountId && /^\d{5,30}$/.test(igBusinessAccountId));
     const configured = Boolean(hasAccessToken && hasAccountId && accountIdValidFormat);
     const endpointHost = accessToken ? this.detectGraphHost(accessToken) : this.lastGraphEndpointHost;
     const authModel = this.resolveAuthModel(endpointHost);
+    const tokenSource = override?.accessToken ? 'supabase' : hasAccessToken ? 'environment' : 'none';
+    const encryptionConfigured = hasEncryptionKeyConfigured();
+
+    if (blockEnvFallbackReason) {
+      return {
+        configured: false,
+        hasAccessToken: false,
+        hasAccountId,
+        accountIdValidFormat,
+        accountIdMasked: this.maskAccountId(igBusinessAccountId),
+        apiVersion: this.resolveGraphApiVersion(),
+        endpointHost,
+        authModel,
+        connectionStatus: 'Error',
+        connectedAccountVerified: false,
+        businessDiscoveryStatus: 'Error',
+        businessDiscoveryAccessible: false,
+        authenticated: false,
+        lastCheckedAt: null,
+        lastError: blockEnvFallbackReason,
+        lastErrorCode: null,
+        lastErrorSubcode: null,
+        lastFbtraceId: null,
+        lastTestedUsername: null,
+        lastFollowerCountReturned: null,
+        lastFollowerCount: null,
+        lastAccountProfile: null,
+        lastRequestDiagnostic: null,
+        permissionDiagnostics: null,
+        pageAssociation: null,
+        diagnosisSummary: blockEnvFallbackReason,
+        reauthorizationRequired: false,
+        tokenExpired: false,
+        tokenSource: 'supabase',
+        persistedInDatabase: true,
+        encryptionConfigured,
+        runtimeStats: {
+          apiSuccesses: this.graphApiSuccesses,
+          permissionErrors: this.graphApiPermissionErrors,
+          unavailableProfiles: this.graphApiUnavailableProfiles,
+          authFailures: this.graphApiAuthFailures,
+          rateLimits: this.graphApiRateLimits
+        }
+      };
+    }
 
     const connectionStatus: InstagramGraphConnectionStatus = !hasAccessToken || !hasAccountId
       ? 'Not Configured'
@@ -1202,6 +1599,9 @@ export class InstagramDiscoveryService {
       diagnosisSummary: this.lastGraphDiagnosisSummary,
       reauthorizationRequired: connectionStatus === 'REAUTHORIZATION_REQUIRED',
       tokenExpired: connectionStatus === 'REAUTHORIZATION_REQUIRED',
+      tokenSource,
+      persistedInDatabase: Boolean(override?.accessToken),
+      encryptionConfigured,
       runtimeStats: {
         apiSuccesses: this.graphApiSuccesses,
         permissionErrors: this.graphApiPermissionErrors,
@@ -1212,10 +1612,8 @@ export class InstagramDiscoveryService {
     };
   }
 
-  public static isGraphApiConfigured(override?: {
-    accessToken?: string;
-    igBusinessAccountId?: string;
-  }): boolean {
+  public static isGraphApiConfigured(override?: GraphCredentialsOverride): boolean {
+    if (override?.blockEnvFallbackReason) return false;
     const { accessToken, igBusinessAccountId } = this.resolveGraphCredentials(override);
     return Boolean(accessToken && igBusinessAccountId && /^\d{5,30}$/.test(igBusinessAccountId));
   }
@@ -1496,6 +1894,15 @@ export class InstagramDiscoveryService {
           errorMessage: rawErr
         });
         const reauthorizationRequired = connStatus === 'REAUTHORIZATION_REQUIRED';
+        const tokenRevoked =
+          reauthorizationRequired &&
+          this.isRevokedTokenGraphError(errorCode, errorSubcode, rawErr);
+        const tokenExpired = reauthorizationRequired && !tokenRevoked;
+        const reauthSummary = reauthorizationRequired
+          ? tokenRevoked
+            ? `Meta OAuth token was revoked or invalidated (code ${errorCode ?? 190}${errorSubcode ? ` / subcode ${errorSubcode}` : ''}). Reconnect Instagram to authorize a new token; your existing Business Account ID is preserved and all other discovery providers continue working.`
+            : 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
+          : null;
         const errorType =
           typeof authPayload?.error?.type === 'string' ? authPayload.error.type : null;
         const fbtraceId =
@@ -1543,9 +1950,7 @@ export class InstagramDiscoveryService {
           this.lastGraphRequestDiagnostic = requestDiagnostic;
           this.lastGraphPermissionDiagnostics = extraDiag.permissionDiagnostics;
           this.lastGraphPageAssociation = extraDiag.pageAssociation;
-          this.lastGraphDiagnosisSummary = reauthorizationRequired
-            ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
-            : null;
+          this.lastGraphDiagnosisSummary = reauthSummary;
           if (reauthorizationRequired) {
             this.expiredTokenSha256 = this.hashTokenFingerprint(accessToken);
           }
@@ -1568,7 +1973,8 @@ export class InstagramDiscoveryService {
           businessDiscoveryStatus: connStatus,
           authenticated: false,
           reauthorizationRequired,
-          tokenExpired: reauthorizationRequired,
+          tokenExpired,
+          tokenRevoked,
           businessDiscoveryTested: false,
           businessDiscoveryAccessible: false,
           testedUsername: rawCandidate,
@@ -1582,9 +1988,7 @@ export class InstagramDiscoveryService {
           requestDiagnostic,
           permissionDiagnostics: extraDiag.permissionDiagnostics,
           pageAssociation: extraDiag.pageAssociation,
-          diagnosisSummary: reauthorizationRequired
-            ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
-            : null,
+          diagnosisSummary: reauthSummary,
           checkedAt,
           durationMs: Date.now() - startTime
         };
@@ -1972,11 +2376,21 @@ export class InstagramDiscoveryService {
       errorMessage: discoveryRes.errorReason
     });
     const reauthorizationRequired = connStatus === 'REAUTHORIZATION_REQUIRED';
+    const tokenRevoked =
+      reauthorizationRequired &&
+      this.isRevokedTokenGraphError(
+        discoveryRes.errorCode,
+        discoveryRes.errorSubcode,
+        discoveryRes.errorReason
+      );
+    const tokenExpired = reauthorizationRequired && !tokenRevoked;
     const safeErr =
       discoveryRes.errorReason ||
       `business_discovery did not return followers_count for @${rawCandidate}`;
     const diagnosisSummary = reauthorizationRequired
-      ? 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
+      ? tokenRevoked
+        ? `Meta OAuth token was revoked or invalidated (code ${discoveryRes.errorCode ?? 190}${discoveryRes.errorSubcode ? ` / subcode ${discoveryRes.errorSubcode}` : ''}). Reconnect Instagram to authorize a new token; your existing Business Account ID is preserved and all other discovery providers continue working.`
+        : 'Meta OAuth session expired (code 190 / subcode 463). Reconnect Instagram to issue a fresh access token; your existing Business Account ID is preserved and all other discovery providers continue working.'
       : this.buildPermissionDiagnosisSummary({
           errorCode: discoveryRes.errorCode ?? null,
           errorCategory: discoveryRes.errorCategory,
@@ -2022,7 +2436,8 @@ export class InstagramDiscoveryService {
       businessDiscoveryStatus: connStatus,
       authenticated: discoveryRes.errorCategory !== 'AUTH_ERROR',
       reauthorizationRequired,
-      tokenExpired: reauthorizationRequired,
+      tokenExpired,
+      tokenRevoked,
       accountProfile,
       businessDiscoveryTested: true,
       businessDiscoveryAccessible: false,
@@ -2044,22 +2459,48 @@ export class InstagramDiscoveryService {
   }
 
   /**
-   * Reconnects the Instagram Graph API with a new access token while strictly preserving
-   * the existing Instagram Business Account ID (unless explicitly overridden) and never exposing secrets.
+   * Reconnects the Instagram Graph API with a new access token, persists encrypted credentials
+   * in Supabase (`public.instagram_integrations`), reads back & decrypts from Supabase, and validates
+   * the decrypted token against the Meta Graph API before reporting success.
    */
   public static async reconnectGraphToken(options: {
     accessToken?: string;
     igBusinessAccountId?: string;
     testUsername?: string;
     timeoutMs?: number;
+    workspaceId?: string;
+    organizationId?: string | null;
+    clientId?: string;
+    userId?: string;
+    requirePersistence?: boolean;
   }): Promise<InstagramGraphValidationResult> {
     const candidateToken = options.accessToken?.trim();
-    const { igBusinessAccountId: currentAccountId } = this.inspectGraphCredentials();
+    const encryptionConfigured = hasEncryptionKeyConfigured();
+
+    let existingPersistedAccountId: string | undefined;
+    if (options.workspaceId || options.userId) {
+      try {
+        const existingPersisted =
+          await InstagramCredentialService.resolvePersistedInstagramCredential({
+            workspaceId: options.workspaceId,
+            organizationId: options.organizationId,
+            clientId: options.clientId,
+            userId: options.userId
+          });
+        if (existingPersisted.found && existingPersisted.igBusinessAccountId) {
+          existingPersistedAccountId = existingPersisted.igBusinessAccountId;
+        }
+      } catch {
+        // Fall back to explicit override / env ID if lookup unavailable
+      }
+    }
+
+    const { igBusinessAccountId: envAccountId } = this.inspectGraphCredentials();
     const explicitAccountId = options.igBusinessAccountId?.trim();
     const preservedAccountId =
       (explicitAccountId && !this.isPlaceholderCredential(explicitAccountId)
         ? explicitAccountId
-        : currentAccountId) || this.DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID;
+        : existingPersistedAccountId || envAccountId) || this.DEFAULT_PRODUCTION_IG_BUSINESS_ACCOUNT_ID;
 
     if (!candidateToken || this.isPlaceholderCredential(candidateToken)) {
       const accountIdValidFormat = /^\d{5,30}$/.test(preservedAccountId);
@@ -2084,6 +2525,9 @@ export class InstagramDiscoveryService {
         authenticated: false,
         reauthorizationRequired: true,
         tokenExpired: true,
+        persistedInDatabase: false,
+        readbackVerified: false,
+        encryptionConfigured,
         businessDiscoveryTested: false,
         businessDiscoveryAccessible: false,
         testedUsername: options.testUsername?.trim().replace(/^@/, '') || 'instagram',
@@ -2099,44 +2543,130 @@ export class InstagramDiscoveryService {
       };
     }
 
-    const validation = await this.validateGraphApiToken({
+    // Step 1: Validate submitted token against Meta Graph API before touching the database
+    const preSaveValidation = await this.validateGraphApiToken({
       accessToken: candidateToken,
       igBusinessAccountId: preservedAccountId,
       testUsername: options.testUsername,
       timeoutMs: options.timeoutMs ?? 6000
     });
 
-    if (
-      validation.authenticated &&
-      validation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
-      validation.connectionStatus !== 'Authentication Failed'
-    ) {
-      this.runtimeReconnectedAccessToken = candidateToken;
-      this.runtimeReconnectedAccountId = preservedAccountId;
-      this.expiredTokenSha256 = null;
-      this.lastGraphCheckAt = validation.checkedAt;
-      this.lastGraphConnectionStatus = validation.connectionStatus;
-      this.lastGraphConnectedAccountVerified = Boolean(validation.connectedAccountVerified);
-      this.lastGraphBusinessDiscoveryStatus =
-        validation.businessDiscoveryStatus || validation.connectionStatus;
-      this.lastGraphBusinessDiscoveryAccessible = Boolean(validation.businessDiscoveryAccessible);
-      this.lastGraphAuthenticated = true;
-      this.lastGraphError = validation.errorMessage;
-      this.lastGraphErrorCode = validation.errorCode ?? null;
-      this.lastGraphErrorSubcode = validation.errorSubcode ?? null;
-      this.lastGraphFbtraceId = validation.fbtraceId ?? null;
-      this.lastGraphTestedUsername = validation.testedUsername;
-      this.lastGraphFollowerCountReturned = validation.followerCountReturned;
-      this.lastGraphFollowerCount = validation.followerCount;
-      this.lastGraphEndpointHost = validation.endpointHost || 'graph.facebook.com';
-      this.lastGraphAccountProfile = validation.accountProfile ?? null;
-      this.lastGraphRequestDiagnostic = validation.requestDiagnostic ?? null;
-      this.lastGraphPermissionDiagnostics = validation.permissionDiagnostics ?? null;
-      this.lastGraphPageAssociation = validation.pageAssociation ?? null;
-      this.lastGraphDiagnosisSummary = validation.diagnosisSummary ?? null;
+    const metaAuthenticated =
+      preSaveValidation.authenticated &&
+      preSaveValidation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
+      preSaveValidation.connectionStatus !== 'Authentication Failed';
+
+    if (!metaAuthenticated) {
+      return {
+        ...preSaveValidation,
+        persistedInDatabase: false,
+        readbackVerified: false,
+        encryptionConfigured
+      };
     }
 
-    return validation;
+    // Step 1b: Supported Meta token lifecycle exchange / expiration tracking (only on verified valid token)
+    let tokenToPersist = candidateToken;
+    let tokenExpiresAt: string | null = null;
+    const timeoutMs = options.timeoutMs ?? 6000;
+    const apiVersion = this.resolveGraphApiVersion();
+
+    if (preSaveValidation.endpointHost === 'graph.instagram.com') {
+      const refreshed = await this.refreshInstagramLoginToken({
+        accessToken: candidateToken,
+        timeoutMs
+      });
+      if (refreshed.refreshed) {
+        tokenToPersist = refreshed.accessToken;
+        tokenExpiresAt = refreshed.tokenExpiresAt;
+      }
+    } else {
+      const exchanged = await this.exchangeLongLivedFacebookToken({
+        accessToken: candidateToken,
+        apiVersion,
+        timeoutMs
+      });
+      if (exchanged.upgraded) {
+        tokenToPersist = exchanged.accessToken;
+        tokenExpiresAt = exchanged.tokenExpiresAt;
+      }
+      if (!tokenExpiresAt) {
+        tokenExpiresAt = await this.inspectTokenExpirationViaDebugToken({
+          accessToken: tokenToPersist,
+          apiVersion,
+          timeoutMs
+        });
+      }
+    }
+
+    // Step 2: Persist encrypted token in Supabase, read back saved row, and decrypt server-side
+    const requirePersistence = options.requirePersistence !== false;
+    if (!requirePersistence) {
+      return {
+        ...preSaveValidation,
+        persistedInDatabase: false,
+        readbackVerified: false,
+        tokenExpiresAt,
+        tokenSource: 'environment',
+        encryptionConfigured
+      };
+    }
+
+    const saved = await InstagramCredentialService.saveAndVerifyInstagramToken({
+      accessToken: tokenToPersist,
+      igBusinessAccountId: preservedAccountId,
+      igUsername: preSaveValidation.accountProfile?.username || null,
+      connectionStatus: preSaveValidation.connectionStatus,
+      workspaceId: options.workspaceId,
+      organizationId: options.organizationId,
+      clientId: options.clientId,
+      userId: options.userId,
+      tokenExpiresAt
+    });
+
+    // Step 3: Re-validate using the decrypted token that was actually read back from Supabase
+    const postReadbackValidation = await this.validateGraphApiToken({
+      accessToken: saved.decryptedToken,
+      igBusinessAccountId: saved.igBusinessAccountId,
+      testUsername: options.testUsername,
+      timeoutMs
+    });
+
+    const readbackMetaOk =
+      postReadbackValidation.authenticated &&
+      postReadbackValidation.connectionStatus !== 'REAUTHORIZATION_REQUIRED' &&
+      postReadbackValidation.connectionStatus !== 'Authentication Failed';
+
+    if (!readbackMetaOk) {
+      await InstagramCredentialService.updatePersistedConnectionStatus({
+        workspaceId: saved.workspaceId,
+        clientId: saved.clientId,
+        connectionStatus: postReadbackValidation.connectionStatus,
+        reauthReason: postReadbackValidation.tokenRevoked ? 'Revoked' : 'Expired',
+        igUsername: postReadbackValidation.accountProfile?.username || null
+      });
+      throw new Error(
+        postReadbackValidation.errorMessage ||
+          'Post-readback Meta Graph API verification failed for decrypted Supabase token.'
+      );
+    }
+
+    await InstagramCredentialService.updatePersistedConnectionStatus({
+      workspaceId: saved.workspaceId,
+      clientId: saved.clientId,
+      connectionStatus: postReadbackValidation.connectionStatus,
+      igUsername: postReadbackValidation.accountProfile?.username || saved.igUsername || null,
+      tokenExpiresAt
+    });
+
+    return {
+      ...postReadbackValidation,
+      tokenSource: 'supabase',
+      tokenExpiresAt,
+      persistedInDatabase: saved.persisted,
+      readbackVerified: saved.readbackVerified,
+      encryptionConfigured: true
+    };
   }
 
   /**
@@ -2149,6 +2679,7 @@ export class InstagramDiscoveryService {
       timeoutMs?: number;
       accessToken?: string;
       igBusinessAccountId?: string;
+      blockEnvFallbackReason?: string;
       isValidationCall?: boolean;
       trackEnvStats?: boolean;
     } = {}
@@ -2166,6 +2697,22 @@ export class InstagramDiscoveryService {
     apiAttempted: boolean;
   }> {
     const retrievedAt = new Date().toISOString();
+    if (options.blockEnvFallbackReason) {
+      return {
+        found: false,
+        retrievedAt,
+        errorReason: options.blockEnvFallbackReason,
+        errorCategory: 'AUTH_ERROR',
+        errorCode: /190|expired|REAUTHORIZATION_REQUIRED/i.test(options.blockEnvFallbackReason)
+          ? 190
+          : null,
+        errorSubcode: /463|expired|REAUTHORIZATION_REQUIRED/i.test(options.blockEnvFallbackReason)
+          ? 463
+          : null,
+        apiAttempted: false
+      };
+    }
+
     const isEnvLookup = !options.accessToken && !options.igBusinessAccountId;
     const trackEnvStats = options.trackEnvStats ?? isEnvLookup;
     const clean = username.trim().replace(/^@/, '');
@@ -2482,7 +3029,7 @@ export class InstagramDiscoveryService {
     username: string,
     options: {
       timeoutMs?: number;
-      graphCredentials?: { accessToken?: string; igBusinessAccountId?: string };
+      graphCredentials?: GraphCredentialsOverride;
     } = {}
   ): Promise<{
     status: InstagramPlatformStatus;
@@ -2514,8 +3061,12 @@ export class InstagramDiscoveryService {
 
     let graphErrorReason: string | undefined;
     let graphErrorCategory: InstagramFollowerErrorCategory | undefined;
-    const graphConfigured = this.isGraphApiConfigured(options.graphCredentials);
-    if (graphConfigured) {
+    const blockReason = options.graphCredentials?.blockEnvFallbackReason;
+    const graphConfigured = !blockReason && this.isGraphApiConfigured(options.graphCredentials);
+    if (blockReason) {
+      graphErrorReason = blockReason;
+      graphErrorCategory = 'AUTH_ERROR';
+    } else if (graphConfigured) {
       const graphRes = await this.fetchFollowerCountViaGraphApi(clean, {
         timeoutMs: options.timeoutMs ?? 3000,
         ...options.graphCredentials
@@ -2773,7 +3324,8 @@ export class InstagramDiscoveryService {
    * Batch discovers Instagram profiles & contact info for an array of leads with rate-limit and concurrency control.
    */
   static async discoverBatch(
-    targets: InstagramDiscoveryTarget[]
+    targets: InstagramDiscoveryTarget[],
+    options: { graphCredentials?: GraphCredentialsOverride } = {}
   ): Promise<Record<string, InstagramDiscoveryResult>> {
     const results: Record<string, InstagramDiscoveryResult> = {};
     const limit = Math.min(targets.length, 30);
@@ -2785,7 +3337,9 @@ export class InstagramDiscoveryService {
         chunk.map(async (target) => {
           const key = target.leadId || target.profileUrl || target.fullName;
           try {
-            results[key] = await this.discoverForLead(target);
+            results[key] = await this.discoverForLead(target, {
+              graphCredentials: target.graphCredentials ?? options.graphCredentials
+            });
           } catch (err: any) {
             results[key] = {
               instagramVerificationStatus: 'Lookup Failed',

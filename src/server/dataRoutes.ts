@@ -1528,6 +1528,42 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
         const dbClient = getRequestDbClient(req);
         const { LeadEnrichmentService } = await import('./leadEnrichmentService');
 
+        const { InstagramCredentialService } = await import('./instagramCredentialService');
+        const { InstagramDiscoveryService } = await import('./instagramDiscoveryService');
+        const requestedClientId =
+          (typeof req.body?.clientId === 'string' && req.body.clientId.trim()) ||
+          (typeof req.headers?.['x-client-id'] === 'string' && req.headers['x-client-id'].trim()) ||
+          undefined;
+        let persistedIg = await InstagramCredentialService.resolvePersistedInstagramCredential({
+          workspaceId,
+          clientId: requestedClientId,
+          userId: auth.user?.userId
+        });
+        if (persistedIg.found && persistedIg.accessToken && persistedIg.connectionStatus === 'Connected') {
+          persistedIg = await InstagramDiscoveryService.refreshPersistedTokenIfNeeded(persistedIg);
+        }
+        const workspaceGraphCredentials = persistedIg.found
+          ? persistedIg.decryptionError
+            ? {
+                igBusinessAccountId: persistedIg.igBusinessAccountId,
+                blockEnvFallbackReason: persistedIg.decryptionError
+              }
+            : persistedIg.connectionStatus === 'REAUTHORIZATION_REQUIRED'
+            ? {
+                igBusinessAccountId: persistedIg.igBusinessAccountId,
+                blockEnvFallbackReason:
+                  persistedIg.dbConnectionStatus === 'Revoked'
+                    ? 'Persisted Instagram Graph API token was revoked (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
+                    : 'Persisted Instagram Graph API session has expired (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
+              }
+            : persistedIg.accessToken
+            ? {
+                accessToken: persistedIg.accessToken,
+                igBusinessAccountId: persistedIg.igBusinessAccountId
+              }
+            : undefined
+          : undefined;
+
         if (dbClient) {
             let query = dbClient
                 .from('leads')
@@ -1558,7 +1594,8 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
             const enriched = await LeadEnrichmentService.enrichLeadsBatch(normalizedTargets, {
                 maxLeadsToEnrich: normalizedTargets.length,
                 concurrency: 4,
-                totalBudgetMs: 12000
+                totalBudgetMs: 12000,
+                graphCredentials: workspaceGraphCredentials
             });
 
             const updatedLeads: LeadRecord[] = [];
@@ -1600,7 +1637,8 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
             const enriched = await LeadEnrichmentService.enrichLeadsBatch(targets, {
                 maxLeadsToEnrich: targets.length,
                 concurrency: 4,
-                totalBudgetMs: 10000
+                totalBudgetMs: 10000,
+                graphCredentials: workspaceGraphCredentials
             });
             const updatedLeads: LeadRecord[] = [];
             for (const l of enriched) {

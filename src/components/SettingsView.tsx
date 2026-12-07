@@ -204,9 +204,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const buildIgTenantHeaders = (includeJsonContentType = false): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (includeJsonContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (activeWorkspace?.organizationId) {
+      headers['x-organization-id'] = activeWorkspace.organizationId;
+    }
+    if (activeWorkspace?.id) {
+      headers['x-workspace-id'] = activeWorkspace.id;
+    }
+    if (activeClient?.id) {
+      headers['x-client-id'] = activeClient.id;
+    }
+    return headers;
+  };
+
   const fetchIgGraphDiag = async () => {
     try {
-      const res = await fetch(apiUrl('/api/instagram-graph/diagnostics'));
+      const params = new URLSearchParams();
+      if (activeWorkspace?.id) params.set('workspaceId', activeWorkspace.id);
+      if (activeClient?.id) params.set('clientId', activeClient.id);
+      const qs = params.toString();
+      const res = await authenticatedFetch(
+        `/api/instagram-graph/diagnostics${qs ? `?${qs}` : ''}`,
+        { headers: buildIgTenantHeaders(false) }
+      );
       if (res.ok) {
         const data = await res.json();
         setIgGraphDiag(data);
@@ -226,9 +250,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (igTestAccountId.trim()) {
         payload.igBusinessAccountId = igTestAccountId.trim();
       }
-      const res = await fetch(apiUrl('/api/instagram-graph/validate'), {
+      if (activeWorkspace?.id) payload.workspaceId = activeWorkspace.id;
+      if (activeWorkspace?.organizationId) payload.organizationId = activeWorkspace.organizationId;
+      if (activeClient?.id) payload.clientId = activeClient.id;
+
+      const res = await authenticatedFetch('/api/instagram-graph/validate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildIgTenantHeaders(true),
         body: JSON.stringify(payload)
       });
       const data = await res.json();
@@ -273,15 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsReconnectingIg(true);
     setIgReconnectFeedback(null);
     try {
-      const tenantHeaders: Record<string, string> = {
-        'Content-Type': 'application/json'
-      };
-      if (activeWorkspace?.organizationId) {
-        tenantHeaders['x-organization-id'] = activeWorkspace.organizationId;
-      }
-      if (activeWorkspace?.id) {
-        tenantHeaders['x-workspace-id'] = activeWorkspace.id;
-      }
+      const tenantHeaders = buildIgTenantHeaders(true);
 
       const payload: Record<string, string> = {
         accessToken: tokenInput,
@@ -290,6 +310,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (igTestAccountId.trim()) {
         payload.igBusinessAccountId = igTestAccountId.trim();
       }
+      if (activeWorkspace?.id) payload.workspaceId = activeWorkspace.id;
+      if (activeWorkspace?.organizationId) payload.organizationId = activeWorkspace.organizationId;
+      if (activeClient?.id) payload.clientId = activeClient.id;
 
       const res = await authenticatedFetch('/api/instagram-graph/reconnect', {
         method: 'POST',
@@ -317,17 +340,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         data?.connectionStatus === 'Authentication Failed' ||
         (data?.errorCode === 190 && data?.errorSubcode === 463);
 
-      if (stillNeedsReauth || !data?.authenticated) {
+      const persistenceFailed =
+        data?.persistedInDatabase === false || data?.readbackVerified === false;
+
+      if (stillNeedsReauth || !data?.authenticated || persistenceFailed) {
         setIgReconnectFeedback({
           type: 'error',
           message:
             data?.errorMessage ||
-            'The provided token could not be authenticated. Your existing Business Account ID was preserved.'
+            (persistenceFailed
+              ? 'Token authenticated with Meta but persistent Supabase storage/readback verification failed.'
+              : 'The provided token could not be authenticated. Your existing Business Account ID was preserved.')
         });
       } else {
         setIgReconnectFeedback({
           type: 'success',
-          message: `Instagram reconnected (Business Account ID ${data?.accountIdMasked || 'preserved'}).`
+          message: `Instagram reconnected & persisted to Supabase (Business Account ID ${data?.accountIdMasked || 'preserved'}).`
         });
         setIsIgReconnectOpen(false);
       }
@@ -346,8 +374,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     fetchSupabaseDiag();
     fetchSalesPilotDiag();
     fetchServerBuildVersion();
-    fetchIgGraphDiag();
   }, []);
+
+  useEffect(() => {
+    setIgValidationResult(null);
+    setIgReconnectFeedback(null);
+    fetchIgGraphDiag();
+  }, [activeWorkspace?.id, activeClient?.id, currentUser?.id]);
 
   const handleRunHealthCheck = async () => {
     setIsTestingHealth(true);
@@ -812,7 +845,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             activeIg?.reauthorizationRequired === true ||
             (activeErrorCode === 190 &&
               (activeErrorSubcode === 463 ||
-                /session has expired|access token has expired|token has expired/i.test(
+                activeErrorSubcode === 458 ||
+                activeErrorSubcode === 459 ||
+                activeErrorSubcode === 460 ||
+                activeErrorSubcode === 467 ||
+                /session has expired|access token has expired|token has expired|has been invalidated|session is invalid|not authorized/i.test(
                   rawErrorText || ''
                 )));
 
@@ -864,9 +901,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     {activeIg
                       ? !activeIg.hasAccessToken
-                        ? 'Missing'
+                        ? activeIg.persistedInDatabase
+                          ? 'Decryption / Key Error'
+                          : 'Missing'
                         : isMetaExpired190_463
                         ? 'Expired (Reauth Required)'
+                        : activeIg.persistedInDatabase || activeIg.tokenSource === 'supabase'
+                        ? 'Configured (Persisted)'
                         : 'Configured (Hidden)'
                       : 'Checking...'}
                   </p>
