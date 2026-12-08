@@ -3,10 +3,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { LeadRecord, RawLead } from '../types';
 import {
   checkMandatoryContactInfo,
-  getLeadFollowerCount,
+  isInstagramOnlyLead,
   normalizeProfileUrl
 } from '../services/deduplication';
 import {
+  extractInstagramHandleFromUrl,
   hasVerifiedContactEvidence,
   isGenuineContactPageUrl,
   isGenuineLinkedInProfileUrl,
@@ -26,9 +27,6 @@ export interface SaveQualifiedLeadsOptions {
   clientId?: string;
   searchId?: string;
   organizationId?: string;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
-  followerFilterActive?: boolean;
   strictQualification?: boolean;
   dbClient?: SupabaseClient | null;
 }
@@ -74,7 +72,6 @@ export interface OrphanLeadPreview {
   businessWebsite?: string;
   instagramUsername?: string;
   instagramProfileUrl?: string;
-  instagramFollowers?: number | null;
   createdAt?: string;
   qualified: boolean;
   duplicateInTargetClient?: boolean;
@@ -83,9 +80,6 @@ export interface OrphanLeadPreview {
 
 export interface ScanOrphanedLeadsOptions {
   clientId?: string;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
-  followerFilterActive?: boolean;
   strictQualification?: boolean;
   dbClient?: SupabaseClient | null;
 }
@@ -110,9 +104,6 @@ export interface RecoverOrphanedLeadsOptions {
   leadIds?: string[];
   searchId?: string;
   organizationId?: string;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
-  followerFilterActive?: boolean;
   strictQualification?: boolean;
   dbClient?: SupabaseClient | null;
 }
@@ -182,47 +173,35 @@ export function normalizeWebsiteDomainKey(url?: string): string {
   }
 }
 
-function parseOptionalBound(val: unknown): number | undefined {
-  if (val === undefined || val === null || typeof val === 'boolean') return undefined;
-  if (typeof val === 'string' && val.trim() === '') return undefined;
-  const num = Number(val);
-  return Number.isFinite(num) ? num : undefined;
-}
-
-function isValidInstagramProfileUrlValue(url?: unknown): boolean {
-  if (typeof url !== 'string' || !url.trim()) return false;
-  const trimmed = url.trim();
-  if (!isValidHttpUrl(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (host !== 'instagram.com') return false;
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length === 0) return false;
-    const handle = segments[0].toLowerCase();
-    if (['p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'developer'].includes(handle)) {
-      return false;
-    }
-    return /^[a-z0-9._]{1,30}$/i.test(handle);
-  } catch {
-    return false;
-  }
-}
-
 export function validateLeadForPersistence(
   lead: any,
   options: {
     strictQualification: boolean;
-    followerFilterActive: boolean;
-    minFollowers?: number;
-    maxFollowers?: number;
   }
 ): { valid: boolean; reason?: string; resolvedProfileUrl?: string } {
   if (!lead || typeof lead !== 'object') {
     return { valid: false, reason: 'invalidRecord' };
   }
 
-  const candidateName = String(lead.full_name || lead.fullName || lead.company_name || lead.companyName || lead.name || '').trim();
+  const igHandle =
+    sanitizeInstagramUsername(lead.instagram_username ?? lead.instagramUsername) ||
+    extractInstagramHandleFromUrl(lead.instagram_profile_url ?? lead.instagramProfileUrl);
+  const igProfileUrl = normalizeInstagramProfileUrl(
+    lead.instagram_profile_url ?? lead.instagramProfileUrl,
+    igHandle
+  );
+  const igOnly = isInstagramOnlyLead(lead);
+
+  let candidateName = String(
+    lead.full_name || lead.fullName || lead.company_name || lead.companyName || lead.name || ''
+  ).trim();
+  if (
+    (candidateName.length < 2 || BAD_NAMES.has(candidateName.toLowerCase()) || /^q\d+$/i.test(candidateName)) &&
+    igOnly &&
+    igHandle
+  ) {
+    candidateName = `@${igHandle}`;
+  }
   if (candidateName.length < 2 || BAD_NAMES.has(candidateName.toLowerCase()) || /^q\d+$/i.test(candidateName)) {
     return { valid: false, reason: 'missingBusinessName' };
   }
@@ -235,7 +214,8 @@ export function validateLeadForPersistence(
     lead.linkedinProfileUrl ||
     lead.linkedin_url ||
     lead.linkedinUrl ||
-    normalizeOfficialWebsiteUrl(lead.business_website || lead.businessWebsite || lead.website);
+    normalizeOfficialWebsiteUrl(lead.business_website || lead.businessWebsite || lead.website) ||
+    (igOnly ? igProfileUrl : undefined);
 
   if (!isValidHttpUrl(candidateUrlRaw)) {
     return { valid: false, reason: 'missingProfileOrWebsiteUrl' };
@@ -243,6 +223,10 @@ export function validateLeadForPersistence(
   const resolvedProfileUrl = String(candidateUrlRaw).trim();
 
   if (!options.strictQualification) {
+    return { valid: true, resolvedProfileUrl };
+  }
+
+  if (igOnly && igHandle && igProfileUrl) {
     return { valid: true, resolvedProfileUrl };
   }
 
@@ -254,38 +238,6 @@ export function validateLeadForPersistence(
     if (contactCheck.invalidPhone) return { valid: false, reason: 'invalidPhone' };
     if (contactCheck.missingWebsite) return { valid: false, reason: 'missingWebsite' };
     return { valid: false, reason: 'invalidWebsite' };
-  }
-
-  if (options.followerFilterActive) {
-    const igUrl = lead.instagram_profile_url || lead.instagramProfileUrl;
-    const igStatus = lead.instagram_profile_status || lead.instagramProfileStatus;
-    if (!isValidInstagramProfileUrlValue(igUrl) || igStatus === 'NOT_FOUND') {
-      return { valid: false, reason: 'invalidInstagramProfileUrl' };
-    }
-
-    const followerStatus = lead.instagram_follower_status || lead.instagramFollowerStatus;
-    if (followerStatus === 'FOLLOWER_COUNT_UNAVAILABLE') {
-      return { valid: false, reason: 'instagramFollowersUnavailable' };
-    }
-
-    const followerSource = String(lead.instagram_followers_source || lead.instagramFollowersSource || '').toLowerCase();
-    if (followerSource && /\b(mock|fake|fabricated|estimated|default|fallback)\b/.test(followerSource)) {
-      return { valid: false, reason: 'unverifiedFollowerSource' };
-    }
-
-    const followerCount = getLeadFollowerCount(lead as RawLead);
-    if (followerCount === undefined || !Number.isFinite(followerCount)) {
-      return { valid: false, reason: 'instagramFollowersUnavailable' };
-    }
-
-    const minVal = options.minFollowers ?? 0;
-    const maxVal = options.maxFollowers ?? Infinity;
-    if (followerCount < minVal) {
-      return { valid: false, reason: 'instagramFollowersBelowMin' };
-    }
-    if (followerCount > maxVal) {
-      return { valid: false, reason: 'instagramFollowersAboveMax' };
-    }
   }
 
   return { valid: true, resolvedProfileUrl };
@@ -337,12 +289,23 @@ export function buildLeadDbRowPayload(
     l.linkedinUrl ||
     l.discoveredLinkedInUrl;
 
+  const resolvedInstagramUsername =
+    sanitizeInstagramUsername(firstNonEmpty(l.instagram_username, l.instagramUsername, existingRow.instagram_username)) ??
+    extractInstagramHandleFromUrl(firstNonEmpty(l.instagram_profile_url, l.instagramProfileUrl, existingRow.instagram_profile_url)) ??
+    null;
+  const resolvedInstagramProfileUrl =
+    normalizeInstagramProfileUrl(
+      firstNonEmpty(l.instagram_profile_url, l.instagramProfileUrl, existingRow.instagram_profile_url),
+      resolvedInstagramUsername || undefined
+    ) ?? null;
+
   const candidateRawProfile =
     (isValidHttpUrl(l.profile_url) ? String(l.profile_url).trim() : null) ||
     (isValidHttpUrl(l.profileUrl) ? String(l.profileUrl).trim() : null) ||
     (isGenuineLinkedInProfileUrl(rawLinkedin) ? String(rawLinkedin).trim() : null) ||
     (isValidHttpUrl(rawLinkedin) ? String(rawLinkedin).trim() : null) ||
     normalizeOfficialWebsiteUrl(l.business_website || l.businessWebsite || l.website) ||
+    resolvedInstagramProfileUrl ||
     '';
 
   const explicitLinkedinUrl = isGenuineLinkedInProfileUrl(rawLinkedin)
@@ -369,16 +332,6 @@ export function buildLeadDbRowPayload(
     existingRow.contact_page_url
   );
   const resolvedContactPage = isGenuineContactPageUrl(rawCandidateContactPage) ? String(rawCandidateContactPage).trim() : null;
-
-  const resolvedInstagramUsername =
-    sanitizeInstagramUsername(firstNonEmpty(l.instagram_username, l.instagramUsername, existingRow.instagram_username)) ?? null;
-  const resolvedInstagramProfileUrl =
-    normalizeInstagramProfileUrl(
-      firstNonEmpty(l.instagram_profile_url, l.instagramProfileUrl, existingRow.instagram_profile_url),
-      resolvedInstagramUsername || undefined
-    ) ?? null;
-
-  const resolvedFollowerCount = getLeadFollowerCount(l as RawLead) ?? getLeadFollowerCount(existingRow as RawLead) ?? null;
 
   const hasAnyContact = hasVerifiedContactEvidence({
     businessEmail: resolvedEmail,
@@ -410,7 +363,13 @@ export function buildLeadDbRowPayload(
   );
 
   const fullName = String(
-    l.full_name || l.fullName || l.name || l.company_name || l.companyName || existingRow.full_name || ''
+    l.full_name ||
+      l.fullName ||
+      l.name ||
+      l.company_name ||
+      l.companyName ||
+      existingRow.full_name ||
+      (resolvedInstagramUsername ? `@${resolvedInstagramUsername}` : '')
   ).trim();
   const companyName = String(
     l.company_name || l.companyName || l.company || existingRow.company_name || fullName || 'Business'
@@ -501,23 +460,6 @@ export function buildLeadDbRowPayload(
     ),
     instagram_last_checked_at: firstNonEmpty(l.instagram_last_checked_at, l.instagramLastCheckedAt, existingRow.instagram_last_checked_at),
     instagram_profile_status: firstNonEmpty(l.instagram_profile_status, l.instagramProfileStatus, existingRow.instagram_profile_status),
-    instagram_follower_status: firstNonEmpty(l.instagram_follower_status, l.instagramFollowerStatus, existingRow.instagram_follower_status),
-    instagram_followers: resolvedFollowerCount,
-    instagram_followers_source: firstNonEmpty(
-      l.instagram_followers_source,
-      l.instagramFollowersSource,
-      existingRow.instagram_followers_source
-    ),
-    instagram_followers_retrieved_at: firstNonEmpty(
-      l.instagram_followers_retrieved_at,
-      l.instagramFollowersRetrievedAt,
-      existingRow.instagram_followers_retrieved_at
-    ),
-    instagram_follower_error_reason: firstNonEmpty(
-      l.instagram_follower_error_reason,
-      l.instagramFollowerErrorReason,
-      existingRow.instagram_follower_error_reason
-    ),
     relevance_score: l.relevance_score ?? l.relevanceScore ?? existingRow.relevance_score ?? null,
     relevance_explanation: firstNonEmpty(l.relevance_explanation, l.relevanceExplanation, existingRow.relevance_explanation),
     relevance_breakdown: l.relevance_breakdown ?? l.relevanceBreakdown ?? existingRow.relevance_breakdown ?? null,
@@ -887,20 +829,6 @@ export async function saveQualifiedLeads(
 ): Promise<SaveQualifiedLeadsResult> {
   const rawList = Array.isArray(qualifiedLeads) ? qualifiedLeads : [];
   const strictQualification = options.strictQualification !== false;
-  const minFollowers = parseOptionalBound(options.minInstagramFollowers);
-  const maxFollowers = parseOptionalBound(options.maxInstagramFollowers);
-  const followerFilterActive = Boolean(
-    options.followerFilterActive || minFollowers !== undefined || maxFollowers !== undefined
-  );
-
-  if (followerFilterActive) {
-    if ((minFollowers !== undefined && minFollowers < 0) || (maxFollowers !== undefined && maxFollowers < 0)) {
-      throw new Error('Instagram follower range bounds cannot be negative.');
-    }
-    if (minFollowers !== undefined && maxFollowers !== undefined && minFollowers > maxFollowers) {
-      throw new Error('Minimum followers cannot be greater than maximum followers.');
-    }
-  }
 
   // Step 1: Strict qualification gate
   const qualifiedCandidates: Array<{ lead: any; resolvedProfileUrl: string }> = [];
@@ -910,13 +838,10 @@ export async function saveQualifiedLeads(
     const leadName = String(
       rawLead?.company_name || rawLead?.companyName || rawLead?.full_name || rawLead?.fullName || rawLead?.name || 'Unknown'
     ).trim();
-    const rawUrl = rawLead?.profile_url || rawLead?.profileUrl || rawLead?.business_website || rawLead?.businessWebsite;
+    const rawUrl = rawLead?.profile_url || rawLead?.profileUrl || rawLead?.business_website || rawLead?.businessWebsite || rawLead?.instagramProfileUrl || rawLead?.instagram_profile_url;
 
     const validation = validateLeadForPersistence(rawLead, {
-      strictQualification,
-      followerFilterActive,
-      minFollowers,
-      maxFollowers
+      strictQualification
     });
 
     if (!validation.valid) {
@@ -1024,10 +949,11 @@ export async function saveQualifiedLeads(
     const existingLinkedLeadIds = new Set<string>();
     const duplicateDomainKeys = new Set<string>();
     const duplicateUrlKeys = new Set<string>();
+    const duplicateIgHandles = new Set<string>();
 
     const wsPrimaryRes = await dbClient
       .from('leads')
-      .select('id, profile_url, business_website, business_email, company_name, full_name')
+      .select('id, profile_url, business_website, business_email, company_name, full_name, instagram_username, instagram_profile_url')
       .eq('workspace_id', workspaceId);
     let wsExistingLeads: any[] | null = wsPrimaryRes.data;
 
@@ -1053,6 +979,13 @@ export async function saveQualifiedLeads(
       }
     }
 
+    const extractNormalizedIgKey = (record: Record<string, any>): string => {
+      const handle =
+        sanitizeInstagramUsername(record.instagram_username ?? record.instagramUsername) ||
+        extractInstagramHandleFromUrl(record.instagram_profile_url ?? record.instagramProfileUrl);
+      return handle ? handle.toLowerCase() : '';
+    };
+
     for (const row of wsExistingLeads || []) {
       const urlKey = canonicalProfileUrlKey(row.profile_url);
       if (row.profile_url) existingRowByUrl.set(row.profile_url, row);
@@ -1064,6 +997,8 @@ export async function saveQualifiedLeads(
         if (urlKey) duplicateUrlKeys.add(urlKey);
         const domainKey = normalizeWebsiteDomainKey(row.business_website);
         if (domainKey) duplicateDomainKeys.add(domainKey);
+        const igKey = extractNormalizedIgKey(row);
+        if (igKey && !domainKey) duplicateIgHandles.add(igKey);
       }
     }
 
@@ -1072,16 +1007,19 @@ export async function saveQualifiedLeads(
     let duplicatesSkipped = 0;
     const seenBatchUrls = new Set<string>();
     const seenBatchDomains = new Set<string>();
+    const seenBatchIgHandles = new Set<string>();
 
     for (const candidate of qualifiedCandidates) {
       const l = candidate.lead;
       const urlKey = canonicalProfileUrlKey(candidate.resolvedProfileUrl);
       const websiteRaw = firstNonEmpty(l.business_website, l.businessWebsite, l.website);
       const domainKey = normalizeWebsiteDomainKey(websiteRaw);
+      const igKey = extractNormalizedIgKey(l);
 
       if (
         (urlKey && (duplicateUrlKeys.has(urlKey) || seenBatchUrls.has(urlKey))) ||
-        (domainKey && (duplicateDomainKeys.has(domainKey) || seenBatchDomains.has(domainKey)))
+        (domainKey && (duplicateDomainKeys.has(domainKey) || seenBatchDomains.has(domainKey))) ||
+        (igKey && !domainKey && (duplicateIgHandles.has(igKey) || seenBatchIgHandles.has(igKey)))
       ) {
         duplicatesSkipped++;
         continue;
@@ -1089,6 +1027,7 @@ export async function saveQualifiedLeads(
 
       if (urlKey) seenBatchUrls.add(urlKey);
       if (domainKey) seenBatchDomains.add(domainKey);
+      if (igKey && !domainKey) seenBatchIgHandles.add(igKey);
 
       const existingRow =
         existingRowByUrl.get(candidate.resolvedProfileUrl) ||
@@ -1461,22 +1400,8 @@ export async function scanOrphanedWorkspaceLeads(
   workspaceId: string,
   options: ScanOrphanedLeadsOptions = {}
 ): Promise<ScanOrphanedLeadsResult> {
-  const minFollowers = parseOptionalBound(options.minInstagramFollowers);
-  const maxFollowers = parseOptionalBound(options.maxInstagramFollowers);
-  const followerFilterActive = Boolean(
-    options.followerFilterActive || minFollowers !== undefined || maxFollowers !== undefined
-  );
   const strictQualification = options.strictQualification !== false;
   const clientId = options.clientId ? String(options.clientId).trim() : undefined;
-
-  if (followerFilterActive) {
-    if ((minFollowers !== undefined && minFollowers < 0) || (maxFollowers !== undefined && maxFollowers < 0)) {
-      throw new Error('Instagram follower range bounds cannot be negative.');
-    }
-    if (minFollowers !== undefined && maxFollowers !== undefined && minFollowers > maxFollowers) {
-      throw new Error('Minimum followers cannot be greater than maximum followers.');
-    }
-  }
 
   const dbClient = options.dbClient;
   if (dbClient) {
@@ -1559,10 +1484,7 @@ export async function scanOrphanedWorkspaceLeads(
     for (const row of orphanedRows) {
       const normalized = normalizeLeadRecord(row, { workspaceId });
       const validation = validateLeadForPersistence(row, {
-        strictQualification,
-        followerFilterActive,
-        minFollowers,
-        maxFollowers
+        strictQualification
       });
 
       const uKey = canonicalProfileUrlKey(row.profile_url);
@@ -1592,7 +1514,6 @@ export async function scanOrphanedWorkspaceLeads(
         businessWebsite: normalized.businessWebsite,
         instagramUsername: normalized.instagramUsername,
         instagramProfileUrl: normalized.instagramProfileUrl,
-        instagramFollowers: normalized.instagramFollowers ?? null,
         createdAt: row.created_at || normalized.createdAt,
         qualified: validation.valid,
         duplicateInTargetClient: duplicateInTarget,
@@ -1640,10 +1561,7 @@ export async function scanOrphanedWorkspaceLeads(
 
     for (const row of orphanedRows) {
       const validation = validateLeadForPersistence(row, {
-        strictQualification,
-        followerFilterActive,
-        minFollowers,
-        maxFollowers
+        strictQualification
       });
       const uKey = canonicalProfileUrlKey(row.profileUrl);
       const dKey = normalizeWebsiteDomainKey(row.businessWebsite);
@@ -1670,7 +1588,6 @@ export async function scanOrphanedWorkspaceLeads(
         businessWebsite: row.businessWebsite,
         instagramUsername: row.instagramUsername,
         instagramProfileUrl: row.instagramProfileUrl,
-        instagramFollowers: row.instagramFollowers ?? null,
         createdAt: row.createdAt,
         qualified: validation.valid,
         duplicateInTargetClient: duplicateInTarget,
@@ -1720,11 +1637,6 @@ export async function recoverOrphanedWorkspaceLeads(
   options: RecoverOrphanedLeadsOptions
 ): Promise<RecoverOrphanedLeadsResult> {
   const clientId = String(options.clientId || '').trim();
-  const minFollowers = parseOptionalBound(options.minInstagramFollowers);
-  const maxFollowers = parseOptionalBound(options.maxInstagramFollowers);
-  const followerFilterActive = Boolean(
-    options.followerFilterActive || minFollowers !== undefined || maxFollowers !== undefined
-  );
   const strictQualification = options.strictQualification !== false;
 
   if (!clientId) {
@@ -1752,15 +1664,6 @@ export async function recoverOrphanedWorkspaceLeads(
       persistenceMessage: 'Target clientId is required for lead recovery.',
       error: 'Target clientId is required for lead recovery.'
     };
-  }
-
-  if (followerFilterActive) {
-    if ((minFollowers !== undefined && minFollowers < 0) || (maxFollowers !== undefined && maxFollowers < 0)) {
-      throw new Error('Instagram follower range bounds cannot be negative.');
-    }
-    if (minFollowers !== undefined && maxFollowers !== undefined && minFollowers > maxFollowers) {
-      throw new Error('Minimum followers cannot be greater than maximum followers.');
-    }
   }
 
   const dbClient = options.dbClient;
@@ -1884,10 +1787,7 @@ export async function recoverOrphanedWorkspaceLeads(
     for (const row of targetOrphans) {
       const leadName = String(row.company_name || row.full_name || 'Unknown').trim();
       const validation = validateLeadForPersistence(row, {
-        strictQualification,
-        followerFilterActive,
-        minFollowers,
-        maxFollowers
+        strictQualification
       });
 
       if (!validation.valid) {
@@ -2073,10 +1973,7 @@ export async function recoverOrphanedWorkspaceLeads(
 
     for (const row of targets) {
       const validation = validateLeadForPersistence(row, {
-        strictQualification,
-        followerFilterActive,
-        minFollowers,
-        maxFollowers
+        strictQualification
       });
       if (!validation.valid) {
         rejectedDetails.push({

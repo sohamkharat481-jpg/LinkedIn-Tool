@@ -13,10 +13,10 @@ import {
   PerLeadEnrichmentDiagnostic,
   PipelineStageTrace
 } from '../types';
-import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, Tag, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp, Instagram, ExternalLink, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Search, Sparkles, Filter, CheckCircle2, Loader2, AlertTriangle, ArrowRight, ShieldCheck, XCircle, Settings, Link, User, Globe, Building2, FileSpreadsheet, BarChart3, Check, ChevronDown, ChevronUp, Instagram, ExternalLink } from 'lucide-react';
 import { apiUrl, authenticatedFetch } from '../services/apiClient';
 import type { LeadPersistenceStatus } from '../services/supabaseDataService';
-import { extractInstagramUsername, computeFollowerFilteringDecision } from '../services/deduplication';
+import { extractInstagramUsername } from '../services/deduplication';
 
 interface LeadFinderViewProps {
   clients: Client[];
@@ -54,8 +54,6 @@ interface LeadFinderViewProps {
       radiusMeters?: number;
       maxResults?: number;
       enrichContacts?: boolean;
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
     },
     targetClient: Client
   ) => Promise<{
@@ -89,8 +87,6 @@ interface LeadFinderViewProps {
       city?: string;
       companyName?: string;
       companySize?: string[];
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
       maxLeads: number;
       keywords?: string;
     },
@@ -171,9 +167,6 @@ const EXCLUSION_REASON_LABELS: Record<string, string> = {
   missingWebsite: 'Missing mandatory official website',
   invalidWebsite: 'Invalid or inaccessible official website',
   instagramNotFound: 'No official Instagram profile discovered',
-  instagramFollowersUnavailable: 'FOLLOWER_COUNT_UNAVAILABLE — Follower count unavailable',
-  instagramFollowersBelowMin: 'Follower count below minimum threshold',
-  instagramFollowersAboveMax: 'Follower count exceeds maximum threshold',
   duplicate: 'Duplicate business or lead record',
   otherErrors: 'Enrichment or record validation error'
 };
@@ -207,8 +200,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [unifiedCity, setUnifiedCity] = useState('');
   const [unifiedCompanyName, setUnifiedCompanyName] = useState('');
   const [unifiedCompanySize, setUnifiedCompanySize] = useState<CompanySizeRange[]>([]);
-  const [unifiedMinFollowers, setUnifiedMinFollowers] = useState<string | number>('');
-  const [unifiedMaxFollowers, setUnifiedMaxFollowers] = useState<string | number>('');
   const [unifiedMaxLeads, setUnifiedMaxLeads] = useState<number>(20);
 
   // Business Discovery (SalesPilot Maps) Mode state
@@ -220,8 +211,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [bizRadiusMeters, setBizRadiusMeters] = useState<string>('5000');
   const [bizMaxResults, setBizMaxResults] = useState<number>(20);
   const [bizEnrichContacts, setBizEnrichContacts] = useState<boolean>(true);
-  const [bizMinFollowers, setBizMinFollowers] = useState<string | number>('');
-  const [bizMaxFollowers, setBizMaxFollowers] = useState<string | number>('');
 
   // LinkedIn Profile Mode state
   const [clientProfileUrl, setClientProfileUrl] = useState('');
@@ -247,8 +236,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [country, setCountry] = useState('United States');
   const [city, setCity] = useState('');
   const [companyName, setCompanyName] = useState('');
-  const [minFollowers, setMinFollowers] = useState<string | number>('');
-  const [maxFollowers, setMaxFollowers] = useState<string | number>('');
 
   const [seniority, setSeniority] = useState<SeniorityLevel[]>(['Director', 'VP', 'C-Level']);
   const [companySize, setCompanySize] = useState<CompanySizeRange[]>(['11-50', '51-200']);
@@ -283,8 +270,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [showDeveloperDiagnostics, setShowDeveloperDiagnostics] = useState(false);
   const [showInstagramVerification, setShowInstagramVerification] = useState(true);
-  const [igFollowerSortOrder, setIgFollowerSortOrder] = useState<'desc' | 'asc'>('desc');
-  const [igDecisionFilter, setIgDecisionFilter] = useState<'ALL' | 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable'>('ALL');
 
   // Tag helper functions
   const handleAddJobTitle = (titleToAdd: string) => {
@@ -398,19 +383,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       setIndustryInput('');
     }
 
-    const manualMin = minFollowers !== '' ? Number(minFollowers) : undefined;
-    const manualMax = maxFollowers !== '' ? Number(maxFollowers) : undefined;
-    if (!overrideFilters) {
-      if ((manualMin !== undefined && manualMin < 0) || (manualMax !== undefined && manualMax < 0)) {
-        setSearchError('Minimum and maximum followers must be non-negative numbers.');
-        return;
-      }
-      if (manualMin !== undefined && manualMax !== undefined && manualMin > manualMax) {
-        setSearchError('Minimum followers cannot be greater than maximum followers.');
-        return;
-      }
-    }
-
     setIsSearching(true);
     setSearchError(null);
     setSearchResultSummary(null);
@@ -422,8 +394,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
         country,
         city: city.trim() || undefined,
         companyName: companyName.trim() || undefined,
-        minInstagramFollowers: manualMin,
-        maxInstagramFollowers: manualMax,
         seniority,
         companySize,
         maxLeads: Math.min(Math.max(maxLeads, 1), 500)
@@ -488,17 +458,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       return;
     }
 
-    const minVal = bizMinFollowers !== '' ? Number(bizMinFollowers) : undefined;
-    const maxVal = bizMaxFollowers !== '' ? Number(bizMaxFollowers) : undefined;
-    if ((minVal !== undefined && minVal < 0) || (maxVal !== undefined && maxVal < 0)) {
-      setSearchError('Minimum and maximum followers must be non-negative numbers.');
-      return;
-    }
-    if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
-      setSearchError('Minimum followers cannot be greater than maximum followers.');
-      return;
-    }
-
     setIsSearching(true);
     setSearchError(null);
     setSearchResultSummary(null);
@@ -511,15 +470,13 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       city: bizCity.trim() || undefined,
       radiusMeters: bizRadiusMeters.trim() ? Number(bizRadiusMeters) : undefined,
       maxResults: Math.min(Math.max(Number(bizMaxResults) || 20, 1), 50),
-      enrichContacts: bizEnrichContacts,
-      minInstagramFollowers: minVal,
-      maxInstagramFollowers: maxVal
+      enrichContacts: bizEnrichContacts
     };
 
     try {
       setProgressState({ step: 1, message: 'Discovering businesses across batches...' });
       await new Promise((r) => setTimeout(r, 180));
-      setProgressState({ step: 2, message: 'Enriching contacts & verifying Instagram followers via Meta Graph API v26.0...' });
+      setProgressState({ step: 2, message: 'Enriching contacts & discovering public Instagram profiles...' });
 
       let summary;
       if (onExecuteBusinessSearch) {
@@ -584,22 +541,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
       return;
     }
 
-    const minF = unifiedMinFollowers !== '' ? Number(unifiedMinFollowers) : undefined;
-    const maxF = unifiedMaxFollowers !== '' ? Number(unifiedMaxFollowers) : undefined;
-
-    if (minF !== undefined && minF < 0) {
-      setSearchError('Minimum followers cannot be negative.');
-      return;
-    }
-    if (maxF !== undefined && maxF < 0) {
-      setSearchError('Maximum followers cannot be negative.');
-      return;
-    }
-    if (minF !== undefined && maxF !== undefined && minF > maxF) {
-      setSearchError(`Minimum followers (${minF.toLocaleString()}) cannot be greater than maximum followers (${maxF.toLocaleString()}).`);
-      return;
-    }
-
     setIsSearching(true);
     setSearchError(null);
     setSearchResultSummary(null);
@@ -616,8 +557,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           city: unifiedCity.trim() || undefined,
           companyName: unifiedCompanyName.trim() || undefined,
           companySize: unifiedCompanySize.length > 0 ? unifiedCompanySize : undefined,
-          minInstagramFollowers: minF,
-          maxInstagramFollowers: maxF,
           maxLeads: unifiedMaxLeads
         }, activeClient);
 
@@ -653,8 +592,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           country: unifiedCountry.trim(),
           city: unifiedCity.trim() || undefined,
           companyName: unifiedCompanyName.trim() || undefined,
-          minInstagramFollowers: minF,
-          maxInstagramFollowers: maxF,
           seniority: [],
           companySize: unifiedCompanySize,
           maxLeads: unifiedMaxLeads
@@ -977,63 +914,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             </div>
           </div>
 
-          {/* Instagram Follower Filter Card */}
-          <div className="bg-gradient-to-r from-pink-50/70 via-purple-50/70 to-indigo-50/70 border border-pink-200 p-4 rounded-2xl space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider flex items-center gap-1">
-                  <Instagram className="w-3 h-3" /> Meta Graph API v26.0
-                </span>
-                <span className="text-[11px] text-gray-700 font-medium">
-                  Verified Instagram Follower Range Filter (Inclusive)
-                </span>
-              </div>
-              {(unifiedMinFollowers !== '' || unifiedMaxFollowers !== '') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUnifiedMinFollowers('');
-                    setUnifiedMaxFollowers('');
-                  }}
-                  className="text-[11px] text-pink-700 hover:text-pink-900 underline font-medium cursor-pointer"
-                >
-                  Clear filter
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-                  Minimum Followers
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="e.g. 1000"
-                  value={unifiedMinFollowers}
-                  onChange={(e) => setUnifiedMinFollowers(e.target.value)}
-                  className="w-full text-xs border border-pink-200 bg-white rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-                  Maximum Followers
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="e.g. 50000"
-                  value={unifiedMaxFollowers}
-                  onChange={(e) => setUnifiedMaxFollowers(e.target.value)}
-                  className="w-full text-xs border border-pink-200 bg-white rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                />
-              </div>
-            </div>
-            <p className="text-[10px] text-gray-500">
-              When configured, only prospects with verified Instagram business profiles and follower counts within range are approved.
-            </p>
-          </div>
-
           {/* Verification Pipeline Standards */}
           <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-2">
             <div className="flex items-center gap-2 text-slate-900 font-bold text-xs uppercase tracking-wider">
@@ -1241,57 +1121,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-emerald-100 font-semibold text-gray-800">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>Official Website — Required</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Instagram Audience Size Filter Card */}
-          <div className="bg-gradient-to-r from-pink-50/70 to-purple-50/70 border border-pink-200 p-4 rounded-2xl space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
-                  Instagram Audience Size
-                </span>
-                <span className="text-[11px] text-gray-600">
-                  Filter discovered business leads by verified Instagram follower range (Optional).
-                </span>
-              </div>
-              {(bizMinFollowers !== '' || bizMaxFollowers !== '') && (
-                <button
-                  type="button"
-                  onClick={() => { setBizMinFollowers(''); setBizMaxFollowers(''); }}
-                  className="text-[11px] font-semibold text-pink-700 hover:text-pink-900 cursor-pointer"
-                >
-                  Clear Filters
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
-                  Minimum Followers
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  placeholder="e.g. 500"
-                  value={bizMinFollowers}
-                  onChange={(e) => setBizMinFollowers(e.target.value)}
-                  className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
-                  Maximum Followers
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  placeholder="e.g. 20000"
-                  value={bizMaxFollowers}
-                  onChange={(e) => setBizMaxFollowers(e.target.value)}
-                  className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                />
               </div>
             </div>
           </div>
@@ -1625,70 +1454,18 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             </div>
           </div>
 
-          {/* Section 2b: Company Name & Instagram Audience Size Filter Card */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-gray-100">
-            <div>
-              <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
-                Company Name (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Acme Corp, TechStart"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              />
-            </div>
-
-            <div className="md:col-span-2 bg-gradient-to-r from-pink-50/60 to-purple-50/60 border border-pink-200/80 p-4 rounded-2xl space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-extrabold bg-pink-600 text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
-                    Instagram Audience Size
-                  </span>
-                  <span className="text-[11px] text-gray-600">
-                    Filter discovered business leads by verified Instagram follower range.
-                  </span>
-                </div>
-                {(minFollowers !== '' || maxFollowers !== '') && (
-                  <button
-                    type="button"
-                    onClick={() => { setMinFollowers(''); setMaxFollowers(''); }}
-                    className="text-[11px] font-semibold text-pink-700 hover:text-pink-900 cursor-pointer"
-                  >
-                    Clear Range
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
-                    Minimum Followers
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="e.g. 500"
-                    value={minFollowers}
-                    onChange={(e) => setMinFollowers(e.target.value)}
-                    className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-gray-700 uppercase tracking-wider mb-1">
-                    Maximum Followers
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="e.g. 20000"
-                    value={maxFollowers}
-                    onChange={(e) => setMaxFollowers(e.target.value)}
-                    className="w-full text-xs border border-gray-300 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/20 focus:border-pink-500"
-                  />
-                </div>
-              </div>
-            </div>
+          {/* Section 2b: Company Name */}
+          <div className="pt-4 border-t border-gray-100">
+            <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+              Company Name (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Acme Corp, TechStart"
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+              className="w-full md:max-w-md text-xs border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            />
           </div>
 
           {/* Section 3: Seniority & Company Size */}
@@ -1842,8 +1619,8 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               {[
                 'Discovering businesses across search batches...',
                 'Enriching websites & extracting mandatory email/phone...',
-                'Verifying Instagram counts via Meta Graph API v26.0...',
-                'Applying inclusive follower range & qualification gate...',
+                'Discovering public Instagram profiles from websites & Wikidata...',
+                'Applying contact qualification & deduplication gate...',
                 'Saving qualified leads & verifying CRM persistence...'
               ].map((msg, idx) => {
                 const stepNum = idx + 1;
@@ -1884,23 +1661,15 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
           : 0;
 
         const summaryReport = searchResultSummary.searchReport;
-        const followerRetrievalFailed = Boolean(
-          summaryReport?.followerFilterActive &&
-            (summaryReport.followerApiStatus === 'AUTH_FAILED' ||
-              summaryReport.followerApiStatus === 'PERMISSION_FAILED' ||
-              summaryReport.followerApiStatus === 'RATE_LIMITED' ||
-              summaryReport.followerApiStatus === 'NOT_CONFIGURED' ||
-              summaryReport.followerApiStatus === 'UNAVAILABLE' ||
-              (summaryReport.instagramProfileFound > 0 && summaryReport.followerCountRetrieved === 0) ||
-              ((summaryReport.followerApiAuthFailures ?? 0) > 0 && summaryReport.followerCountRetrieved === 0))
-        );
 
         const dbFailuresCount = searchResultSummary.dbInsertFailures ?? 0;
         const persistenceFailed = searchResultSummary.persistenceStatus === 'failed';
         const persistencePartial = searchResultSummary.persistenceStatus === 'partial' || (dbFailuresCount > 0 && !persistenceFailed);
         const businessesDiscoveredCount = summaryReport?.candidatesDiscovered ?? searchResultSummary.candidatesFound ?? 0;
         const businessesEnrichedCount = summaryReport?.successfullyEnriched ?? 0;
-        const igFollowersVerifiedCount = summaryReport?.followerCountRetrieved ?? 0;
+        const igProfilesFoundCount =
+          summaryReport?.instagramProfileFound ??
+          leads.filter((l) => Boolean(l.instagramUsername || l.instagramProfileUrl)).length;
         const qualifiedPipelineCount =
           searchResultSummary.qualifiedCandidatesCount ??
           summaryReport?.finalQualifyingLeads ??
@@ -1921,7 +1690,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             className={`rounded-2xl p-6 space-y-4 border ${
               persistenceFailed
                 ? 'bg-rose-50 border-rose-300'
-                : followerRetrievalFailed || persistencePartial
+                : persistencePartial
                 ? 'bg-amber-50 border-amber-300'
                 : 'bg-emerald-50 border-emerald-200'
             }`}
@@ -1929,7 +1698,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             <div className="flex items-start gap-3">
               {persistenceFailed ? (
                 <XCircle className="w-7 h-7 text-rose-600 shrink-0 mt-0.5" />
-              ) : followerRetrievalFailed || persistencePartial ? (
+              ) : persistencePartial ? (
                 <AlertTriangle className="w-7 h-7 text-amber-600 shrink-0 mt-0.5" />
               ) : (
                 <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
@@ -1939,7 +1708,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   className={`text-lg font-bold ${
                     persistenceFailed
                       ? 'text-rose-950'
-                      : followerRetrievalFailed || persistencePartial
+                      : persistencePartial
                       ? 'text-amber-950'
                       : 'text-emerald-900'
                   }`}
@@ -1948,21 +1717,13 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                     ? `CRM Save Failed — ${dbFailuresCount} qualified lead(s) could not be saved`
                     : persistencePartial
                     ? `Partial CRM Save — ${leadsSavedCount} verified in DB, ${dbFailuresCount} failed`
-                    : followerRetrievalFailed
-                    ? `Follower Filtering Blocked — Follower Retrieval Failed (${leadsSavedCount} saved)`
                     : `Search completed — ${leadsSavedCount} qualified lead(s) verified & saved to CRM.`}
                 </h3>
-                {followerRetrievalFailed && (
-                  <p className="text-xs font-semibold text-rose-800 mt-1">
-                    {summaryReport?.followerApiFailureMessage ||
-                      'Authorized Instagram follower retrieval failed or returned unavailable counts, so follower range filtering could not match discovered profiles.'}
-                  </p>
-                )}
                 <p
                   className={`text-xs mt-0.5 ${
                     persistenceFailed
                       ? 'text-rose-900 font-semibold'
-                      : followerRetrievalFailed || persistencePartial
+                      : persistencePartial
                       ? 'text-amber-900'
                       : searchResultSummary.persistenceStatus === 'confirmed'
                       ? 'text-emerald-700'
@@ -1992,7 +1753,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
               className={`grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center bg-white/85 p-3 rounded-xl border ${
                 persistenceFailed
                   ? 'border-rose-200'
-                  : followerRetrievalFailed || persistencePartial
+                  : persistencePartial
                   ? 'border-amber-200'
                   : 'border-emerald-100'
               }`}
@@ -2006,8 +1767,8 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 <p className="text-base font-bold text-blue-700">{businessesEnrichedCount}</p>
               </div>
               <div className="p-2 rounded-lg bg-purple-50/70 border border-purple-200">
-                <p className="text-[10px] text-purple-700 font-semibold uppercase">Instagram Followers Verified</p>
-                <p className="text-base font-bold text-purple-700">{igFollowersVerifiedCount}</p>
+                <p className="text-[10px] text-purple-700 font-semibold uppercase">Instagram Profiles Found</p>
+                <p className="text-base font-bold text-purple-700">{igProfilesFoundCount}</p>
               </div>
               <div className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-200">
                 <p className="text-[10px] text-indigo-700 font-semibold uppercase">Qualified Candidates</p>
@@ -2047,32 +1808,16 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             {searchResultSummary.searchReport && (() => {
               const report = searchResultSummary.searchReport;
               return (
-                <div
-                  className={`bg-white/95 rounded-xl p-4 border space-y-3 ${
-                    followerRetrievalFailed ? 'border-amber-200' : 'border-emerald-200/80'
-                  }`}
-                >
+                <div className="bg-white/95 rounded-xl p-4 border border-emerald-200/80 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-gray-100 pb-2">
                     <div className="flex items-center gap-2">
-                      <BarChart3
-                        className={`w-4 h-4 ${
-                          followerRetrievalFailed ? 'text-amber-600' : 'text-emerald-600'
-                        }`}
-                      />
+                      <BarChart3 className="w-4 h-4 text-emerald-600" />
                       <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
                         Enrichment & Filtering Report
                       </span>
                     </div>
-                    <span
-                      className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                        followerRetrievalFailed
-                          ? 'text-rose-800 bg-rose-50 border-rose-200'
-                          : 'text-emerald-800 bg-emerald-50 border-emerald-200'
-                      }`}
-                    >
-                      {followerRetrievalFailed
-                        ? `Follower Retrieval Failed (${report.followerApiStatus || 'UNAVAILABLE'})`
-                        : 'Discovery Pipeline Status'}
+                    <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full border text-emerald-800 bg-emerald-50 border-emerald-200">
+                      Discovery Pipeline Status
                     </span>
                   </div>
 
@@ -2093,14 +1838,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       <p className="text-[10px] uppercase font-bold text-purple-800">Instagram Profile Found</p>
                       <p className="text-sm font-extrabold text-purple-700 mt-0.5">{report.instagramProfileFound}</p>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-pink-50/70 border border-pink-200">
-                      <p className="text-[10px] uppercase font-bold text-pink-800">Follower Count Retrieved</p>
-                      <p className="text-sm font-extrabold text-pink-700 mt-0.5">{report.followerCountRetrieved}</p>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200">
-                      <p className="text-[10px] uppercase font-bold text-amber-800">Excluded by Follower Range</p>
-                      <p className="text-sm font-extrabold text-amber-700 mt-0.5">{report.excludedByFollowerRange}</p>
-                    </div>
                     <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200">
                       <p className="text-[10px] uppercase font-bold text-rose-800">Missing Email</p>
                       <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingEmail}</p>
@@ -2114,173 +1851,32 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       <p className="text-sm font-extrabold text-rose-700 mt-0.5">{report.missingWebsite}</p>
                     </div>
                   </div>
-
-                  {(report.followerFilterActive || report.instagramProfileFound > 0) && (() => {
-                    const breakdown = searchResultSummary.exclusionBreakdown;
-                    const withinRange = report.instagramFollowersWithinRange ?? report.followerCountRetrieved;
-                    const belowMin = report.instagramFollowersBelowMin ?? breakdown?.instagramFollowersBelowMin ?? 0;
-                    const aboveMax = report.instagramFollowersAboveMax ?? breakdown?.instagramFollowersAboveMax ?? 0;
-                    const unavailableCount = report.followerFilterActive
-                      ? (report.instagramFollowersExcludedUnavailable ?? breakdown?.instagramFollowersUnavailable ?? report.instagramFollowersUnavailable ?? 0)
-                      : (report.instagramFollowersUnavailable ?? 0);
-                    const totalUnavailableProfiles = report.instagramFollowersUnavailable ?? unavailableCount;
-                    const apiAttempted = report.followerApiRequestsAttempted ?? 0;
-                    const authFailures = report.followerApiAuthFailures ?? 0;
-                    const permissionFailures = report.followerApiPermissionFailures ?? 0;
-                    const unavailableProfiles = report.followerApiUnavailableProfiles ?? 0;
-                    const rateLimits = report.followerApiRateLimits ?? 0;
-                    const rangeLabel = report.followerFilterActive
-                      ? `${report.followerRangeMin !== undefined ? report.followerRangeMin.toLocaleString() : '0'} – ${report.followerRangeMax !== undefined ? report.followerRangeMax.toLocaleString() : '∞'}`
-                      : 'Filter Disabled';
-
-                    return (
-                      <div className="pt-3 border-t border-gray-100 space-y-2.5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                          <span className="text-[11px] font-bold text-purple-900 uppercase tracking-wider">
-                            Instagram Follower Range Breakdown
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11px] font-semibold text-purple-800 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
-                              Requested Range: {rangeLabel}
-                            </span>
-                            {report.followerApiStatus && (
-                              <span
-                                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                                  report.followerApiStatus === 'OK'
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : report.followerApiStatus === 'PARTIAL'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-rose-50 text-rose-800 border-rose-200'
-                                }`}
-                              >
-                                API Status: {report.followerApiStatus}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-center text-xs">
-                          <div className="p-2 rounded-lg bg-purple-50/60 border border-purple-200">
-                            <p className="text-[10px] uppercase font-bold text-purple-800">Profiles Discovered</p>
-                            <p className="text-sm font-extrabold text-purple-700 mt-0.5">{report.instagramProfileFound}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-indigo-50/60 border border-indigo-200">
-                            <p className="text-[10px] uppercase font-bold text-indigo-800">API Requests Attempted</p>
-                            <p className="text-sm font-extrabold text-indigo-700 mt-0.5">{apiAttempted}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-pink-50/60 border border-pink-200">
-                            <p className="text-[10px] uppercase font-bold text-pink-800">API Success / Counts</p>
-                            <p className="text-sm font-extrabold text-pink-700 mt-0.5">{report.followerCountRetrieved}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-rose-50/60 border border-rose-200">
-                            <p className="text-[10px] uppercase font-bold text-rose-800">Auth Failures</p>
-                            <p className="text-sm font-extrabold text-rose-700 mt-0.5">{authFailures}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-orange-50/60 border border-orange-200">
-                            <p className="text-[10px] uppercase font-bold text-orange-800">Permission Errors</p>
-                            <p className="text-sm font-extrabold text-orange-700 mt-0.5">{permissionFailures}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-slate-100 border border-slate-300">
-                            <p className="text-[10px] uppercase font-bold text-slate-700">Unavailable Profiles</p>
-                            <p className="text-sm font-extrabold text-slate-800 mt-0.5">{unavailableProfiles}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-yellow-50/70 border border-yellow-200">
-                            <p className="text-[10px] uppercase font-bold text-yellow-800">Rate Limits</p>
-                            <p className="text-sm font-extrabold text-yellow-700 mt-0.5">{rateLimits}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-200">
-                            <p className="text-[10px] uppercase font-bold text-emerald-800">Within Range</p>
-                            <p className="text-sm font-extrabold text-emerald-700 mt-0.5">{withinRange}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-amber-50/60 border border-amber-200">
-                            <p className="text-[10px] uppercase font-bold text-amber-800">Below Range</p>
-                            <p className="text-sm font-extrabold text-amber-700 mt-0.5">{belowMin}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-amber-50/60 border border-amber-200">
-                            <p className="text-[10px] uppercase font-bold text-amber-800">Above Range</p>
-                            <p className="text-sm font-extrabold text-amber-700 mt-0.5">{aboveMax}</p>
-                          </div>
-                          <div className="p-2 rounded-lg bg-slate-100 border border-slate-300">
-                            <p className="text-[10px] uppercase font-bold text-slate-700">Excluded Unavailable</p>
-                            <p className="text-sm font-extrabold text-slate-800 mt-0.5">{unavailableCount}</p>
-                          </div>
-                        </div>
-                        {report.followerApiFailureMessage && (
-                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
-                            <span className="font-bold">Follower Retrieval Diagnostic: </span>
-                            {report.followerApiFailureMessage}
-                          </div>
-                        )}
-                        {report.followerFilterActive && totalUnavailableProfiles > unavailableCount && (
-                          <p className="text-[11px] text-slate-600">
-                            Note: {totalUnavailableProfiles} discovered Instagram profile{totalUnavailableProfiles === 1 ? '' : 's'} had unavailable follower counts ({unavailableCount} reached follower validation; {totalUnavailableProfiles - unavailableCount} were already excluded for missing mandatory email, phone, or website).
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()}
                 </div>
               );
             })()}
 
-            {/* 2. Instagram Follower Verification */}
+            {/* 2. Public Instagram Profile Discovery */}
             {(() => {
               const perLead = searchResultSummary.perLeadDiagnostics || [];
               const discoveredIgProfiles = perLead.filter((row) => {
                 const hasHandle = Boolean(row.instagramUsername && row.instagramUsername.trim());
                 const hasUrl = Boolean(row.instagramProfileUrl && row.instagramProfileUrl.trim());
                 const statusFound = row.instagramDiscoveryStatus === 'PROFILE_FOUND';
-                const hasCount = row.followerCount !== undefined && row.followerCount !== null;
-                return hasHandle || hasUrl || statusFound || hasCount;
+                return hasHandle || hasUrl || statusFound;
               });
 
-              if (
-                discoveredIgProfiles.length === 0 &&
-                !searchResultSummary.searchReport?.followerFilterActive &&
-                !(searchResultSummary.searchReport?.instagramProfileFound && searchResultSummary.searchReport.instagramProfileFound > 0)
-              ) {
+              if (discoveredIgProfiles.length === 0) {
                 return null;
               }
-
-              const rangeMin = searchResultSummary.searchReport?.followerRangeMin;
-              const rangeMax = searchResultSummary.searchReport?.followerRangeMax;
-              const isFilterActive = Boolean(searchResultSummary.searchReport?.followerFilterActive);
-              const rangeLabel = isFilterActive
-                ? `${rangeMin !== undefined ? rangeMin.toLocaleString() : '0'} – ${rangeMax !== undefined ? rangeMax.toLocaleString() : '∞'}`
-                : 'Filter Disabled (Unrestricted)';
 
               const processedProfiles = discoveredIgProfiles.map((row) => {
                 const username = row.instagramUsername || extractInstagramUsername(undefined, row.instagramProfileUrl);
                 const profileUrl = row.instagramProfileUrl || (username ? `https://www.instagram.com/${username}/` : undefined);
-                const decision =
-                  row.followerFilteringDecision ||
-                  computeFollowerFilteringDecision(row.followerCount, isFilterActive, rangeMin, rangeMax);
                 return {
                   ...row,
                   username,
-                  profileUrl,
-                  decision
+                  profileUrl
                 };
-              });
-
-              const withinCount = processedProfiles.filter((p) => p.decision === 'Within Range').length;
-              const aboveCount = processedProfiles.filter((p) => p.decision === 'Above Range').length;
-              const belowCount = processedProfiles.filter((p) => p.decision === 'Below Range').length;
-              const unavailCount = processedProfiles.filter((p) => p.decision === 'Unavailable').length;
-
-              const filteredProfiles = processedProfiles.filter((p) => {
-                if (igDecisionFilter === 'ALL') return true;
-                return p.decision === igDecisionFilter;
-              });
-
-              const sortedProfiles = [...filteredProfiles].sort((a, b) => {
-                const aCount = a.followerCount;
-                const bCount = b.followerCount;
-                if (aCount !== undefined && bCount !== undefined) {
-                  return igFollowerSortOrder === 'asc' ? aCount - bCount : bCount - aCount;
-                }
-                if (aCount !== undefined) return -1;
-                if (bCount !== undefined) return 1;
-                return (a.businessName || '').localeCompare(b.businessName || '');
               });
 
               return (
@@ -2299,301 +1895,149 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
-                            Instagram Follower Verification
+                            Public Instagram Profile Discovery
                           </span>
                           <span className="text-[11px] font-bold text-purple-800 bg-purple-100/80 px-2.5 py-0.5 rounded-full border border-purple-200">
                             {discoveredIgProfiles.length} Discovered Profile{discoveredIgProfiles.length === 1 ? '' : 's'}
                           </span>
                         </div>
                         <p className="text-[11px] text-gray-600 mt-0.5">
-                          Verified Meta Graph API follower counts, requested range ({rangeLabel}), and filtering decisions per candidate.
+                          Instagram IDs and canonical profile URLs extracted from public websites, OpenGraph/JSON-LD metadata, and Wikidata.
                         </p>
                       </div>
                     </button>
 
-                    <div className="flex items-center gap-2 self-end sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => setIgFollowerSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-purple-200 bg-white hover:bg-purple-50 text-purple-800 transition-colors cursor-pointer shadow-2xs"
-                        title="Toggle follower count sorting order"
-                      >
-                        {igFollowerSortOrder === 'desc' ? (
-                          <>
-                            <ArrowDown className="w-3.5 h-3.5 text-purple-600" />
-                            <span>Followers: High → Low</span>
-                          </>
-                        ) : (
-                          <>
-                            <ArrowUp className="w-3.5 h-3.5 text-purple-600" />
-                            <span>Followers: Low → High</span>
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowInstagramVerification((prev) => !prev)}
-                        className="p-1.5 rounded-lg text-gray-500 hover:text-gray-700 hover:bg-purple-100/50 transition-colors cursor-pointer"
-                        aria-label="Toggle Instagram Follower Verification section"
-                      >
-                        {showInstagramVerification ? (
-                          <ChevronUp className="w-4 h-4" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowInstagramVerification((prev) => !prev)}
+                      className="p-1.5 rounded-lg text-gray-500 hover:text-gray-700 hover:bg-purple-100/50 transition-colors cursor-pointer self-end sm:self-center"
+                      aria-label="Toggle Public Instagram Profile Discovery section"
+                    >
+                      {showInstagramVerification ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
                   </div>
 
                   {showInstagramVerification && (
                     <div className="p-4 space-y-3.5">
-                      {/* Filter Pills & Summary Breakdown */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <span className="text-[11px] font-bold text-gray-600 mr-1">Decision Filter:</span>
-                          <button
-                            type="button"
-                            onClick={() => setIgDecisionFilter('ALL')}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                              igDecisionFilter === 'ALL'
-                                ? 'bg-purple-700 text-white border-purple-700 shadow-2xs'
-                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                            }`}
-                          >
-                            All ({processedProfiles.length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIgDecisionFilter('Within Range')}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                              igDecisionFilter === 'Within Range'
-                                ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
-                                : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                            }`}
-                          >
-                            Within Range ({withinCount})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIgDecisionFilter('Above Range')}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                              igDecisionFilter === 'Above Range'
-                                ? 'bg-purple-700 text-white border-purple-700 shadow-2xs'
-                                : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
-                            }`}
-                          >
-                            Above Range ({aboveCount})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIgDecisionFilter('Below Range')}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                              igDecisionFilter === 'Below Range'
-                                ? 'bg-amber-700 text-white border-amber-700 shadow-2xs'
-                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                            }`}
-                          >
-                            Below Range ({belowCount})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIgDecisionFilter('Unavailable')}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
-                              igDecisionFilter === 'Unavailable'
-                                ? 'bg-slate-700 text-white border-slate-700 shadow-2xs'
-                                : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
-                            }`}
-                          >
-                            Unavailable ({unavailCount})
-                          </button>
-                        </div>
+                      <div className="overflow-x-auto border border-purple-200/80 rounded-xl">
+                        <table className="min-w-full text-[11px] text-left">
+                          <thead className="bg-purple-50/80 text-purple-950 font-bold uppercase text-[10px] tracking-wider border-b border-purple-200">
+                            <tr>
+                              <th className="px-3 py-2.5">Business Name</th>
+                              <th className="px-3 py-2.5">Instagram ID</th>
+                              <th className="px-3 py-2.5">Instagram Profile URL</th>
+                              <th className="px-3 py-2.5">Source URL</th>
+                              <th className="px-3 py-2.5">Discovery Status</th>
+                              <th className="px-3 py-2.5">Qualification</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-purple-100/70 bg-white">
+                            {processedProfiles.map((row, idx) => {
+                              const profileUrl = row.profileUrl;
+                              const username = row.username;
 
-                        <div className="text-[11px] font-semibold text-gray-500">
-                          Requested Range: <span className="font-bold text-purple-900">{rangeLabel}</span>
-                        </div>
-                      </div>
-
-                      {/* Discovered Profiles Table */}
-                      {sortedProfiles.length === 0 ? (
-                        <div className="p-6 text-center text-xs text-gray-500 bg-gray-50/50 rounded-xl border border-gray-200">
-                          No Instagram profiles match the selected decision filter.
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto border border-purple-200/80 rounded-xl">
-                          <table className="min-w-full text-[11px] text-left">
-                            <thead className="bg-purple-50/80 text-purple-950 font-bold uppercase text-[10px] tracking-wider border-b border-purple-200">
-                              <tr>
-                                <th className="px-3 py-2.5">Business Name</th>
-                                <th className="px-3 py-2.5">Instagram Username</th>
-                                <th
-                                  className="px-3 py-2.5 cursor-pointer hover:bg-purple-100/70 transition-colors select-none"
-                                  onClick={() => setIgFollowerSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-                                  title="Click to toggle sorting by follower count"
+                              return (
+                                <tr
+                                  key={`ig-row-${row.businessName}-${idx}`}
+                                  className="hover:bg-purple-50/30 transition-colors"
                                 >
-                                  <div className="flex items-center gap-1.5">
-                                    <span>Actual Follower Count (Meta Graph API)</span>
-                                    {igFollowerSortOrder === 'desc' ? (
-                                      <ArrowDown className="w-3 h-3 text-purple-700" />
-                                    ) : (
-                                      <ArrowUp className="w-3 h-3 text-purple-700" />
+                                  <td className="px-3 py-2.5 font-semibold text-gray-900">
+                                    <div>{row.businessName}</div>
+                                    {row.website && (
+                                      <div className="text-[10px] text-gray-400 font-mono truncate max-w-[180px]">
+                                        {row.website}
+                                      </div>
                                     )}
-                                  </div>
-                                </th>
-                                <th className="px-3 py-2.5">Requested Range</th>
-                                <th className="px-3 py-2.5">Filtering Decision</th>
-                                <th className="px-3 py-2.5">Exact Exclusion Reason</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-purple-100/70 bg-white">
-                              {sortedProfiles.map((row, idx) => {
-                                const count = row.followerCount;
-                                const isCountNumeric = typeof count === 'number' && Number.isFinite(count);
-                                const profileUrl = row.profileUrl;
-                                const username = row.username;
+                                  </td>
 
-                                return (
-                                  <tr
-                                    key={`ig-row-${row.businessName}-${idx}`}
-                                    className="hover:bg-purple-50/30 transition-colors"
-                                  >
-                                    {/* Business Name */}
-                                    <td className="px-3 py-2.5 font-semibold text-gray-900">
-                                      <div>{row.businessName}</div>
-                                      {row.website && (
-                                        <div className="text-[10px] text-gray-400 font-mono truncate max-w-[180px]">
-                                          {row.website}
-                                        </div>
-                                      )}
-                                    </td>
-
-                                    {/* Instagram Username (Clickable Link) */}
-                                    <td className="px-3 py-2.5">
-                                      {username ? (
-                                        <div className="space-y-0.5">
-                                          <a
-                                            href={profileUrl || `https://www.instagram.com/${username}/`}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-1 font-semibold text-purple-700 hover:text-purple-900 hover:underline transition-colors group"
-                                            title={`Open @${username} on Instagram (opens in new tab)`}
-                                          >
-                                            <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0 group-hover:scale-110 transition-transform" />
-                                            <span>@{username}</span>
-                                            <ExternalLink className="w-3 h-3 text-purple-400 shrink-0 group-hover:text-purple-700" />
-                                          </a>
-                                          {profileUrl && (
-                                            <div className="text-[10px] text-gray-400 font-mono truncate max-w-[170px]" title={profileUrl}>
-                                              {profileUrl}
-                                            </div>
-                                          )}
-                                        </div>
-                                      ) : profileUrl ? (
-                                        <a
-                                          href={profileUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-1 text-[11px] text-purple-700 hover:text-purple-900 hover:underline truncate max-w-[180px]"
-                                        >
-                                          <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0" />
-                                          <span>{profileUrl}</span>
-                                          <ExternalLink className="w-3 h-3 text-purple-400 shrink-0" />
-                                        </a>
-                                      ) : (
-                                        <span className="text-gray-400 italic">No handle detected</span>
-                                      )}
-                                    </td>
-
-                                    {/* Actual Follower Count Retrieved from Meta Graph API */}
-                                    <td className="px-3 py-2.5">
-                                      {isCountNumeric ? (
-                                        <div className="flex items-center gap-2">
-                                          <span className="font-mono font-bold text-gray-900 text-xs">
-                                            {count.toLocaleString()}
-                                          </span>
-                                          <span className="text-[9px] font-bold text-pink-800 bg-pink-50 px-1.5 py-0.5 rounded border border-pink-200">
-                                            Meta Graph API
-                                          </span>
-                                        </div>
-                                      ) : (
-                                        <div className="space-y-0.5">
-                                          <span className="inline-block text-[10px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-300">
-                                            FOLLOWER_COUNT_UNAVAILABLE
-                                          </span>
-                                          {row.followerFailureReason && (
-                                            <div
-                                              className="text-[10px] text-amber-700 truncate max-w-[180px]"
-                                              title={row.followerFailureReason}
-                                            >
-                                              {row.followerFailureReason}
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </td>
-
-                                    {/* Requested Follower Range */}
-                                    <td className="px-3 py-2.5 font-mono text-gray-600">
-                                      {rangeLabel}
-                                    </td>
-
-                                    {/* Filtering Decision */}
-                                    <td className="px-3 py-2.5">
-                                      <span
-                                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                                          row.decision === 'Within Range'
-                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                            : row.decision === 'Above Range'
-                                            ? 'bg-purple-50 text-purple-800 border-purple-300'
-                                            : row.decision === 'Below Range'
-                                            ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                            : row.decision === 'Unavailable'
-                                            ? 'bg-slate-100 text-slate-700 border-slate-300'
-                                            : 'bg-blue-50 text-blue-700 border-blue-200'
-                                        }`}
+                                  <td className="px-3 py-2.5">
+                                    {username ? (
+                                      <a
+                                        href={profileUrl || `https://www.instagram.com/${username}/`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-semibold text-purple-700 hover:text-purple-900 hover:underline transition-colors group"
+                                        title={`Open @${username} on Instagram`}
                                       >
-                                        {row.decision === 'Within Range' && <Check className="w-3 h-3 text-emerald-600" />}
-                                        {row.decision}
-                                      </span>
-                                    </td>
+                                        <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0 group-hover:scale-110 transition-transform" />
+                                        <span>@{username}</span>
+                                        <ExternalLink className="w-3 h-3 text-purple-400 shrink-0 group-hover:text-purple-700" />
+                                      </a>
+                                    ) : (
+                                      <span className="text-gray-400 italic">No handle detected</span>
+                                    )}
+                                  </td>
 
-                                    {/* Exact Exclusion Reason */}
-                                    <td className="px-3 py-2.5">
-                                      {row.finalQualificationStatus === 'QUALIFIED' ? (
-                                        <span className="inline-block text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                          QUALIFIED
-                                        </span>
-                                      ) : (
-                                        <span
-                                          className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${
-                                            row.exactRejectionReason === 'instagramFollowersAboveMax'
-                                              ? 'text-purple-900 bg-purple-50/80 border-purple-200'
-                                              : row.exactRejectionReason === 'instagramFollowersBelowMin'
-                                              ? 'text-amber-900 bg-amber-50/80 border-amber-200'
-                                              : row.exactRejectionReason === 'instagramFollowersUnavailable'
-                                              ? 'text-slate-800 bg-slate-100 border-slate-300'
-                                              : 'text-rose-800 bg-rose-50 border-rose-200'
-                                          }`}
-                                          title={row.exactRejectionReason || 'EXCLUDED'}
-                                        >
-                                          {formatExclusionReason(row.exactRejectionReason)}
-                                        </span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                                  <td className="px-3 py-2.5">
+                                    {profileUrl ? (
+                                      <a
+                                        href={profileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-mono text-[10px] text-purple-700 hover:text-purple-900 hover:underline truncate max-w-[210px]"
+                                        title={profileUrl}
+                                      >
+                                        <span className="truncate">{profileUrl}</span>
+                                        <ExternalLink className="w-3 h-3 text-purple-400 shrink-0" />
+                                      </a>
+                                    ) : (
+                                      <span className="text-gray-400 italic">—</span>
+                                    )}
+                                  </td>
+
+                                  <td className="px-3 py-2.5">
+                                    {row.instagramSourceUrl ? (
+                                      <a
+                                        href={row.instagramSourceUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="font-mono text-[10px] text-blue-700 hover:underline truncate max-w-[200px] block"
+                                        title={row.instagramSourceUrl}
+                                      >
+                                        {row.instagramSourceUrl}
+                                      </a>
+                                    ) : (
+                                      <span className="text-gray-400 italic">—</span>
+                                    )}
+                                  </td>
+
+                                  <td className="px-3 py-2.5">
+                                    <span className="inline-block font-mono text-[10px] font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
+                                      {row.instagramDiscoveryStatus}
+                                    </span>
+                                  </td>
+
+                                  <td className="px-3 py-2.5">
+                                    {row.finalQualificationStatus === 'QUALIFIED' ? (
+                                      <span className="inline-block text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                        QUALIFIED
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded border text-rose-800 bg-rose-50 border-rose-200"
+                                        title={row.exactRejectionReason || 'EXCLUDED'}
+                                      >
+                                        {formatExclusionReason(row.exactRejectionReason)}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
 
                       <div className="flex flex-wrap items-center justify-between text-[11px] text-gray-500 pt-1 border-t border-purple-100">
                         <span>
-                          Follower counts are verified Meta Graph API responses. Counts are never estimated or coerced to zero.
+                          Instagram handles and profile URLs are extracted strictly from public websites, metadata tags, and Wikidata without guessing.
                         </span>
                         <span className="font-semibold text-purple-900">
-                          {processedProfiles.length} total profile{processedProfiles.length === 1 ? '' : 's'} audited
+                          {processedProfiles.length} total profile{processedProfiles.length === 1 ? '' : 's'} discovered
                         </span>
                       </div>
                     </div>
@@ -2617,9 +2061,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 { label: 'Missing Official Website', count: breakdown.missingWebsite },
                 { label: 'Invalid or Inaccessible Website', count: breakdown.invalidWebsite },
                 { label: 'Instagram Profile Not Found', count: breakdown.instagramNotFound },
-                { label: 'Instagram Follower Count Unavailable', count: breakdown.instagramFollowersUnavailable },
-                { label: 'Instagram Follower Count Below Minimum', count: breakdown.instagramFollowersBelowMin },
-                { label: 'Instagram Follower Count Above Maximum', count: breakdown.instagramFollowersAboveMax },
                 { label: 'Duplicate', count: breakdown.duplicate },
                 { label: 'Other Errors', count: breakdown.otherErrors }
               ];
@@ -2677,37 +2118,6 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                       {breakdown.totalExcluded} Candidates Excluded
                     </span>
                   </div>
-
-                  {breakdown.instagramFollowersUnavailable > 0 && (
-                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <p className="font-bold">
-                          {breakdown.instagramFollowersUnavailable} candidate{breakdown.instagramFollowersUnavailable === 1 ? ' was' : 's were'} excluded as FOLLOWER_COUNT_UNAVAILABLE
-                        </p>
-                        <p className="text-[11px] text-amber-800 mt-0.5">
-                          These leads have a valid Email, Phone, and Official Website (and a discovered Instagram profile), but Instagram blocked unauthenticated public follower lookup (login wall / SPA shell) and no authorized Meta Graph API follower count was returned. Unavailable counts are never treated as zero or matched to the requested range. Leave Minimum and Maximum Followers blank to allow these leads to qualify.
-                        </p>
-                      </div>
-                      {((searchMode === 'business' && (bizMinFollowers !== '' || bizMaxFollowers !== '')) ||
-                        (searchMode === 'manual' && (minFollowers !== '' || maxFollowers !== ''))) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (searchMode === 'business') {
-                              setBizMinFollowers('');
-                              setBizMaxFollowers('');
-                            } else {
-                              setMinFollowers('');
-                              setMaxFollowers('');
-                            }
-                          }}
-                          className="shrink-0 bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                        >
-                          Clear Follower Filter
-                        </button>
-                      )}
-                    </div>
-                  )}
                 </div>
               );
             })()}
@@ -2789,8 +2199,7 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                                 <th className="px-2.5 py-2">Website Fetch</th>
                                 <th className="px-2.5 py-2">Email Status</th>
                                 <th className="px-2.5 py-2">Extracted Email</th>
-                                <th className="px-2.5 py-2">Instagram</th>
-                                <th className="px-2.5 py-2">Followers</th>
+                                <th className="px-2.5 py-2">Instagram Discovery</th>
                                 <th className="px-2.5 py-2">Outcome</th>
                               </tr>
                             </thead>
@@ -2829,18 +2238,13 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                                   <td className="px-2.5 py-2">
                                     <div className="font-mono text-[10px]">{row.instagramDiscoveryStatus}</div>
                                     {row.instagramProfileUrl && (
-                                      <div className="text-[10px] text-purple-700 truncate max-w-[140px]">
+                                      <div className="text-[10px] text-purple-700 truncate max-w-[160px]" title={row.instagramProfileUrl}>
                                         {row.instagramProfileUrl}
                                       </div>
                                     )}
-                                  </td>
-                                  <td className="px-2.5 py-2">
-                                    <div className="font-mono text-[10px]">
-                                      {row.followerCount !== undefined ? row.followerCount.toLocaleString() : row.followerExtractionStatus}
-                                    </div>
-                                    {row.followerFailureReason && (
-                                      <div className="text-[10px] text-amber-700 truncate max-w-[160px]" title={row.followerFailureReason}>
-                                        {row.followerFailureReason}
+                                    {row.instagramSourceUrl && (
+                                      <div className="text-[10px] text-slate-400 truncate max-w-[160px]" title={row.instagramSourceUrl}>
+                                        src: {row.instagramSourceUrl}
                                       </div>
                                     )}
                                   </td>

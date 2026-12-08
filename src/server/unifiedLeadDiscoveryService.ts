@@ -5,9 +5,9 @@
  * 1. Professional & Executive Discovery (Wikidata SPARQL Query Service)
  * 2. Business Places Discovery (SalesPilot Maps & Google Maps Places API)
  * 3. Deep Website Contact Crawling (/contact, /about, /team, /impressum)
- * 4. Meta Instagram Graph API v26.0 Business Discovery for verified follower counts
+ * 4. Public Instagram ID & Profile URL Discovery (website links, JSON-LD sameAs, OpenGraph, Wikidata P2003)
  * 5. DNS MX email deliverability and phone format verification
- * 6. Inclusive follower range filtering and deduplication
+ * 6. Qualification and deduplication
  */
 
 import {
@@ -38,13 +38,10 @@ export interface UnifiedDiscoveryParams {
   city?: string;
   companyName?: string;
   companySize?: string[];
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
   maxLeads: number;
   keywords?: string;
   clientId?: string;
   workspaceId?: string;
-  graphCredentials?: import('./instagramDiscoveryService').GraphCredentialsOverride;
 }
 
 export interface UnifiedDiscoveryResult {
@@ -56,8 +53,6 @@ export interface UnifiedDiscoveryResult {
     businessesDiscovered: number;
     successfullyEnriched: number;
     instagramProfilesFound: number;
-    followerCountsRetrieved: number;
-    excludedByFollowerRange: number;
     missingEmailCount: number;
     missingPhoneCount: number;
     missingWebsiteCount: number;
@@ -107,8 +102,6 @@ export class UnifiedLeadDiscoveryService {
       companySize: (params.companySize as any) || [],
       seniority: [],
       maxLeads: targetQualifiedCount,
-      minInstagramFollowers: params.minInstagramFollowers,
-      maxInstagramFollowers: params.maxInstagramFollowers,
       keywords: params.keywords
     };
 
@@ -261,8 +254,7 @@ export class UnifiedLeadDiscoveryService {
     const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(mergedList, {
       maxLeadsToEnrich: Math.min(mergedList.length, 35),
       concurrency: 6,
-      totalBudgetMs: 25000,
-      graphCredentials: params.graphCredentials
+      totalBudgetMs: 25000
     });
 
     for (let i = 0; i < enrichedLeads.length; i++) {
@@ -306,7 +298,7 @@ export class UnifiedLeadDiscoveryService {
       durationMs: Date.now() - enrichStart
     });
 
-    // Stage 4: Follower Range Filtering & Deduplication Gate
+    // Stage 4: Qualification & Deduplication Gate
     const dedupeStart = Date.now();
     const dedupeResult = filterAndDeduplicateLeads(enrichedLeads, filter);
 
@@ -327,8 +319,6 @@ export class UnifiedLeadDiscoveryService {
       businessesDiscovered: businessCandidates.length,
       successfullyEnriched: dedupeResult.searchReport?.successfullyEnriched ?? dedupeResult.validRecordsCount,
       instagramProfilesFound: dedupeResult.searchReport?.instagramProfileFound ?? 0,
-      followerCountsRetrieved: dedupeResult.searchReport?.followerCountRetrieved ?? 0,
-      excludedByFollowerRange: dedupeResult.excludedInstagramFollowers ?? 0,
       missingEmailCount: dedupeResult.excludedMissingEmail ?? 0,
       missingPhoneCount: dedupeResult.excludedMissingPhone ?? 0,
       missingWebsiteCount: dedupeResult.excludedMissingWebsite ?? 0,

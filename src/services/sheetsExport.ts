@@ -1,6 +1,9 @@
 import { FieldVerificationStatus, LeadRecord, GoogleSheetExportResult } from '../types';
 import { normalizeProfileUrl } from './deduplication';
 import {
+  extractInstagramHandleFromUrl,
+  hasInstagramIdentity,
+  normalizeInstagramProfileUrl,
   normalizeLeadRecord,
   isGenuineLinkedInProfileUrl,
   isValidHttpUrl
@@ -96,6 +99,28 @@ export function validateLeadsForExport(leads: any[]): LeadExportValidationResult
 
   leads.forEach((rawLead, index) => {
     const normalized = normalizeLeadRecord(rawLead || {});
+    const igHandle =
+      normalized.instagramUsername ||
+      extractInstagramHandleFromUrl(normalized.instagramProfileUrl);
+    const igProfileUrl =
+      normalized.instagramProfileUrl ||
+      normalizeInstagramProfileUrl(undefined, igHandle);
+    const hasIg = hasInstagramIdentity(normalized) || Boolean(igHandle && igProfileUrl);
+
+    if (hasIg && igHandle && igProfileUrl) {
+      normalized.instagramUsername = normalized.instagramUsername || igHandle;
+      normalized.instagramProfileUrl = normalized.instagramProfileUrl || igProfileUrl;
+      if (isInvalidOrPlaceholderName(normalized.fullName)) {
+        normalized.fullName = `@${igHandle}`;
+      }
+      if (!normalized.companyName || !normalized.companyName.trim()) {
+        normalized.companyName = `@${igHandle}`;
+      }
+      if (!isValidHttpUrl(normalized.profileUrl)) {
+        normalized.profileUrl = igProfileUrl;
+      }
+    }
+
     const missingFields: string[] = [];
 
     if (isInvalidOrPlaceholderName(normalized.fullName)) {
@@ -176,6 +201,11 @@ export function buildLeadExportRow(
 ): any[] {
   const l = normalizeLeadRecord(rawLead as any);
 
+  const igUsernameResolved =
+    l.instagramUsername || extractInstagramHandleFromUrl(l.instagramProfileUrl);
+  const igProfileUrlResolved =
+    l.instagramProfileUrl || normalizeInstagramProfileUrl(undefined, igUsernameResolved) || '';
+
   const genuineLinkedInUrl = isGenuineLinkedInProfileUrl(l.linkedInProfileUrl)
     ? l.linkedInProfileUrl
     : isGenuineLinkedInProfileUrl(l.profileUrl)
@@ -184,12 +214,14 @@ export function buildLeadExportRow(
 
   const sourceOrProfileUrl = isValidHttpUrl(l.profileUrl)
     ? l.profileUrl
-    : genuineLinkedInUrl;
+    : genuineLinkedInUrl || (isValidHttpUrl(igProfileUrlResolved) ? igProfileUrlResolved : '');
 
   const contactSourceUrl = isValidHttpUrl(l.contactPageUrl)
     ? l.contactPageUrl
     : isValidHttpUrl(l.contactSource)
     ? l.contactSource
+    : isValidHttpUrl(l.instagramSourceUrl)
+    ? l.instagramSourceUrl
     : sourceOrProfileUrl;
 
   const additionalContactParts: string[] = [];
@@ -197,9 +229,13 @@ export function buildLeadExportRow(
   if (l.businessAddress) additionalContactParts.push(l.businessAddress);
   const additionalBusinessContact = additionalContactParts.join(' | ');
 
-  const instagramHandle = l.instagramUsername
-    ? `@${l.instagramUsername.replace(/^@/, '')}`
+  const instagramHandle = igUsernameResolved
+    ? `@${igUsernameResolved.replace(/^@/, '')}`
     : '';
+
+  const displayFullName =
+    isInvalidOrPlaceholderName(l.fullName) && instagramHandle ? instagramHandle : l.fullName;
+  const displayCompanyName = l.companyName || (instagramHandle ? instagramHandle : '');
 
   const otherSocialsValue =
     Array.isArray(l.otherSocialUrls) && l.otherSocialUrls.length > 0
@@ -217,11 +253,11 @@ export function buildLeadExportRow(
       : l.instagramVerificationStatus || '';
 
   const row = [
-    l.fullName,                                                                   // 0 (A): Full Name
+    displayFullName,                                                              // 0 (A): Full Name
     genuineLinkedInUrl,                                                           // 1 (B): LinkedIn Profile URL (LinkedIn URLs only)
     l.currentJobTitle || '',                                                      // 2 (C): Job Title
     l.seniority || '',                                                            // 3 (D): Seniority
-    l.companyName || '',                                                          // 4 (E): Company Name
+    displayCompanyName,                                                           // 4 (E): Company Name
     l.businessCategory || '',                                                     // 5 (F): Industry
     l.headline || '',                                                             // 6 (G): Company Description
     l.businessWebsite || '',                                                      // 7 (H): Company Website
@@ -232,7 +268,7 @@ export function buildLeadExportRow(
     additionalBusinessContact,                                                    // 12 (M): Additional Business Contact
     contactSourceUrl,                                                             // 13 (N): Contact Source URL
     instagramHandle,                                                              // 14 (O): Instagram ID / Username
-    l.instagramProfileUrl || '',                                                  // 15 (P): Instagram Profile URL
+    igProfileUrlResolved,                                                         // 15 (P): Instagram Profile URL
     instagramStatusCell,                                                          // 16 (Q): Instagram Verification Status
     otherSocialsValue,                                                            // 17 (R): Other Public Social Profile URLs
     l.relevanceScore ?? '',                                                       // 18 (S): Relevance Score

@@ -18,8 +18,6 @@ export interface LeadFilter {
   country: string;
   city?: string;
   companyName?: string;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
   seniority: SeniorityLevel[];
   companySize: CompanySizeRange[];
   maxLeads: number;
@@ -92,15 +90,10 @@ export interface RawLead {
   instagramVerificationEvidence?: string;
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;
-  // Separated profile discovery vs follower count retrieval status & provenance
+  // Separated Instagram profile discovery status & provenance
   instagramProfileStatus?: InstagramProfileStatus;
-  instagramFollowerStatus?: InstagramFollowerStatus;
-  instagramFollowers?: number;
-  instagramFollowersSource?: string;
-  instagramFollowersRetrievedAt?: string;
-  instagramFollowerErrorReason?: string;
-  instagramFollowerApiAttempted?: boolean;
-  instagramFollowerErrorCategory?: InstagramFollowerErrorCategory;
+  instagramSourceUrl?: string;
+  instagramOwnershipScore?: number;
   // B2B Lead Relevance & Historical Intelligence
   relevanceScore?: number;
   relevanceExplanation?: string;
@@ -124,20 +117,6 @@ export type InstagramProfileStatus =
   | 'NOT_FOUND'
   | 'LOOKUP_FAILED'
   | 'NOT_CHECKED';
-
-export type InstagramFollowerStatus =
-  | 'RETRIEVED'
-  | 'FOLLOWER_COUNT_UNAVAILABLE'
-  | 'NOT_CHECKED';
-
-export type InstagramFollowerErrorCategory =
-  | 'AUTH_ERROR'
-  | 'PERMISSION_ERROR'
-  | 'RATE_LIMIT'
-  | 'NOT_CONFIGURED'
-  | 'UNAVAILABLE'
-  | 'TIMEOUT'
-  | 'NOT_FOUND';
 
 export type InstagramSourceStatus =
   | 'Source Confirmed'
@@ -224,11 +203,8 @@ export interface LeadRecord {
   instagramDiscoverySource?: string;
   instagramLastCheckedAt?: string;
   instagramProfileStatus?: InstagramProfileStatus;
-  instagramFollowerStatus?: InstagramFollowerStatus;
-  instagramFollowers?: number;
-  instagramFollowersSource?: string;
-  instagramFollowersRetrievedAt?: string;
-  instagramFollowerErrorReason?: string;
+  instagramSourceUrl?: string;
+  instagramOwnershipScore?: number;
   // B2B Lead Relevance & Historical Intelligence
   relevanceScore?: number;
   relevanceExplanation?: string;
@@ -359,9 +335,6 @@ export interface LeadExclusionBreakdown {
   invalidPhone: number;
   invalidWebsite: number;
   instagramNotFound: number;
-  instagramFollowersUnavailable: number;
-  instagramFollowersBelowMin: number;
-  instagramFollowersAboveMax: number;
   duplicate: number;
   otherErrors: number;
   totalExcluded: number;
@@ -374,32 +347,6 @@ export interface LeadSearchReport {
   missingPhone: number;
   missingWebsite: number;
   instagramProfileFound: number;
-  followerCountRetrieved: number;
-  instagramFollowersUnavailable?: number;
-  excludedByFollowerRange: number;
-  followerFilterActive?: boolean;
-  followerRangeMin?: number;
-  followerRangeMax?: number;
-  instagramFollowersWithinRange?: number;
-  instagramFollowersBelowMin?: number;
-  instagramFollowersAboveMax?: number;
-  instagramFollowersExcludedUnavailable?: number;
-  followerApiRequestsAttempted?: number;
-  followerApiAuthFailures?: number;
-  followerApiPermissionFailures?: number;
-  followerApiUnavailableProfiles?: number;
-  followerApiRateLimits?: number;
-  followerApiOtherFailures?: number;
-  followerApiStatus?:
-    | 'OK'
-    | 'PARTIAL'
-    | 'AUTH_FAILED'
-    | 'PERMISSION_FAILED'
-    | 'RATE_LIMITED'
-    | 'NOT_CONFIGURED'
-    | 'UNAVAILABLE'
-    | 'SKIPPED';
-  followerApiFailureMessage?: string;
   finalQualifyingLeads: number;
   reconciled: boolean;
   reconciledSummaryMatchesDetailed?: boolean;
@@ -408,7 +355,6 @@ export interface LeadSearchReport {
     alsoMissingPhone: number;
     alsoMissingWebsite: number;
     enrichmentIncomplete: number;
-    followerCountUnavailable: number;
   };
   exclusionBreakdown: LeadExclusionBreakdown;
 }
@@ -422,14 +368,10 @@ export interface PerLeadEnrichmentDiagnostic {
   emailSourceUrl?: string;
   instagramUsername?: string;
   instagramProfileUrl?: string;
+  instagramSourceUrl?: string;
   instagramDiscoveryStatus: InstagramProfileStatus;
-  followerCount?: number;
-  followerExtractionStatus: InstagramFollowerStatus;
-  followerFailureReason?: string;
-  followerErrorCategory?: InstagramFollowerErrorCategory;
-  followerRange?: { min?: number; max?: number };
-  followerFilteringDecision?: 'Within Range' | 'Below Range' | 'Above Range' | 'Unavailable' | 'Unrestricted';
-  followerSource?: string;
+  instagramPlatformStatus?: InstagramPlatformStatus;
+  instagramDiscoveryEvidence?: string;
   finalQualificationStatus: 'QUALIFIED' | 'EXCLUDED';
   exactRejectionReason: string | null;
   secondaryIssues?: string[];
@@ -471,7 +413,6 @@ export interface DeduplicationResult {
   excludedMissingEmail?: number;
   excludedMissingPhone?: number;
   excludedMissingWebsite?: number;
-  excludedInstagramFollowers?: number;
   finalUniqueLeads: RawLead[];
   exclusionBreakdown: LeadExclusionBreakdown;
   searchReport: LeadSearchReport;
@@ -505,156 +446,6 @@ export interface ProviderStatusInfo {
   lastError: string;
   responseTimeMs: string | number;
   isExternal: boolean;
-}
-
-export type InstagramGraphConnectionStatus =
-  | 'Not Configured'
-  | 'Not Tested'
-  | 'Connected'
-  | 'REAUTHORIZATION_REQUIRED'
-  | 'Authentication Failed'
-  | 'Permission Error'
-  | 'Rate Limited'
-  | 'Error';
-
-export interface InstagramGraphRuntimeStats {
-  apiSuccesses: number;
-  permissionErrors: number;
-  unavailableProfiles: number;
-  authFailures: number;
-  rateLimits: number;
-}
-
-export type InstagramGraphAuthModel =
-  | 'Facebook Login (graph.facebook.com)'
-  | 'Instagram Login (graph.instagram.com)';
-
-export interface InstagramGraphRequestDiagnostic {
-  endpoint: string;
-  requestedFields: string;
-  httpStatus: number | null;
-  errorType: string | null;
-  errorCode: number | null;
-  errorSubcode: number | null;
-  fbtraceId: string | null;
-  errorMessage: string | null;
-  occurredAt: string;
-}
-
-export interface InstagramGraphPermissionDiagnostics {
-  authModel: InstagramGraphAuthModel;
-  checked: boolean;
-  endpoint: string;
-  grantedPermissions: string[];
-  declinedPermissions: string[];
-  requiredPermissions: string[];
-  missingRequiredPermissions: string[];
-  allRequiredGranted: boolean | null;
-  checkError: string | null;
-}
-
-export interface InstagramGraphLinkedPageInfo {
-  pageIdMasked: string;
-  pageName: string;
-  igBusinessAccountIdMasked: string | null;
-  igUsername: string | null;
-  matchesTarget: boolean;
-}
-
-export interface InstagramGraphPageAssociation {
-  checked: boolean;
-  endpoint: string;
-  status: 'Linked' | 'Not Linked' | 'Unavailable' | 'Not Applicable';
-  matchedTargetAccount: boolean;
-  pages: InstagramGraphLinkedPageInfo[];
-  checkError: string | null;
-}
-
-export interface InstagramGraphDiagnostics {
-  configured: boolean;
-  hasAccessToken: boolean;
-  hasAccountId: boolean;
-  accountIdValidFormat: boolean;
-  accountIdMasked: string | null;
-  apiVersion: string;
-  endpointHost?: 'graph.facebook.com' | 'graph.instagram.com';
-  authModel?: InstagramGraphAuthModel;
-  connectionStatus: InstagramGraphConnectionStatus;
-  connectedAccountVerified?: boolean;
-  businessDiscoveryStatus?: InstagramGraphConnectionStatus;
-  businessDiscoveryAccessible?: boolean;
-  authenticated: boolean | null;
-  lastCheckedAt: string | null;
-  lastError: string | null;
-  lastErrorCode: number | null;
-  lastErrorSubcode?: number | null;
-  lastFbtraceId?: string | null;
-  lastTestedUsername: string | null;
-  lastFollowerCountReturned: boolean | null;
-  lastFollowerCount: number | null;
-  lastAccountProfile?: {
-    id?: string;
-    username?: string;
-    name?: string;
-    followersCount?: number;
-  } | null;
-  lastRequestDiagnostic?: InstagramGraphRequestDiagnostic | null;
-  permissionDiagnostics?: InstagramGraphPermissionDiagnostics | null;
-  pageAssociation?: InstagramGraphPageAssociation | null;
-  diagnosisSummary?: string | null;
-  reauthorizationRequired?: boolean;
-  tokenExpired?: boolean;
-  tokenRevoked?: boolean;
-  tokenExpiresAt?: string | null;
-  tokenSource?: 'supabase' | 'environment' | 'none';
-  persistedInDatabase?: boolean;
-  encryptionConfigured?: boolean;
-  runtimeStats?: InstagramGraphRuntimeStats;
-}
-
-export interface InstagramGraphValidationResult {
-  configured: boolean;
-  hasAccessToken: boolean;
-  hasAccountId: boolean;
-  accountIdValidFormat: boolean;
-  accountIdMasked: string | null;
-  apiVersion: string;
-  endpointHost?: 'graph.facebook.com' | 'graph.instagram.com';
-  authModel?: InstagramGraphAuthModel;
-  connectionStatus: Exclude<InstagramGraphConnectionStatus, 'Not Tested'>;
-  connectedAccountVerified?: boolean;
-  businessDiscoveryStatus?: Exclude<InstagramGraphConnectionStatus, 'Not Tested'>;
-  authenticated: boolean;
-  reauthorizationRequired?: boolean;
-  tokenExpired?: boolean;
-  tokenRevoked?: boolean;
-  tokenExpiresAt?: string | null;
-  tokenSource?: 'supabase' | 'environment' | 'none';
-  persistedInDatabase?: boolean;
-  readbackVerified?: boolean;
-  encryptionConfigured?: boolean;
-  accountProfile?: {
-    id?: string;
-    username?: string;
-    name?: string;
-    followersCount?: number;
-  };
-  businessDiscoveryTested: boolean;
-  businessDiscoveryAccessible?: boolean;
-  testedUsername: string | null;
-  followerCountReturned: boolean;
-  followerCount: number | null;
-  errorCategory?: InstagramFollowerErrorCategory;
-  errorCode?: number | null;
-  errorSubcode?: number | null;
-  fbtraceId?: string | null;
-  errorMessage: string | null;
-  requestDiagnostic?: InstagramGraphRequestDiagnostic | null;
-  permissionDiagnostics?: InstagramGraphPermissionDiagnostics | null;
-  pageAssociation?: InstagramGraphPageAssociation | null;
-  diagnosisSummary?: string | null;
-  checkedAt: string;
-  durationMs: number;
 }
 
 

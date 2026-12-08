@@ -162,7 +162,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
           <p className="text-slate-300 text-sm leading-relaxed">
-            Discover real businesses via SalesPilot Maps API, verify mandatory contact & Instagram audience criteria, apply automated deduplication, and export directly to Google Sheets.
+            Discover real businesses via SalesPilot Maps API, verify mandatory contact & public Instagram profile criteria, apply automated deduplication, and export directly to Google Sheets.
           </p>
         </div>
 

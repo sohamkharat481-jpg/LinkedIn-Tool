@@ -16,9 +16,6 @@ export interface RichWikidataEntityInfo {
   candidateWebsites: string[];
   instagram?: string;
   instagramFromEmployer?: boolean;
-  instagramFollowers?: number;
-  instagramFollowersSource?: string;
-  instagramFollowersRetrievedAt?: string;
   email?: string;
   phone?: string;
   companyName?: string;
@@ -175,60 +172,6 @@ function extractClaimEntityIds(entity: any, prop: string): string[] {
   return out;
 }
 
-function extractInstagramFollowerClaim(
-  entity: any,
-  expectedInstagramHandle?: string
-): { count: number; source: string; retrievedAt?: string } | undefined {
-  const claims = entity?.claims?.P8687;
-  if (!Array.isArray(claims)) return undefined;
-
-  const ranked = [...claims].sort((a, b) => {
-    const rankScore = (r?: string) => (r === 'preferred' ? 0 : r === 'normal' ? 1 : 2);
-    return rankScore(a?.rank) - rankScore(b?.rank);
-  });
-
-  for (const c of ranked) {
-    if (c?.rank === 'deprecated') continue;
-    const rawAmount = c?.mainsnak?.datavalue?.value?.amount;
-    const numericCount = rawAmount !== undefined ? Math.round(Math.abs(Number(rawAmount))) : NaN;
-    if (!Number.isFinite(numericCount) || numericCount < 0) continue;
-
-    const qualifiers = c?.qualifiers || {};
-    const qP2003: any[] = Array.isArray(qualifiers.P2003) ? qualifiers.P2003 : [];
-    const qP553: any[] = Array.isArray(qualifiers.P553) ? qualifiers.P553 : [];
-    const qP6552: any[] = Array.isArray(qualifiers.P6552) ? qualifiers.P6552 : [];
-
-    const hasInstagramServiceQualifier = [...qP553, ...qP6552].some(
-      (q) => String(q?.datavalue?.value?.id || '').toUpperCase() === 'Q209330'
-    );
-    const hasMatchingHandleQualifier = qP2003.some((q) => {
-      const h = String(q?.datavalue?.value || '').trim().replace(/^@/, '').toLowerCase();
-      return Boolean(h) && (!expectedInstagramHandle || h === expectedInstagramHandle.toLowerCase());
-    });
-
-    if (!hasInstagramServiceQualifier && !hasMatchingHandleQualifier) {
-      continue;
-    }
-
-    const qTime = qualifiers.P585?.[0]?.datavalue?.value?.time;
-    let retrievedAt: string | undefined;
-    if (typeof qTime === 'string') {
-      const isoMatch = qTime.match(/\+?(\d{4}-\d{2}-\d{2})/);
-      if (isoMatch) {
-        const parsed = new Date(isoMatch[1]);
-        if (!Number.isNaN(parsed.getTime())) retrievedAt = parsed.toISOString();
-      }
-    }
-
-    return {
-      count: numericCount,
-      source: 'Wikidata (P8687)',
-      retrievedAt
-    };
-  }
-  return undefined;
-}
-
 export class WebsiteDiscoveryService {
   /**
    * Fetches rich Wikidata claims & Wikipedia sitelinks via wbgetentities + multi-predicate SPARQL.
@@ -243,7 +186,6 @@ export class WebsiteDiscoveryService {
     const sourceDetails: string[] = [];
     let personInsta: string | undefined;
     let employerInsta: string | undefined;
-    let instagramFollowerInfo: { count: number; source: string; retrievedAt?: string } | undefined;
     let email: string | undefined;
     let phone: string | undefined;
     let resolvedCompanyName = target.companyName;
@@ -275,9 +217,6 @@ export class WebsiteDiscoveryService {
           personInsta = clean;
           sourceDetails.push(`Wikidata ${cleanQid} P2003`);
         }
-      }
-      if (personInsta) {
-        instagramFollowerInfo = extractInstagramFollowerClaim(entity, personInsta);
       }
       for (const em of extractClaimStrings(entity, 'P968')) {
         const cleanEm = em.replace(/^mailto:/i, '').trim().toLowerCase();
@@ -396,9 +335,6 @@ export class WebsiteDiscoveryService {
             if (clean) {
               employerInsta = clean;
               sourceDetails.push(`Wikidata Employer ${orgId} P2003`);
-              if (!instagramFollowerInfo) {
-                instagramFollowerInfo = extractInstagramFollowerClaim(orgEnt, clean);
-              }
               break;
             }
           }
@@ -438,9 +374,6 @@ export class WebsiteDiscoveryService {
       candidateWebsites: Array.from(new Set(candidateWebsites)),
       instagram: personInsta || employerInsta,
       instagramFromEmployer: !personInsta && Boolean(employerInsta),
-      instagramFollowers: instagramFollowerInfo?.count,
-      instagramFollowersSource: instagramFollowerInfo?.source,
-      instagramFollowersRetrievedAt: instagramFollowerInfo?.retrievedAt,
       email,
       phone,
       companyName: resolvedCompanyName,

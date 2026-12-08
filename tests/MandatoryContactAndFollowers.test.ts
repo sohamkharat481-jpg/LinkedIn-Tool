@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   hasValidMandatoryContactInfo,
-  matchesInstagramFollowersFilter,
+  isInstagramOnlyLead,
   filterAndDeduplicateLeads,
-  normalizeFollowerCount,
-  isFollowerFilterActive,
-  getLeadFollowerCount,
-  extractInstagramUsername,
-  computeFollowerFilteringDecision
+  extractInstagramUsername
 } from '../src/services/deduplication';
+import {
+  extractInstagramHandleFromUrl,
+  hasInstagramIdentity,
+  normalizeInstagramProfileUrl,
+  normalizeLeadRecord
+} from '../src/services/leadNormalizer';
+import { exportLeadsToCsv, validateLeadsForExport, buildLeadExportRow } from '../src/services/sheetsExport';
 import { filterEligibleLeadsForExport } from '../src/services/sheetsExportFilter';
-import { RawLead, LeadFilter, PerLeadEnrichmentDiagnostic } from '../src/types';
+import { RawLead, LeadFilter, LeadRecord, PerLeadEnrichmentDiagnostic } from '../src/types';
 
 const baseLead: RawLead = {
   fullName: 'Dr. Jane Doe',
@@ -23,7 +26,6 @@ const baseLead: RawLead = {
   businessEmail: 'care@dietdivine.co.in',
   businessPhone: '+91 98200 11223',
   businessWebsite: 'https://dietdivine.co.in',
-  instagramFollowers: 1200,
   leadType: 'business'
 };
 
@@ -56,79 +58,92 @@ test('4. Lead with all three fields qualifies', () => {
   assert.equal(check.missingWebsite, false);
 });
 
-test('5. Instagram follower count inside the range qualifies', () => {
-  const lead = { ...baseLead, instagramFollowers: 1500 };
-  const matches = matchesInstagramFollowersFilter(lead, {
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    jobTitles: ['Dietitian'],
+test('5. Instagram-only lead with username or profile URL qualifies without email, phone, or website', () => {
+  const igHandleOnly: RawLead = {
+    fullName: '@diet_creator',
+    headline: 'Nutrition Creator',
+    currentJobTitle: 'Creator',
+    companyName: 'Diet Creator',
+    location: 'Mumbai, India',
+    profileUrl: 'https://www.instagram.com/diet_creator/',
+    instagramUsername: '@diet_creator',
+    leadType: 'business'
+  };
+  assert.equal(hasInstagramIdentity(igHandleOnly), true);
+  assert.equal(isInstagramOnlyLead(igHandleOnly), true);
+
+  const igUrlOnly: RawLead = {
+    fullName: '',
+    headline: '',
+    currentJobTitle: '',
+    companyName: '',
+    location: 'India',
+    profileUrl: '',
+    instagramProfileUrl: 'https://instagr.am/nutri_brand?utm_source=bio',
+    leadType: 'business'
+  };
+  assert.equal(hasInstagramIdentity(igUrlOnly), true);
+  assert.equal(isInstagramOnlyLead(igUrlOnly), true);
+
+  const deduped = filterAndDeduplicateLeads([igHandleOnly, igUrlOnly], {
+    jobTitles: ['Creator'],
     industry: [],
     country: 'India',
     seniority: [],
     companySize: [],
-    maxLeads: 50
+    maxLeads: 10
   });
-  assert.equal(matches, true);
+  assert.equal(deduped.finalUniqueLeads.length, 2);
 });
 
-test('6. Instagram follower count outside the range is excluded', () => {
-  const lead = { ...baseLead, instagramFollowers: 100 };
-  const matches = matchesInstagramFollowersFilter(lead, {
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    jobTitles: ['Dietitian'],
-    industry: [],
-    country: 'India',
-    seniority: [],
-    companySize: [],
-    maxLeads: 50
-  });
-  assert.equal(matches, false);
+test('6. Valid business lead without Instagram qualifies normally', () => {
+  const noIgLead: RawLead = {
+    ...baseLead,
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined,
+    instagramProfileStatus: 'NOT_FOUND'
+  };
+  const check = hasValidMandatoryContactInfo(noIgLead);
+  assert.equal(check.valid, true);
+  assert.equal(hasInstagramIdentity(noIgLead), false);
 });
 
-test('7. Missing follower count is excluded when the filter is enabled', () => {
-  const lead = { ...baseLead, instagramFollowers: undefined, connectionsOrFollowers: undefined };
-  const matches = matchesInstagramFollowersFilter(lead, {
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    jobTitles: ['Dietitian'],
-    industry: [],
-    country: 'India',
-    seniority: [],
-    companySize: [],
-    maxLeads: 50
-  });
-  assert.equal(matches, false);
+test('7. Non-IG partial lead with invalid website is rejected', () => {
+  const invalidSite: RawLead = {
+    ...baseLead,
+    businessWebsite: 'https://forms.gle/abc123',
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined
+  };
+  const check = hasValidMandatoryContactInfo(invalidSite);
+  assert.equal(check.valid, false);
+  assert.equal(check.missingWebsite, true);
 });
 
-test('8. Empty follower inputs disable follower filtering', () => {
-  const lead = { ...baseLead, instagramFollowers: undefined };
-  const matches = matchesInstagramFollowersFilter(lead, {
-    minInstagramFollowers: undefined,
-    maxInstagramFollowers: undefined,
-    jobTitles: ['Dietitian'],
-    industry: [],
-    country: 'India',
-    seniority: [],
-    companySize: [],
-    maxLeads: 50
-  });
-  assert.equal(matches, true);
+test('8. extractInstagramHandleFromUrl and normalizeInstagramProfileUrl parse instagram.com, instagr.am, and app deep links', () => {
+  assert.equal(extractInstagramHandleFromUrl('https://www.instagram.com/dietdivine_clinic/?hl=en'), 'dietdivine_clinic');
+  assert.equal(extractInstagramHandleFromUrl('https://instagr.am/NutriStudio.In/'), 'NutriStudio.In');
+  assert.equal(extractInstagramHandleFromUrl('instagram://user?username=Studio_Care'), 'Studio_Care');
+  assert.equal(extractInstagramHandleFromUrl('https://www.instagram.com/p/C123456/'), undefined);
+  assert.equal(
+    normalizeInstagramProfileUrl('https://instagr.am/studio_care', '@studio_care'),
+    'https://www.instagram.com/studio_care/'
+  );
 });
 
-test('9. Minimum greater than maximum produces a validation error', () => {
-  assert.throws(() => {
-    matchesInstagramFollowersFilter(baseLead, {
-      minInstagramFollowers: 5000,
-      maxInstagramFollowers: 1000,
-      jobTitles: ['Dietitian'],
-      industry: [],
-      country: 'India',
-      seniority: [],
-      companySize: [],
-      maxLeads: 50
-    });
-  }, /Minimum followers cannot be greater than maximum followers/);
+test('9. normalizeLeadRecord preserves instagramSourceUrl and populates fallbacks for IG-only leads', () => {
+  const normalized = normalizeLeadRecord({
+    instagramProfileUrl: 'https://instagram.com/organic_bites?ref=footer',
+    instagramSourceUrl: 'https://organicbites.example/about',
+    location: 'Pune, India'
+  });
+
+  assert.equal(normalized.instagramUsername, 'organic_bites');
+  assert.equal(normalized.instagramProfileUrl, 'https://www.instagram.com/organic_bites/');
+  assert.equal(normalized.instagramSourceUrl, 'https://organicbites.example/about');
+  assert.equal(normalized.profileUrl, 'https://www.instagram.com/organic_bites/');
+  assert.equal(normalized.fullName, '@organic_bites');
+  assert.equal(normalized.companyName, '@organic_bites');
 });
 
 test('10. Excluded leads never enter CRM/export eligibility', () => {
@@ -173,7 +188,7 @@ test('10. Excluded leads never enter CRM/export eligibility', () => {
   assert.equal(exportResult2.eligibleLeads[0].id, 'q-1');
 });
 
-test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower extraction across all 8 regression scenarios', async () => {
+test('11. Pipeline E2E: Enrichment runs BEFORE qualification across Maps, /about OpenGraph IG discovery, and missing-IG resilience', async () => {
   const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
   const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
   const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
@@ -184,7 +199,6 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
   process.env.SALESPILOT_MAPS_API_KEY = 'test_m2m_key_pipeline';
 
   const mockCandidates = [
-    // 1 & 2 & 3: Maps gives phone + website (NO email, NO Instagram); Website yields email + @inrange_ig; Instagram HTML gives 1,250 followers (inside 500..2000)
     {
       businessName: 'Wellness Studio Alpha',
       address: '100 Main St, Austin, TX, USA',
@@ -193,34 +207,22 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
       category: 'Wellness Clinic',
       sourceReference: 'https://maps.google.com/?cid=1001'
     },
-    // 4a: Below min followers (250 < 500)
     {
-      businessName: 'Small Clinic BelowMin',
+      businessName: 'About Subpage Studio',
       address: '102 Main St, Austin, TX, USA',
       phone: '+1 512 555 0102',
-      website: 'https://belowmin.co',
+      website: 'https://aboutstudio.co',
       category: 'Wellness Clinic',
       sourceReference: 'https://maps.google.com/?cid=1002'
     },
-    // 4b: Above max followers (15,000 > 2,000)
     {
-      businessName: 'Mega Spa AboveMax',
+      businessName: 'No Instagram Valid Clinic',
       address: '103 Main St, Austin, TX, USA',
       phone: '+1 512 555 0103',
-      website: 'https://abovemax.co',
+      website: 'https://noig-valid.co',
       category: 'Wellness Clinic',
       sourceReference: 'https://maps.google.com/?cid=1003'
     },
-    // 5: Instagram found, follower count unavailable (login-wall SPA)
-    {
-      businessName: 'LoginWall Clinic NoFollowers',
-      address: '104 Main St, Austin, TX, USA',
-      phone: '+1 512 555 0104',
-      website: 'https://loginwall.co',
-      category: 'Wellness Clinic',
-      sourceReference: 'https://maps.google.com/?cid=1004'
-    },
-    // 7: Inaccessible website (network/HTTP 500 fetch failure -> attributed to invalidWebsite, not missingEmail)
     {
       businessName: 'Broken Site Clinic',
       address: '105 Main St, Austin, TX, USA',
@@ -229,7 +231,6 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
       category: 'Wellness Clinic',
       sourceReference: 'https://maps.google.com/?cid=1005'
     },
-    // Missing email even after successful website inspection
     {
       businessName: 'NoEmail Website Clinic',
       address: '106 Main St, Austin, TX, USA',
@@ -238,7 +239,6 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
       category: 'Wellness Clinic',
       sourceReference: 'https://maps.google.com/?cid=1006'
     },
-    // Missing phone on Maps and website
     {
       businessName: 'NoPhone Clinic',
       address: '107 Main St, Austin, TX, USA',
@@ -257,29 +257,27 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
         headers: { 'Content-Type': 'application/json' }
       });
     }
-
-    // Website fixtures
     if (urlStr.startsWith('https://alpha-wellness.co')) {
       return new Response(
-        '<html><body><a href="mailto:hello@alpha-wellness.co">Email</a><a href="https://www.instagram.com/inrange_ig/">IG</a></body></html>',
+        '<html><body><a href="mailto:hello@alpha-wellness.co">Email</a><a href="https://www.instagram.com/alpha_wellness_ig/">IG</a></body></html>',
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-    if (urlStr.startsWith('https://belowmin.co')) {
+    if (urlStr === 'https://aboutstudio.co' || urlStr === 'https://aboutstudio.co/') {
       return new Response(
-        '<html><body><a href="mailto:team@belowmin.co">Email</a><a href="https://www.instagram.com/belowmin_ig/">IG</a></body></html>',
+        '<html><body><nav><a href="https://aboutstudio.co/about">About</a></nav></body></html>',
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-    if (urlStr.startsWith('https://abovemax.co')) {
+    if (urlStr === 'https://aboutstudio.co/about') {
       return new Response(
-        '<html><body><a href="mailto:info@abovemax.co">Email</a><a href="https://www.instagram.com/abovemax_ig/">IG</a></body></html>',
+        '<html><head><meta property="og:see_also" content="https://www.instagram.com/about_studio_ig/" /></head><body><a href="mailto:care@aboutstudio.co">Email</a></body></html>',
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-    if (urlStr.startsWith('https://loginwall.co')) {
+    if (urlStr.startsWith('https://noig-valid.co')) {
       return new Response(
-        '<html><body><a href="mailto:hello@loginwall.co">Email</a><a href="https://www.instagram.com/loginwall_ig/">IG</a></body></html>',
+        '<html><body><a href="mailto:hello@noig-valid.co">Email</a></body></html>',
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
@@ -298,105 +296,37 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-
-    // Instagram profile fixtures
-    if (urlStr.includes('instagram.com/inrange_ig')) {
-      return new Response(
-        '<html><head><meta property="og:title" content="@inrange_ig" /><meta property="og:description" content="1,250 Followers, 120 Following, 45 Posts" /></head></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.includes('instagram.com/belowmin_ig')) {
-      return new Response(
-        '<html><head><meta property="og:title" content="@belowmin_ig" /><meta property="og:description" content="250 Followers, 90 Following, 12 Posts" /></head></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.includes('instagram.com/abovemax_ig')) {
-      return new Response(
-        '<html><head><meta property="og:title" content="@abovemax_ig" /><meta property="og:description" content="15K Followers, 300 Following, 200 Posts" /></head></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.includes('instagram.com/loginwall_ig')) {
-      return new Response('<html><head><title>Instagram</title></head><body>Login wall SPA</body></html>', {
+    if (urlStr.includes('instagram.com/')) {
+      return new Response('<html><head><title>Instagram</title></head><body>SPA</body></html>', {
         status: 200,
         headers: { 'Content-Type': 'text/html' }
       });
     }
-
     return new Response('Not found', { status: 404 });
   }) as typeof fetch;
 
   try {
-    // Run A: Follower range enabled (500 - 2000)
-    const filteredRun = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
+    const run = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
       niche: 'Wellness Clinic',
       country: 'USA',
       city: 'Austin',
-      enrichContacts: true,
-      minInstagramFollowers: 500,
-      maxInstagramFollowers: 2000
+      enrichContacts: true
     });
 
-    assert.equal(filteredRun.searchReport.candidatesDiscovered, 7);
-    assert.equal(filteredRun.leads.length, 1, 'Only Wellness Studio Alpha passes all mandatory + follower range checks');
-    assert.equal(filteredRun.leads[0].companyName, 'Wellness Studio Alpha');
-    assert.equal(filteredRun.leads[0].businessEmail, 'hello@alpha-wellness.co');
-    assert.equal(filteredRun.leads[0].instagramFollowers, 1250);
-    assert.equal(filteredRun.leads[0].emailVerificationStatus, 'VERIFIED');
-    assert.equal(filteredRun.leads[0].websiteVerificationStatus, 'VERIFIED');
-    assert.equal(filteredRun.leads[0].phoneVerificationStatus, 'FOUND_NOT_VERIFIED');
-    assert.equal(filteredRun.leads[0].linkedInVerificationStatus, 'NOT_FOUND');
+    assert.equal(run.searchReport.candidatesDiscovered, 6);
+    assert.equal(run.leads.length, 3, 'Alpha, About Subpage Studio, and No Instagram Valid Clinic should qualify');
+    assert.equal(run.leads[0].instagramUsername, 'alpha_wellness_ig');
+    assert.equal(run.leads[0].instagramProfileStatus, 'PROFILE_FOUND');
+    assert.equal(run.leads[1].instagramUsername, 'about_studio_ig');
+    assert.equal(run.leads[1].instagramSourceUrl, 'https://aboutstudio.co/about');
+    assert.equal(run.leads[2].companyName, 'No Instagram Valid Clinic');
+    assert.equal(run.leads[2].instagramProfileStatus, 'NOT_FOUND');
 
-    assert.equal(filteredRun.exclusionBreakdown.instagramFollowersBelowMin, 1);
-    assert.equal(filteredRun.exclusionBreakdown.instagramFollowersAboveMax, 1);
-    assert.equal(filteredRun.exclusionBreakdown.instagramFollowersUnavailable, 1);
-    assert.equal(filteredRun.exclusionBreakdown.invalidWebsite, 1, 'Broken site must be attributed to invalidWebsite, not missingEmail');
-    assert.equal(filteredRun.exclusionBreakdown.missingEmail, 1);
-    assert.equal(filteredRun.exclusionBreakdown.missingPhone, 1);
-    assert.equal(filteredRun.exclusionBreakdown.totalExcluded, 6);
-    assert.equal(filteredRun.searchReport.reconciled, true);
-    assert.equal(
-      filteredRun.leads.length + filteredRun.exclusionBreakdown.totalExcluded,
-      filteredRun.searchReport.candidatesDiscovered
-    );
-
-    // Run B: Follower filtering disabled (empty min/max) -> all 4 leads with full mandatory contact info qualify
-    const unfilteredRun = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
-      niche: 'Wellness Clinic',
-      country: 'USA',
-      city: 'Austin',
-      enrichContacts: true,
-      minInstagramFollowers: undefined,
-      maxInstagramFollowers: undefined
-    });
-
-    assert.equal(unfilteredRun.leads.length, 4);
-    assert.equal(unfilteredRun.exclusionBreakdown.instagramFollowersBelowMin, 0);
-    assert.equal(unfilteredRun.exclusionBreakdown.instagramFollowersAboveMax, 0);
-    assert.equal(unfilteredRun.exclusionBreakdown.instagramFollowersUnavailable, 0);
-    assert.equal(unfilteredRun.exclusionBreakdown.totalExcluded, 3);
-    assert.equal(unfilteredRun.searchReport.reconciled, true);
-
-    // Run C: Range that rejects ALL candidates (e.g. 50,000 - 100,000) -> 0 final leads, exact reconciliation
-    const zeroResultRun = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
-      niche: 'Wellness Clinic',
-      country: 'USA',
-      city: 'Austin',
-      enrichContacts: true,
-      minInstagramFollowers: 50000,
-      maxInstagramFollowers: 100000
-    });
-
-    assert.equal(zeroResultRun.leads.length, 0);
-    assert.equal(zeroResultRun.exclusionBreakdown.instagramFollowersBelowMin, 3);
-    assert.equal(zeroResultRun.exclusionBreakdown.instagramFollowersUnavailable, 1);
-    assert.equal(zeroResultRun.exclusionBreakdown.invalidWebsite, 1);
-    assert.equal(zeroResultRun.exclusionBreakdown.missingEmail, 1);
-    assert.equal(zeroResultRun.exclusionBreakdown.missingPhone, 1);
-    assert.equal(zeroResultRun.exclusionBreakdown.totalExcluded, 7);
-    assert.equal(zeroResultRun.searchReport.reconciled, true);
+    assert.equal(run.exclusionBreakdown.invalidWebsite, 1);
+    assert.equal(run.exclusionBreakdown.missingEmail, 1);
+    assert.equal(run.exclusionBreakdown.missingPhone, 1);
+    assert.equal(run.exclusionBreakdown.totalExcluded, 3);
+    assert.equal(run.searchReport.reconciled, true);
   } finally {
     globalThis.fetch = originalFetch;
     if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
@@ -407,12 +337,14 @@ test('11. Pipeline E2E: Enrichment runs BEFORE mandatory validation & follower e
   }
 });
 
-test('12. Instagram PROFILE_FOUND is distinguished from FOLLOWER_COUNT_UNAVAILABLE with error reason & timestamp', async () => {
+test('12. InstagramDiscoveryService extracts handle via public website without calling Meta Graph API', async () => {
   const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
   const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const urlStr = typeof input === 'string' ? input : input.toString();
+    calledUrls.push(urlStr);
     if (urlStr.startsWith('https://dietstudio.co.in')) {
       return new Response(
         '<html><body><a href="mailto:care@dietstudio.co.in">Email</a><a href="https://instagram.com/dietstudio_in/">IG</a></body></html>',
@@ -436,55 +368,44 @@ test('12. Instagram PROFILE_FOUND is distinguished from FOLLOWER_COUNT_UNAVAILAB
     });
 
     assert.equal(res.instagramUsername, 'dietstudio_in');
+    assert.equal(res.instagramProfileUrl, 'https://www.instagram.com/dietstudio_in/');
     assert.equal(res.instagramProfileStatus, 'PROFILE_FOUND');
-    assert.equal(res.instagramFollowerStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
-    assert.equal(res.instagramFollowers, undefined);
-    assert.equal(res.instagramFollowersSource, undefined);
-    assert.ok(res.instagramFollowersRetrievedAt);
-    assert.match(res.instagramFollowerErrorReason || '', /accounts\/login|auth wall/i);
+    assert.ok(res.instagramSourceUrl?.startsWith('https://dietstudio.co.in'));
+    assert.equal(calledUrls.some((u) => u.includes('graph.facebook.com') || u.includes('graph.instagram.com')), false);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('13. Reliable Instagram follower count stores source & timestamp (Instagram public profile & Website JSON-LD InteractionCounter)', async () => {
+test('13. JSON-LD sameAs and OpenGraph metadata store source URL & attribution cleanly during enrichment merge', async () => {
   const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
   const { mergeEnrichmentIntoLead } = await import('../src/server/leadEnrichmentService');
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const urlStr = typeof input === 'string' ? input : input.toString();
-    if (urlStr.startsWith('https://pubcount.co')) {
+    if (urlStr.startsWith('https://ogclinic.co')) {
       return new Response(
-        '<html><body><a href="mailto:hello@pubcount.co">Mail</a><a href="https://www.instagram.com/pubcount_ig/">IG</a></body></html>',
+        `<html><head>
+          <meta property="og:see_also" content="https://www.instagram.com/ogclinic_care/" />
+          <meta name="instagram:creator" content="@ogclinic_care" />
+        </head><body><a href="mailto:hello@ogclinic.co">Mail</a></body></html>`,
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-    if (urlStr.includes('instagram.com/pubcount_ig')) {
-      return new Response(
-        '<html><head><meta property="og:title" content="@pubcount_ig" /><script>window._sharedData={"followers_count":1840};</script></head></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.startsWith('https://jsonldcount.co')) {
+    if (urlStr.startsWith('https://jsonldclinic.co')) {
       return new Response(
         `<html><head><script type="application/ld+json">{
           "@context":"https://schema.org",
           "@type":"Organization",
           "name":"JsonLd Clinic",
-          "email":"info@jsonldcount.co",
-          "sameAs":["https://www.instagram.com/jsonldcount_ig/"],
-          "interactionStatistic":{
-            "@type":"InteractionCounter",
-            "interactionType":"https://schema.org/FollowAction",
-            "interactionService":{"@type":"WebSite","name":"Instagram","url":"https://www.instagram.com/jsonldcount_ig/"},
-            "userInteractionCount":925
-          }
+          "email":"info@jsonldclinic.co",
+          "sameAs":["https://www.instagram.com/jsonld_official/"]
         }</script></head><body></body></html>`,
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
-    if (urlStr.includes('instagram.com/jsonldcount_ig')) {
+    if (urlStr.includes('instagram.com/')) {
       return new Response('<html><head><title>Instagram</title></head><body>SPA</body></html>', {
         status: 200,
         headers: { 'Content-Type': 'text/html' }
@@ -495,35 +416,32 @@ test('13. Reliable Instagram follower count stores source & timestamp (Instagram
 
   try {
     const r1 = await InstagramDiscoveryService.discoverForLead({
-      fullName: 'PubCount Clinic',
-      companyName: 'PubCount Clinic',
-      businessWebsite: 'https://pubcount.co'
+      fullName: 'OG Clinic',
+      companyName: 'OG Clinic',
+      businessWebsite: 'https://ogclinic.co'
     });
     assert.equal(r1.instagramProfileStatus, 'PROFILE_FOUND');
-    assert.equal(r1.instagramFollowerStatus, 'RETRIEVED');
-    assert.equal(r1.instagramFollowers, 1840);
-    assert.equal(r1.instagramFollowersSource, 'Instagram Public Profile');
-    assert.ok(r1.instagramFollowersRetrievedAt);
+    assert.equal(r1.instagramUsername, 'ogclinic_care');
+    assert.equal(r1.instagramProfileUrl, 'https://www.instagram.com/ogclinic_care/');
+    assert.ok(r1.instagramSourceUrl?.startsWith('https://ogclinic.co'));
 
     const r2 = await InstagramDiscoveryService.discoverForLead({
       fullName: 'JsonLd Clinic',
       companyName: 'JsonLd Clinic',
-      businessWebsite: 'https://jsonldcount.co'
+      businessWebsite: 'https://jsonldclinic.co'
     });
     assert.equal(r2.instagramProfileStatus, 'PROFILE_FOUND');
-    assert.equal(r2.instagramFollowerStatus, 'RETRIEVED');
-    assert.equal(r2.instagramFollowers, 925);
-    assert.equal(r2.instagramFollowersSource, 'Website JSON-LD (InteractionCounter)');
-    assert.ok(r2.instagramFollowersRetrievedAt);
+    assert.equal(r2.instagramUsername, 'jsonld_official');
+    assert.equal(r2.instagramDiscoverySource, 'Official Business Website');
+    assert.match(r2.instagramVerificationEvidence, /JSON-LD/i);
 
     const merged = mergeEnrichmentIntoLead(
-      { ...baseLead, businessEmail: undefined, instagramFollowers: undefined },
+      { ...baseLead, businessEmail: undefined },
       r2
     );
-    assert.equal(merged.instagramFollowerStatus, 'RETRIEVED');
-    assert.equal(merged.instagramFollowers, 925);
-    assert.equal(merged.instagramFollowersSource, 'Website JSON-LD (InteractionCounter)');
-    assert.ok(merged.instagramFollowersRetrievedAt);
+    assert.equal(merged.instagramUsername, 'jsonld_official');
+    assert.equal(merged.instagramProfileUrl, 'https://www.instagram.com/jsonld_official/');
+    assert.equal(merged.instagramSourceUrl, r2.instagramSourceUrl);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -601,7 +519,6 @@ test('16. Summary metrics and Detailed exclusion diagnostics reconcile identical
       profileUrl: 'https://maps.google.com/?cid=1',
       businessWebsite: undefined,
       businessEmail: undefined,
-      instagramFollowers: undefined,
       enrichedAt: '2026-11-29T00:00:00.000Z'
     },
     // 2. Enrichment timed out AND also missing email -> primary: otherErrors, secondary: alsoMissingEmail + enrichmentIncomplete
@@ -609,7 +526,6 @@ test('16. Summary metrics and Detailed exclusion diagnostics reconcile identical
       ...baseLead,
       profileUrl: 'https://maps.google.com/?cid=2',
       businessEmail: undefined,
-      instagramFollowers: undefined,
       enrichmentError: 'Enrichment timed out before completion'
     },
     // 3. Genuine missing email after completed enrichment -> primary: missingEmail
@@ -617,7 +533,6 @@ test('16. Summary metrics and Detailed exclusion diagnostics reconcile identical
       ...baseLead,
       profileUrl: 'https://maps.google.com/?cid=3',
       businessEmail: undefined,
-      instagramFollowers: undefined,
       enrichedAt: '2026-11-29T00:00:00.000Z'
     },
     // 4. Genuine missing phone -> primary: missingPhone
@@ -625,18 +540,15 @@ test('16. Summary metrics and Detailed exclusion diagnostics reconcile identical
       ...baseLead,
       profileUrl: 'https://maps.google.com/?cid=4',
       businessPhone: undefined,
-      instagramFollowers: undefined,
       enrichedAt: '2026-11-29T00:00:00.000Z'
     },
-    // 5. Qualifying lead with IG profile found, no follower count
+    // 5. Qualifying lead with IG profile found
     {
       ...baseLead,
       profileUrl: 'https://maps.google.com/?cid=5',
       instagramUsername: 'dietdivine_official',
       instagramProfileUrl: 'https://www.instagram.com/dietdivine_official/',
       instagramProfileStatus: 'PROFILE_FOUND',
-      instagramFollowerStatus: 'FOLLOWER_COUNT_UNAVAILABLE',
-      instagramFollowers: undefined,
       enrichedAt: '2026-11-29T00:00:00.000Z'
     }
   ];
@@ -666,8 +578,6 @@ test('16. Summary metrics and Detailed exclusion diagnostics reconcile identical
   assert.equal(res.searchReport.secondaryIssues?.alsoMissingEmail, 2);
   assert.equal(res.searchReport.secondaryIssues?.enrichmentIncomplete, 1);
   assert.equal(res.searchReport.instagramProfileFound, 1);
-  assert.equal(res.searchReport.followerCountRetrieved, 0);
-  assert.equal(res.searchReport.instagramFollowersUnavailable, 1);
 });
 
 test('17. Batch of 20 businesses completes enrichment for all 20 without dropping chunks 3-5', async () => {
@@ -734,14 +644,12 @@ test('17. Batch of 20 businesses completes enrichment for all 20 without droppin
     assert.equal(result.searchReport.candidatesDiscovered, 20);
     assert.equal(result.searchReport.successfullyEnriched, 20);
     assert.equal(result.searchReport.instagramProfileFound, 20);
-    assert.equal(result.searchReport.followerCountRetrieved, 0);
-    assert.equal(result.searchReport.instagramFollowersUnavailable, 20);
     assert.equal(result.leads.length, 20);
     assert.equal(result.exclusionBreakdown.otherErrors, 0);
     assert.equal(result.searchReport.reconciled, true);
     assert.equal(result.leads[19].emailSourceUrl, 'https://nutriclinic20.co.in/contact');
     assert.equal(result.leads[19].instagramProfileStatus, 'PROFILE_FOUND');
-    assert.equal(result.leads[19].instagramFollowerStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
+    assert.equal(result.leads[19].instagramSourceUrl, 'https://nutriclinic20.co.in/contact');
   } finally {
     globalThis.fetch = originalFetch;
     if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
@@ -911,7 +819,7 @@ test('21. Returns perLeadDiagnostics for all candidates and populated pipelineTr
     assert.equal(res.perLeadDiagnostics[0].finalQualificationStatus, 'QUALIFIED');
     assert.equal(res.perLeadDiagnostics[0].extractedEmail, 'care@qualified-diet.in');
     assert.equal(res.perLeadDiagnostics[0].instagramDiscoveryStatus, 'PROFILE_FOUND');
-    assert.equal(res.perLeadDiagnostics[0].followerExtractionStatus, 'FOLLOWER_COUNT_UNAVAILABLE');
+    assert.equal(res.perLeadDiagnostics[0].instagramUsername, 'qualified_diet_ig');
 
     assert.equal(res.perLeadDiagnostics[1].businessName, 'No Email Diet Clinic');
     assert.equal(res.perLeadDiagnostics[1].finalQualificationStatus, 'EXCLUDED');
@@ -940,1073 +848,169 @@ test('22. BuildVersionInfo returns non-secret build metadata', async () => {
   assert.ok(serverInfo.appVersion);
 });
 
-test('23. 500-2000 boundary filtering, null-safety, and follower normalization rules', () => {
-  // Normalization checks
-  assert.equal(normalizeFollowerCount(null), undefined);
-  assert.equal(normalizeFollowerCount(undefined), undefined);
-  assert.equal(normalizeFollowerCount(''), undefined);
-  assert.equal(normalizeFollowerCount('N/A'), undefined);
-  assert.equal(normalizeFollowerCount('FOLLOWER_COUNT_UNAVAILABLE'), undefined);
-  assert.equal(normalizeFollowerCount('500+ connections'), undefined);
-  assert.equal(normalizeFollowerCount('1,250'), 1250);
-  assert.equal(normalizeFollowerCount('1.5k'), 1500);
-  assert.equal(normalizeFollowerCount('850 followers'), 850);
+test('23. Public HTML & OpenGraph IG extraction supports og:url, al:ios:url, al:android:url, instagr.am, canonical, and deep links', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
 
-  // LinkedIn connections string must not masquerade as Instagram followers
-  assert.equal(
-    getLeadFollowerCount({
-      ...baseLead,
-      instagramFollowers: undefined,
-      connectionsOrFollowers: '500+ connections'
-    }),
-    undefined
-  );
+  const ogHtml = '<html><head><meta property="og:url" content="https://www.instagram.com/og_studio_official/" /></head></html>';
+  assert.equal(InstagramDiscoveryService.parseInstagramUsernameFromHtml(ogHtml)?.username, 'og_studio_official');
 
-  // Null min/max bounds must NOT activate follower filtering
-  assert.equal(
-    isFollowerFilterActive({
-      minInstagramFollowers: null as any,
-      maxInstagramFollowers: null as any,
-      jobTitles: ['Dietitian'],
-      industry: [],
-      country: 'India',
-      seniority: [],
-      companySize: [],
-      maxLeads: 50
-    }),
-    false
-  );
+  const appLinkHtml = '<html><head><meta property="al:ios:url" content="instagram://user?username=ios_clinic_brand" /></head></html>';
+  assert.equal(InstagramDiscoveryService.parseInstagramUsernameFromHtml(appLinkHtml)?.username, 'ios_clinic_brand');
 
-  const candidates: RawLead[] = [
-    { ...baseLead, companyName: 'Exact Min 500', profileUrl: 'https://maps.google.com/?cid=9001', instagramUsername: 'min500', instagramFollowers: 500 },
-    { ...baseLead, companyName: 'Exact Max 2000', profileUrl: 'https://maps.google.com/?cid=9002', instagramUsername: 'max2000', instagramFollowers: 2000 },
-    { ...baseLead, companyName: 'Below 499', profileUrl: 'https://maps.google.com/?cid=9003', instagramUsername: 'below499', instagramFollowers: 499 },
-    { ...baseLead, companyName: 'Above 2001', profileUrl: 'https://maps.google.com/?cid=9004', instagramUsername: 'above2001', instagramFollowers: 2001 },
-    { ...baseLead, companyName: 'Null Count', profileUrl: 'https://maps.google.com/?cid=9005', instagramUsername: 'nullcount', instagramFollowers: null as any },
-    { ...baseLead, companyName: 'Empty Snake Count', profileUrl: 'https://maps.google.com/?cid=9006', instagramUsername: 'emptysnake', instagramFollowers: undefined, instagram_followers: '' } as any,
-    { ...baseLead, companyName: 'Within Missing Email', profileUrl: 'https://maps.google.com/?cid=9007', businessEmail: undefined, instagramUsername: 'nomail1200', instagramFollowers: 1200 }
-  ];
+  const shortLinkHtml = '<html><body><footer><a href="https://instagr.am/short_handle_co/">IG</a></body></html>';
+  assert.equal(InstagramDiscoveryService.parseInstagramUsernameFromHtml(shortLinkHtml)?.username, 'short_handle_co');
 
-  const res = filterAndDeduplicateLeads(candidates, {
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    jobTitles: ['Dietitian'],
+  const deepLinkHtml = '<html><body><a href="instagram://user?username=deep_link_biz">Open App</a></body></html>';
+  assert.equal(InstagramDiscoveryService.parseInstagramUsernameFromHtml(deepLinkHtml)?.username, 'deep_link_biz');
+
+  const canonicalHtml = '<html><head><link rel="canonical" href="https://www.instagram.com/canonical_practice/" /></head></html>';
+  assert.equal(InstagramDiscoveryService.parseInstagramUsernameFromHtml(canonicalHtml)?.username, 'canonical_practice');
+});
+
+test('24. Instagram-only leads pass deduplication, CSV export, and Google Sheets export filtering', () => {
+  const igOnlyRaw: RawLead = {
+    fullName: '',
+    headline: '',
+    currentJobTitle: '',
+    companyName: '',
+    location: 'Mumbai, India',
+    profileUrl: '',
+    instagramUsername: '@ig_only_bakery',
+    instagramProfileUrl: 'https://www.instagram.com/ig_only_bakery/',
+    instagramSourceUrl: 'https://bakery.example/contact',
+    instagramProfileStatus: 'PROFILE_FOUND',
+    leadType: 'business'
+  };
+
+  const dedupe = filterAndDeduplicateLeads([igOnlyRaw], {
+    jobTitles: ['Bakery'],
     industry: [],
     country: 'India',
     seniority: [],
     companySize: [],
-    maxLeads: 50
+    maxLeads: 10
   });
-
-  // Exact 500 & 2000 qualify; Missing Email still excluded even if followers are in range
-  assert.equal(res.finalUniqueLeads.length, 2);
-  assert.deepEqual(
-    res.finalUniqueLeads.map((l) => l.companyName),
-    ['Exact Min 500', 'Exact Max 2000']
-  );
-
-  assert.equal(res.exclusionBreakdown.instagramFollowersBelowMin, 1);
-  assert.equal(res.exclusionBreakdown.instagramFollowersAboveMax, 1);
-  // Null & empty counts must NEVER be coerced to 0 / BelowMin; must be FOLLOWER_COUNT_UNAVAILABLE
-  assert.equal(res.exclusionBreakdown.instagramFollowersUnavailable, 2);
-  assert.equal(res.exclusionBreakdown.missingEmail, 1);
-
-  assert.equal(res.searchReport.followerFilterActive, true);
-  assert.equal(res.searchReport.followerRangeMin, 500);
-  assert.equal(res.searchReport.followerRangeMax, 2000);
-  assert.equal(res.searchReport.instagramFollowersBelowMin, 1);
-  assert.equal(res.searchReport.instagramFollowersAboveMax, 1);
-  assert.equal(res.searchReport.instagramFollowersExcludedUnavailable, 2);
-  assert.equal(res.searchReport.instagramFollowersWithinRange, 3);
-  assert.equal(res.searchReport.reconciled, true);
-});
-
-test('24. Authorized Meta Instagram Graph API (business_discovery) retrieves follower counts and redacts token on errors', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
-
-  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
-  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
-  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const originalFetch = globalThis.fetch;
-
-  SalesPilotMapsProvider.resetDiagnostics();
-  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
-  process.env.SALESPILOT_MAPS_API_KEY = 'sp_key_test';
-  process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_SECRET_IG_TOKEN_998877';
-  process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400000000001';
-
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const urlStr = typeof input === 'string' ? input : input.toString();
-    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
-      return new Response(
-        JSON.stringify({
-          results: [
-            {
-              businessName: 'Graph Qualified Clinic',
-              phone: '+91 98200 10101',
-              website: 'https://graph-qualified.in',
-              sourceReference: 'https://maps.google.com/?cid=801'
-            },
-            {
-              businessName: 'Graph Below Min Clinic',
-              phone: '+91 98200 10102',
-              website: 'https://graph-below.in',
-              sourceReference: 'https://maps.google.com/?cid=802'
-            },
-            {
-              businessName: 'Graph Personal Account Clinic',
-              phone: '+91 98200 10103',
-              website: 'https://graph-personal.in',
-              sourceReference: 'https://maps.google.com/?cid=803'
-            }
-          ]
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (urlStr.startsWith('https://graph-qualified.in')) {
-      return new Response(
-        '<html><body><a href="mailto:care@graph-qualified.in">Email</a><a href="https://instagram.com/clinic_qualified/">IG</a></body></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.startsWith('https://graph-below.in')) {
-      return new Response(
-        '<html><body><a href="mailto:care@graph-below.in">Email</a><a href="https://instagram.com/clinic_below/">IG</a></body></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.startsWith('https://graph-personal.in')) {
-      return new Response(
-        '<html><body><a href="mailto:care@graph-personal.in">Email</a><a href="https://instagram.com/clinic_personal/">IG</a></body></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-
-    if (urlStr.includes('graph.facebook.com/v26.0/17841400000000001')) {
-      if (urlStr.includes('clinic_qualified')) {
-        return new Response(
-          JSON.stringify({
-            business_discovery: {
-              username: 'clinic_qualified',
-              followers_count: 1450
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('clinic_below')) {
-        return new Response(
-          JSON.stringify({
-            business_discovery: {
-              username: 'clinic_below',
-              followers_count: 320
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('clinic_personal')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              message: 'Cannot find User for token EAAG_SECRET_IG_TOKEN_998877'
-            }
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-    }
-
-    if (urlStr.includes('instagram.com/')) {
-      return new Response(null, {
-        status: 302,
-        headers: { location: 'https://www.instagram.com/accounts/login/' }
-      });
-    }
-    return new Response('Not Found', { status: 404 });
-  }) as typeof fetch;
-
-  try {
-    const graphSingle = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('clinic_qualified');
-    assert.equal(graphSingle.found, true);
-    assert.equal(graphSingle.followerCount, 1450);
-    assert.equal(graphSingle.source, 'Instagram Graph API (business_discovery)');
-
-    const graphErr = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('clinic_personal');
-    assert.equal(graphErr.found, false);
-    assert.equal(
-      (graphErr.errorReason || '').includes('EAAG_SECRET_IG_TOKEN_998877'),
-      false,
-      'Access token must always be redacted from error messages'
-    );
-
-    const pipeline = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
-      niche: 'Clinical Dietitian',
-      country: 'India',
-      enrichContacts: true,
-      minInstagramFollowers: 500,
-      maxInstagramFollowers: 2000
-    });
-
-    assert.equal(pipeline.leads.length, 1);
-    assert.equal(pipeline.leads[0].companyName, 'Graph Qualified Clinic');
-    assert.equal(pipeline.leads[0].instagramFollowers, 1450);
-    assert.equal(pipeline.leads[0].instagramFollowersSource, 'Instagram Graph API (business_discovery)');
-    assert.equal(pipeline.searchReport.instagramProfileFound, 3);
-    assert.equal(pipeline.searchReport.followerCountRetrieved, 2);
-    assert.equal(pipeline.searchReport.instagramFollowersWithinRange, 1);
-    assert.equal(pipeline.searchReport.instagramFollowersBelowMin, 1);
-    assert.equal(pipeline.searchReport.instagramFollowersAboveMax, 0);
-    assert.equal(pipeline.searchReport.instagramFollowersExcludedUnavailable, 1);
-    assert.equal(pipeline.searchReport.reconciled, true);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
-    else delete process.env.SALESPILOT_MAPS_API_URL;
-    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
-    else delete process.env.SALESPILOT_MAPS_API_KEY;
-    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    SalesPilotMapsProvider.resetDiagnostics();
-  }
-});
-
-test('25. Classifies Meta Graph API AUTH_ERROR, PERMISSION_ERROR, and RATE_LIMIT accurately in searchReport and diagnostics without leaking tokens', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const { SalesPilotMapsProvider } = await import('../src/server/salesPilotMapsProvider');
-
-  assert.equal(
-    InstagramDiscoveryService.classifyGraphApiError(
-      400,
-      { error: { code: 190, message: 'Error validating access token: The session is invalid because the user logged out.' } },
-      'Error validating access token: The session is invalid because the user logged out.'
-    ),
-    'AUTH_ERROR'
-  );
-  assert.equal(
-    InstagramDiscoveryService.classifyGraphApiError(
-      403,
-      { error: { code: 10, message: 'Application does not have permission for this action' } },
-      'Application does not have permission for this action'
-    ),
-    'PERMISSION_ERROR'
-  );
-  assert.equal(
-    InstagramDiscoveryService.classifyGraphApiError(
-      429,
-      { error: { code: 4, message: 'Application request limit reached' } },
-      'Application request limit reached'
-    ),
-    'RATE_LIMIT'
-  );
-
-  const prevUrl = process.env.SALESPILOT_MAPS_API_URL;
-  const prevKey = process.env.SALESPILOT_MAPS_API_KEY;
-  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const originalFetch = globalThis.fetch;
-
-  SalesPilotMapsProvider.resetDiagnostics();
-  process.env.SALESPILOT_MAPS_API_URL = 'https://salespilot.example.com/api/v1/googlemaps/search';
-  process.env.SALESPILOT_MAPS_API_KEY = 'sp_key_diag';
-  process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_EXPIRED_SESSION_SECRET_TOKEN';
-  process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400000000002';
-
-  const igDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-  assert.equal(igDiag.configured, true);
-  assert.equal(igDiag.hasAccessToken, true);
-  assert.equal(igDiag.hasAccountId, true);
-  assert.equal(JSON.stringify(igDiag).includes('EAAG_EXPIRED_SESSION_SECRET_TOKEN'), false);
-
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const urlStr = typeof input === 'string' ? input : input.toString();
-    if (urlStr === 'https://salespilot.example.com/api/v1/googlemaps/search') {
-      return new Response(
-        JSON.stringify({
-          results: [
-            {
-              businessName: 'Clinic One',
-              phone: '+91 98200 20201',
-              website: 'https://clinic-one.in',
-              sourceReference: 'https://maps.google.com/?cid=901'
-            },
-            {
-              businessName: 'Clinic Two',
-              phone: '+91 98200 20202',
-              website: 'https://clinic-two.in',
-              sourceReference: 'https://maps.google.com/?cid=902'
-            }
-          ]
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (urlStr.startsWith('https://clinic-one.in')) {
-      return new Response(
-        '<html><body><a href="mailto:hi@clinic-one.in">Email</a><a href="https://instagram.com/clinic_one_ig/">IG</a></body></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.startsWith('https://clinic-two.in')) {
-      return new Response(
-        '<html><body><a href="mailto:hi@clinic-two.in">Email</a><a href="https://instagram.com/clinic_two_ig/">IG</a></body></html>',
-        { status: 200, headers: { 'Content-Type': 'text/html' } }
-      );
-    }
-    if (urlStr.includes('graph.facebook.com')) {
-      return new Response(
-        JSON.stringify({
-          error: {
-            code: 190,
-            message:
-              'Error validating access token: The session is invalid because the user logged out. Token EAAG_EXPIRED_SESSION_SECRET_TOKEN'
-          }
-        }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    if (urlStr.includes('instagram.com/')) {
-      return new Response(null, {
-        status: 302,
-        headers: { location: 'https://www.instagram.com/accounts/login/' }
-      });
-    }
-    return new Response('Not Found', { status: 404 });
-  }) as typeof fetch;
-
-  try {
-    const pipeline = await SalesPilotMapsProvider.discoverAndEnrichBusinesses({
-      niche: 'Clinical Dietitian',
-      country: 'India',
-      enrichContacts: true,
-      minInstagramFollowers: 500,
-      maxInstagramFollowers: 2000
-    });
-
-    assert.equal(pipeline.leads.length, 0);
-    assert.equal(pipeline.searchReport.instagramProfileFound, 2);
-    assert.equal(pipeline.searchReport.followerCountRetrieved, 0);
-    assert.equal(pipeline.searchReport.followerApiRequestsAttempted, 2);
-    assert.equal(pipeline.searchReport.followerApiAuthFailures, 2);
-    assert.equal(pipeline.searchReport.followerApiPermissionFailures, 0);
-    assert.equal(pipeline.searchReport.followerApiRateLimits, 0);
-    assert.equal(pipeline.searchReport.followerApiStatus, 'AUTH_FAILED');
-    assert.match(pipeline.searchReport.followerApiFailureMessage || '', /session is invalid because the user logged out/i);
-    assert.equal(
-      JSON.stringify(pipeline).includes('EAAG_EXPIRED_SESSION_SECRET_TOKEN'),
-      false,
-      'Access token must never appear in pipeline output or diagnostics'
-    );
-    assert.equal(pipeline.perLeadDiagnostics[0].followerErrorCategory, 'AUTH_ERROR');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevUrl !== undefined) process.env.SALESPILOT_MAPS_API_URL = prevUrl;
-    else delete process.env.SALESPILOT_MAPS_API_URL;
-    if (prevKey !== undefined) process.env.SALESPILOT_MAPS_API_KEY = prevKey;
-    else delete process.env.SALESPILOT_MAPS_API_KEY;
-    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    SalesPilotMapsProvider.resetDiagnostics();
-    const { InstagramDiscoveryService: IgSvc } = await import('../src/server/instagramDiscoveryService');
-    IgSvc.resetGraphDiagnostics();
-  }
-});
-
-test('26. Secure Instagram Graph token-validation diagnostic verifies config, shows sanitized OAuthException 190, and only reports Connected after live business_discovery succeeds', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const prevIgVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
-  const originalFetch = globalThis.fetch;
-
-  InstagramDiscoveryService.resetGraphDiagnostics();
-
-  try {
-    // 1. Missing or placeholder credentials -> Not Configured (never Connected or Configured)
-    delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    const unconfiguredDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(unconfiguredDiag.configured, false);
-    assert.equal(unconfiguredDiag.hasAccessToken, false);
-    assert.equal(unconfiguredDiag.hasAccountId, false);
-    assert.equal(unconfiguredDiag.connectionStatus, 'Not Configured');
-
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'your-instagram-access-token';
-    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = 'your-instagram-business-account-id';
-    const placeholderDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(placeholderDiag.configured, false);
-    assert.equal(placeholderDiag.hasAccessToken, false);
-    assert.equal(placeholderDiag.hasAccountId, false);
-    assert.equal(placeholderDiag.accountIdMasked, null);
-    assert.equal(placeholderDiag.connectionStatus, 'Not Configured');
-    const placeholderVal = await InstagramDiscoveryService.validateGraphApiToken({ testUsername: 'instagram' });
-    assert.equal(placeholderVal.configured, false);
-    assert.equal(placeholderVal.connectionStatus, 'Not Configured');
-    assert.equal(placeholderVal.authenticated, false);
-    assert.match(placeholderVal.errorMessage || '', /placeholder detected/i);
-    InstagramDiscoveryService.resetGraphDiagnostics();
-
-    // 2. Credentials configured + custom Graph API version, not yet tested -> Not Tested (never Connected)
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE';
-    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841400998877665';
-    process.env.INSTAGRAM_GRAPH_API_VERSION = 'v22.0';
-
-    const untestedDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(untestedDiag.configured, true);
-    assert.equal(untestedDiag.hasAccessToken, true);
-    assert.equal(untestedDiag.hasAccountId, true);
-    assert.equal(untestedDiag.accountIdValidFormat, true);
-    assert.equal(untestedDiag.accountIdMasked, '1784***7665');
-    assert.equal(untestedDiag.apiVersion, 'v22.0');
-    assert.equal(untestedDiag.connectionStatus, 'Not Tested');
-    assert.equal(JSON.stringify(untestedDiag).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'), false);
-
-    // 3. Meta Graph API returns OAuthException code 190 -> Authentication Failed + exact sanitized error
-    globalThis.fetch = (async () => {
-      return new Response(
-        JSON.stringify({
-          error: {
-            message:
-              'Error validating access token: The session is invalid because the user logged out. access_token=EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE',
-            type: 'OAuthException',
-            code: 190
-          }
-        }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
-
-    const failedVal = await InstagramDiscoveryService.validateGraphApiToken({ testUsername: 'instagram' });
-    assert.equal(failedVal.configured, true);
-    assert.equal(failedVal.authenticated, false);
-    assert.equal(failedVal.connectionStatus, 'Authentication Failed');
-    assert.equal(failedVal.errorCode, 190);
-    assert.equal(failedVal.followerCountReturned, false);
-    assert.match(failedVal.errorMessage || '', /session is invalid because the user logged out/i);
-    assert.equal(
-      JSON.stringify(failedVal).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'),
-      false,
-      'Access token must strictly be redacted from validation response'
-    );
-    assert.equal(InstagramDiscoveryService.getGraphApiDiagnostics().connectionStatus, 'Authentication Failed');
-
-    // 4. Real Graph API auth + business_discovery succeeds -> Connected + follower_count returned
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const urlStr = typeof input === 'string' ? input : input.toString();
-      assert.ok(urlStr.includes('graph.facebook.com/v22.0/17841400998877665'));
-      if (urlStr.includes('fields=id,username,name,followers_count')) {
-        return new Response(
-          JSON.stringify({
-            id: '17841400998877665',
-            username: 'our_business_account',
-            name: 'Our Business Account',
-            followers_count: 1420
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('business_discovery.username(diet_creator_demo)')) {
-        return new Response(
-          JSON.stringify({
-            business_discovery: {
-              username: 'diet_creator_demo',
-              name: 'Diet Creator Demo',
-              followers_count: 1280
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      return new Response('Not Found', { status: 404 });
-    }) as typeof fetch;
-
-    const okVal = await InstagramDiscoveryService.validateGraphApiToken({
-      testUsername: 'diet_creator_demo'
-    });
-    assert.equal(okVal.configured, true);
-    assert.equal(okVal.authenticated, true);
-    assert.equal(okVal.connectionStatus, 'Connected');
-    assert.equal(okVal.businessDiscoveryTested, true);
-    assert.equal(okVal.testedUsername, 'diet_creator_demo');
-    assert.equal(okVal.followerCountReturned, true);
-    assert.equal(okVal.followerCount, 1280);
-    assert.equal(okVal.accountProfile?.username, 'our_business_account');
-    assert.equal(okVal.errorMessage, null);
-    assert.equal(JSON.stringify(okVal).includes('EAAG_LIVE_OR_TEST_TOKEN_SECRET_VALUE'), false);
-
-    const postSuccessDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(postSuccessDiag.connectionStatus, 'Connected');
-    assert.equal(postSuccessDiag.authenticated, true);
-    assert.equal(postSuccessDiag.lastFollowerCountReturned, true);
-    assert.equal(postSuccessDiag.lastFollowerCount, 1280);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    if (prevIgVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevIgVersion;
-    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-    InstagramDiscoveryService.resetGraphDiagnostics();
-  }
-});
-
-test('27. Meta Graph API v26.0 validates both connected accounts (287 and 0 followers), tracks unavailable profiles vs permission errors, and supports IG Login fallback', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const prevIgToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevIgAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const prevIgVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
-  const originalFetch = globalThis.fetch;
-
-  InstagramDiscoveryService.resetGraphDiagnostics();
-  delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-
-  try {
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_REGENERATED_VALID_TOKEN_XYZ';
-    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
-
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const urlStr = typeof input === 'string' ? input : input.toString();
-      assert.ok(urlStr.includes('graph.facebook.com/v26.0/'), `Expected v26.0 default in ${urlStr}`);
-
-      if (urlStr.includes('/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
-        return new Response(
-          JSON.stringify({
-            id: '17841465081227107',
-            username: 'itz.lucifer_3080',
-            name: 'Lucifer Test',
-            followers_count: 287
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (urlStr.includes('/17841476666328800?') && urlStr.includes('fields=id,username,name,followers_count')) {
-        return new Response(
-          JSON.stringify({
-            id: '17841476666328800',
-            username: 'elite.waveio',
-            name: 'Elite Waveio',
-            followers_count: 0
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (urlStr.includes('business_discovery.username(itz.lucifer_3080)')) {
-        return new Response(
-          JSON.stringify({
-            business_discovery: {
-              username: 'itz.lucifer_3080',
-              followers_count: 287
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (urlStr.includes('business_discovery.username(elite.waveio)')) {
-        return new Response(
-          JSON.stringify({
-            business_discovery: {
-              username: 'elite.waveio',
-              followers_count: 0
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (urlStr.includes('business_discovery.username(personal_private_user)')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              message: 'Invalid user id',
-              type: 'IGApiException',
-              code: 803,
-              error_subcode: 2207013
-            }
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      if (urlStr.includes('business_discovery.username(restricted_target)')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              message: '(#10) Application does not have permission for this action',
-              type: 'OAuthException',
-              code: 10
-            }
-          }),
-          { status: 403, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-
-      return new Response('Not Found', { status: 404 });
-    }) as typeof fetch;
-
-    // Account 1: 17841465081227107 (itz.lucifer_3080, 287 followers)
-    const acct1 = await InstagramDiscoveryService.validateGraphApiToken({
-      igBusinessAccountId: '17841465081227107',
-      testUsername: 'itz.lucifer_3080'
-    });
-    assert.equal(acct1.apiVersion, 'v26.0');
-    assert.equal(acct1.authenticated, true);
-    assert.equal(acct1.connectionStatus, 'Connected');
-    assert.equal(acct1.accountProfile?.username, 'itz.lucifer_3080');
-    assert.equal(acct1.accountProfile?.followersCount, 287);
-    assert.equal(acct1.followerCountReturned, true);
-    assert.equal(acct1.followerCount, 287);
-    assert.equal(JSON.stringify(acct1).includes('EAAG_REGENERATED_VALID_TOKEN_XYZ'), false);
-
-    // Account 2: 17841476666328800 (elite.waveio, 0 followers -> 0 is numeric and valid, never null)
-    const acct2 = await InstagramDiscoveryService.validateGraphApiToken({
-      igBusinessAccountId: '17841476666328800',
-      testUsername: 'elite.waveio'
-    });
-    assert.equal(acct2.apiVersion, 'v26.0');
-    assert.equal(acct2.authenticated, true);
-    assert.equal(acct2.connectionStatus, 'Connected');
-    assert.equal(acct2.accountProfile?.username, 'elite.waveio');
-    assert.equal(acct2.accountProfile?.followersCount, 0);
-    assert.equal(acct2.followerCountReturned, true);
-    assert.equal(acct2.followerCount, 0);
-
-    // Unavailable personal/private target profile -> NOT_FOUND / unavailableProfiles++ without invalidating token
-    const unavailLookup = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('personal_private_user');
-    assert.equal(unavailLookup.found, false);
-    assert.equal(unavailLookup.followerCount, undefined);
-    assert.equal(unavailLookup.errorCategory, 'NOT_FOUND');
-
-    // Permission-restricted external discovery -> PERMISSION_ERROR / permissionErrors++
-    const permLookup = await InstagramDiscoveryService.fetchFollowerCountViaGraphApi('restricted_target');
-    assert.equal(permLookup.found, false);
-    assert.equal(permLookup.errorCategory, 'PERMISSION_ERROR');
-
-    const statsDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.ok((statsDiag.runtimeStats?.apiSuccesses ?? 0) >= 2);
-    assert.ok((statsDiag.runtimeStats?.unavailableProfiles ?? 0) >= 1);
-    assert.ok((statsDiag.runtimeStats?.permissionErrors ?? 0) >= 1);
-
-    // Instagram Login token (IGAA...) authenticates connected account via graph.instagram.com
-    // while accurately reporting external business_discovery requires Facebook Login
-    InstagramDiscoveryService.resetGraphDiagnostics();
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'IGAA_INSTAGRAM_LOGIN_TEST_TOKEN';
-    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
-
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const urlStr = typeof input === 'string' ? input : input.toString();
-      assert.ok(urlStr.includes('graph.instagram.com/v26.0/17841465081227107'));
-      return new Response(
-        JSON.stringify({
-          id: '17841465081227107',
-          user_id: '17841465081227107',
-          username: 'itz.lucifer_3080',
-          followers_count: 287
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
-
-    const igSelfCheck = await InstagramDiscoveryService.validateGraphApiToken({
-      testUsername: 'itz.lucifer_3080'
-    });
-    assert.equal(igSelfCheck.endpointHost, 'graph.instagram.com');
-    assert.equal(igSelfCheck.authenticated, true);
-    assert.equal(igSelfCheck.connectionStatus, 'Connected');
-    assert.equal(igSelfCheck.followerCount, 287);
-
-    const igExternalCheck = await InstagramDiscoveryService.validateGraphApiToken({
-      testUsername: 'external_business_prospect'
-    });
-    assert.equal(igExternalCheck.authenticated, true);
-    assert.equal(igExternalCheck.connectionStatus, 'Permission Error');
-    assert.equal(igExternalCheck.followerCountReturned, false);
-    assert.match(igExternalCheck.errorMessage || '', /Facebook Login token/i);
-
-    // Inclusive filter verification with verified 0 and 287 counts
-    const range0to500 = filterAndDeduplicateLeads(
-      [
-        { ...baseLead, companyName: 'Zero Followers', profileUrl: 'https://maps.google.com/?cid=7001', instagramUsername: 'elite.waveio', instagramFollowers: 0 },
-        { ...baseLead, companyName: 'Lucifer 287', profileUrl: 'https://maps.google.com/?cid=7002', instagramUsername: 'itz.lucifer_3080', instagramFollowers: 287 },
-        { ...baseLead, companyName: 'Null Count', profileUrl: 'https://maps.google.com/?cid=7003', instagramUsername: 'null_profile', instagramFollowers: undefined }
-      ],
-      {
-        minInstagramFollowers: 0,
-        maxInstagramFollowers: 500,
-        jobTitles: [],
-        industry: [],
-        country: 'India',
-        seniority: [],
-        companySize: [],
-        maxLeads: 20
-      }
-    );
-    assert.equal(range0to500.finalUniqueLeads.length, 2);
-    assert.equal(range0to500.exclusionBreakdown.instagramFollowersUnavailable, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevIgToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevIgToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevIgAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevIgAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    if (prevIgVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevIgVersion;
-    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-    InstagramDiscoveryService.resetGraphDiagnostics();
-  }
-});
-
-test('28. Graph API defaults to v26.0 when unset and uses 17841465081227107 as production default while keeping 17841476666328800 override support', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const prevToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const prevVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
-  const prevVercelEnv = process.env.VERCEL_ENV;
-
-  InstagramDiscoveryService.resetGraphDiagnostics();
-
-  try {
-    delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-    delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_VALID_TEST_TOKEN_SAMPLE';
-
-    // Non-production leaves Account ID unconfigured when unset
-    process.env.VERCEL_ENV = 'development';
-    const devDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(devDiag.apiVersion, 'v26.0');
-    assert.equal(devDiag.hasAccessToken, true);
-    assert.equal(devDiag.hasAccountId, false);
-    assert.equal(devDiag.configured, false);
-    assert.equal(devDiag.accountIdMasked, null);
-
-    // Production with valid token defaults Account ID to 17841465081227107 when unset
-    process.env.VERCEL_ENV = 'production';
-    const prodDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(prodDiag.apiVersion, 'v26.0');
-    assert.equal(prodDiag.hasAccessToken, true);
-    assert.equal(prodDiag.hasAccountId, true);
-    assert.equal(prodDiag.configured, true);
-    assert.equal(prodDiag.accountIdMasked, '1784***7107');
-
-    // Second test account (17841476666328800) overrides cleanly
-    const acct2OverrideDiag = InstagramDiscoveryService.getGraphApiDiagnostics({
-      igBusinessAccountId: '17841476666328800'
-    });
-    assert.equal(acct2OverrideDiag.configured, true);
-    assert.equal(acct2OverrideDiag.accountIdMasked, '1784***8800');
-
-    // Placeholder token never falls back to default production Account ID
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'PLACEHOLDER';
-    const placeholderProdDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(placeholderProdDiag.hasAccessToken, false);
-    assert.equal(placeholderProdDiag.hasAccountId, false);
-    assert.equal(placeholderProdDiag.configured, false);
-  } finally {
-    if (prevToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    if (prevVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevVersion;
-    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-    if (prevVercelEnv !== undefined) process.env.VERCEL_ENV = prevVercelEnv;
-    else delete process.env.VERCEL_ENV;
-    InstagramDiscoveryService.resetGraphDiagnostics();
-  }
-});
-
-test('29. Business Discovery #10 forensic diagnostics inspect /me/permissions, /me/accounts, fbtrace_id, and never mark Business Discovery Connected on connected-account profile success alone', async () => {
-  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
-  const prevToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const prevAccountId = process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-  const prevVersion = process.env.INSTAGRAM_GRAPH_API_VERSION;
-  const originalFetch = globalThis.fetch;
-
-  InstagramDiscoveryService.resetGraphDiagnostics();
-  delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-
-  try {
-    process.env.INSTAGRAM_ACCESS_TOKEN = 'EAAG_SECRET_PERM_TEST_TOKEN';
-    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = '17841465081227107';
-
-    // Case A: Missing pages_read_engagement on /me/permissions + Page linked + #10 on business_discovery
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const urlStr = typeof input === 'string' ? input : input.toString();
-      if (urlStr.includes('/v26.0/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
-        return new Response(
-          JSON.stringify({
-            id: '17841465081227107',
-            username: 'itz.lucifer_3080',
-            name: 'Soham Kharat',
-            followers_count: 287
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('/v26.0/me/permissions')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              { permission: 'instagram_basic', status: 'granted' },
-              { permission: 'pages_show_list', status: 'granted' },
-              { permission: 'pages_read_engagement', status: 'declined' }
-            ]
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('/v26.0/me/accounts')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: '100099988877766',
-                name: 'Soham Studio Page',
-                instagram_business_account: {
-                  id: '17841465081227107',
-                  username: 'itz.lucifer_3080'
-                }
-              }
-            ]
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('business_discovery.username(')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              message: '(#10) Application does not have permission for this action',
-              type: 'OAuthException',
-              code: 10,
-              error_subcode: 2108006,
-              fbtrace_id: 'A_TRACE_CODE_10_XYZ'
-            }
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      return new Response('Not Found', { status: 404 });
-    }) as typeof fetch;
-
-    // Even when testing the connected account's own username, business_discovery #10 must NOT report Connected
-    const selfDiscoveryBlocked = await InstagramDiscoveryService.validateGraphApiToken({
-      testUsername: 'itz.lucifer_3080'
-    });
-    assert.equal(selfDiscoveryBlocked.connectedAccountVerified, true);
-    assert.equal(selfDiscoveryBlocked.accountProfile?.username, 'itz.lucifer_3080');
-    assert.equal(selfDiscoveryBlocked.accountProfile?.followersCount, 287);
-    assert.equal(selfDiscoveryBlocked.businessDiscoveryTested, true);
-    assert.equal(selfDiscoveryBlocked.businessDiscoveryAccessible, false);
-    assert.equal(selfDiscoveryBlocked.connectionStatus, 'Permission Error');
-    assert.equal(selfDiscoveryBlocked.businessDiscoveryStatus, 'Permission Error');
-    assert.equal(selfDiscoveryBlocked.followerCountReturned, false);
-    assert.equal(selfDiscoveryBlocked.followerCount, null);
-    assert.equal(selfDiscoveryBlocked.errorCode, 10);
-    assert.equal(selfDiscoveryBlocked.errorSubcode, 2108006);
-    assert.equal(selfDiscoveryBlocked.fbtraceId, 'A_TRACE_CODE_10_XYZ');
-    assert.equal(
-      selfDiscoveryBlocked.requestDiagnostic?.endpoint.includes('access_token'),
-      false,
-      'Sanitized failing endpoint must never include access_token'
-    );
-    assert.ok(selfDiscoveryBlocked.requestDiagnostic?.requestedFields.includes('business_discovery.username(itz.lucifer_3080)'));
-    assert.equal(selfDiscoveryBlocked.permissionDiagnostics?.allRequiredGranted, false);
-    assert.deepEqual(selfDiscoveryBlocked.permissionDiagnostics?.missingRequiredPermissions, ['pages_read_engagement']);
-    assert.equal(selfDiscoveryBlocked.pageAssociation?.status, 'Linked');
-    assert.equal(selfDiscoveryBlocked.pageAssociation?.matchedTargetAccount, true);
-    assert.match(selfDiscoveryBlocked.diagnosisSummary || '', /Missing required Facebook Login permission\(s\) on token: pages_read_engagement/i);
-    assert.equal(JSON.stringify(selfDiscoveryBlocked).includes('EAAG_SECRET_PERM_TEST_TOKEN'), false);
-
-    // Case B: All Facebook Login scopes granted, yet Meta returns #10 -> identifies App Access Tier / App Review Advanced Access
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const urlStr = typeof input === 'string' ? input : input.toString();
-      if (urlStr.includes('/v26.0/17841465081227107?') && urlStr.includes('fields=id,username,name,followers_count')) {
-        return new Response(
-          JSON.stringify({
-            id: '17841465081227107',
-            username: 'itz.lucifer_3080',
-            followers_count: 287
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('/v26.0/me/permissions')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              { permission: 'instagram_basic', status: 'granted' },
-              { permission: 'pages_show_list', status: 'granted' },
-              { permission: 'pages_read_engagement', status: 'granted' }
-            ]
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('/v26.0/me/accounts')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: '100099988877766',
-                name: 'Soham Studio Page',
-                instagram_business_account: {
-                  id: '17841465081227107',
-                  username: 'itz.lucifer_3080'
-                }
-              }
-            ]
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      if (urlStr.includes('business_discovery.username(instagram)')) {
-        return new Response(
-          JSON.stringify({
-            error: {
-              message: '(#10) Application does not have permission for this action',
-              type: 'OAuthException',
-              code: 10,
-              fbtrace_id: 'A_TRACE_TIER_10_ABC'
-            }
-          }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      return new Response('Not Found', { status: 404 });
-    }) as typeof fetch;
-
-    const tierBlocked = await InstagramDiscoveryService.validateGraphApiToken({
-      testUsername: 'instagram'
-    });
-    assert.equal(tierBlocked.connectedAccountVerified, true);
-    assert.equal(tierBlocked.businessDiscoveryAccessible, false);
-    assert.equal(tierBlocked.connectionStatus, 'Permission Error');
-    assert.equal(tierBlocked.permissionDiagnostics?.allRequiredGranted, true);
-    assert.match(tierBlocked.diagnosisSummary || '', /Standard Access|Advanced Access/i);
-
-    const postDiag = InstagramDiscoveryService.getGraphApiDiagnostics();
-    assert.equal(postDiag.connectedAccountVerified, true);
-    assert.equal(postDiag.businessDiscoveryAccessible, false);
-    assert.equal(postDiag.lastFbtraceId, 'A_TRACE_TIER_10_ABC');
-    assert.equal(postDiag.permissionDiagnostics?.allRequiredGranted, true);
-    assert.equal(postDiag.pageAssociation?.status, 'Linked');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (prevToken !== undefined) process.env.INSTAGRAM_ACCESS_TOKEN = prevToken;
-    else delete process.env.INSTAGRAM_ACCESS_TOKEN;
-    if (prevAccountId !== undefined) process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = prevAccountId;
-    else delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
-    if (prevVersion !== undefined) process.env.INSTAGRAM_GRAPH_API_VERSION = prevVersion;
-    else delete process.env.INSTAGRAM_GRAPH_API_VERSION;
-    InstagramDiscoveryService.resetGraphDiagnostics();
-  }
-});
-
-test('30. Instagram Follower Verification: Production search scenario (11 profiles discovered, 11 retrieved counts, 11 excluded above 500-2,000 range) produces exact per-lead diagnostics, clickable usernames, API counts, and sorting', () => {
-  const counts = [2100, 3500, 4200, 5000, 8500, 12000, 15400, 25000, 48000, 85000, 120000];
-  const candidates: RawLead[] = counts.map((cnt, idx) => ({
-    fullName: `Business ${idx + 1} Owner`,
-    headline: 'Healthcare Professional',
-    currentJobTitle: 'Healthcare Professional',
-    companyName: `Healthcare Practice ${idx + 1}`,
-    location: 'Mumbai, India',
-    profileUrl: `https://www.wikidata.org/wiki/Q${10000 + idx}`,
-    businessEmail: `contact@practice${idx + 1}.com`,
-    businessPhone: `+91 98200 ${10000 + idx}`,
-    businessWebsite: `https://practice${idx + 1}.com`,
-    instagramUsername: `practice_${idx + 1}`,
-    instagramProfileUrl: `https://www.instagram.com/practice_${idx + 1}/`,
-    instagramProfileStatus: 'PROFILE_FOUND',
-    instagramFollowers: cnt,
-    instagramFollowersSource: 'Meta Graph API (business_discovery)',
-    leadType: 'business'
-  }));
-
-  const filter: LeadFilter = {
-    jobTitles: ['Owner'],
-    industry: ['Healthcare'],
-    country: 'India',
-    seniority: ['C-Level'],
-    companySize: ['1-10'],
-    maxLeads: 50,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000
+  assert.equal(dedupe.finalUniqueLeads.length, 1);
+  assert.equal(dedupe.finalUniqueLeads[0].instagramUsername, 'ig_only_bakery');
+  assert.equal(dedupe.finalUniqueLeads[0].instagramProfileUrl, 'https://www.instagram.com/ig_only_bakery/');
+
+  const igRecord: LeadRecord = {
+    ...(dedupe.finalUniqueLeads[0] as any),
+    id: 'lead-ig-only-1',
+    organizationId: 'org-1',
+    workspaceId: 'ws-1',
+    clientId: 'client-1',
+    generationBatchId: 'batch-ig-1',
+    exportEligible: true,
+    dateAdded: new Date().toISOString(),
+    status: 'Not Contacted',
+    notes: ''
   };
 
-  const result = filterAndDeduplicateLeads(candidates, filter);
+  const sheetsFiltered = filterEligibleLeadsForExport({
+    leads: [igRecord],
+    mode: 'current_generated',
+    activeWorkspaceId: 'ws-1',
+    activeClientId: 'client-1',
+    currentGenerationBatchId: 'batch-ig-1'
+  });
+  assert.equal(sheetsFiltered.eligibleLeads.length, 1);
+  assert.equal(sheetsFiltered.eligibleLeads[0].id, 'lead-ig-only-1');
 
-  // 1. Confirm top-level metrics match production report
-  assert.equal(result.finalUniqueLeads.length, 0, 'Zero leads should qualify within 500-2,000 range');
-  assert.equal(result.rawCandidatesCount, 11, '11 candidates discovered');
-  assert.equal(result.searchReport?.candidatesDiscovered, 11);
-  assert.equal(result.searchReport?.instagramProfileFound, 11, '11 Instagram profiles found');
-  assert.equal(result.searchReport?.followerCountRetrieved, 11, '11 follower counts retrieved');
-  assert.equal(result.searchReport?.excludedByFollowerRange, 11, '11 excluded by follower range');
-  assert.equal(result.searchReport?.instagramFollowersAboveMax, 11, '11 above max threshold');
-  assert.equal(result.searchReport?.instagramFollowersBelowMin, 0);
-  assert.equal(result.searchReport?.instagramFollowersUnavailable, 0);
-  assert.equal(result.exclusionBreakdown.instagramFollowersAboveMax, 11);
-  assert.equal(result.exclusionBreakdown.totalExcluded, 11);
+  const csvValidation = validateLeadsForExport([igRecord]);
+  assert.equal(csvValidation.validLeads.length, 1);
+  assert.equal(csvValidation.invalidLeads.length, 0);
 
-  // 2. Confirm perLeadDiagnostics are populated for Instagram Follower Verification table
-  assert.ok(result.perLeadDiagnostics, 'perLeadDiagnostics should exist');
-  assert.equal(result.perLeadDiagnostics.length, 11);
+  const row = buildLeadExportRow(csvValidation.validLeads[0], 'csv');
+  assert.ok(row.includes('https://www.instagram.com/ig_only_bakery/'));
+  assert.ok(row.includes('@ig_only_bakery'));
 
-  for (let i = 0; i < 11; i++) {
-    const diag: PerLeadEnrichmentDiagnostic = (result.perLeadDiagnostics as PerLeadEnrichmentDiagnostic[])[i];
-    const expectedCount = counts[i];
-    assert.equal(diag.businessName, `Healthcare Practice ${i + 1}`);
-    assert.equal(diag.instagramUsername, `practice_${i + 1}`);
-    assert.equal(diag.instagramProfileUrl, `https://www.instagram.com/practice_${i + 1}/`);
-    assert.equal(diag.followerCount, expectedCount, 'Follower count must match Meta Graph API response exactly');
-    assert.deepEqual(diag.followerRange, { min: 500, max: 2000 });
-    assert.equal(diag.followerFilteringDecision, 'Above Range');
-    assert.equal(diag.finalQualificationStatus, 'EXCLUDED');
-    assert.equal(diag.exactRejectionReason, 'instagramFollowersAboveMax');
-    assert.equal(diag.followerSource, 'Meta Graph API (business_discovery)');
+  const csv = exportLeadsToCsv('IG Only Client', [igRecord]) || '';
+  assert.ok(csv.includes('https://www.instagram.com/ig_only_bakery/'));
+  assert.ok(csv.includes('Instagram Profile URL'));
+  assert.equal(csv.toLowerCase().includes('follower'), false, 'CSV export must not contain follower headers');
+});
+
+test('25. verifyInstagramPlatform checks public profile without Meta Graph tokens or follower scraping', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.includes('public_verified_handle')) {
+      return new Response(
+        '<html><head><meta property="og:title" content="@public_verified_handle" /><meta property="al:ios:url" content="instagram://user?username=public_verified_handle" /></head></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr.includes('missing_handle_404')) {
+      return new Response('Page Not Found', { status: 404 });
+    }
+    return new Response('Error', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const found = await InstagramDiscoveryService.verifyInstagramPlatform('public_verified_handle');
+    assert.equal(found.status, 'Platform Verified');
+
+    const missing = await InstagramDiscoveryService.verifyInstagramPlatform('missing_handle_404');
+    assert.equal(missing.status, 'Not Found (404)');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('26. Missing or failing Instagram lookup never blocks website discovery or Google Maps / Wikidata enrichment', async () => {
+  const { InstagramDiscoveryService } = await import('../src/server/instagramDiscoveryService');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.startsWith('https://goodsite-noig.example')) {
+      return new Response(
+        '<html><body><a href="mailto:hello@goodsite-noig.example">Email</a><a href="tel:+919820012345">Call</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    throw new Error('Instagram lookup blocked');
+  }) as typeof fetch;
+
+  try {
+    const res = await InstagramDiscoveryService.discoverForLead({
+      fullName: 'Good Site Clinic',
+      companyName: 'Good Site Clinic',
+      businessWebsite: 'https://goodsite-noig.example'
+    });
+
+    assert.equal(res.discoveredEmail, 'hello@goodsite-noig.example');
+    assert.equal(res.instagramProfileStatus, 'NOT_FOUND');
+    assert.equal(res.instagramUsername, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('27. CryptoService preserves AES-256-GCM encryption/decryption for Google OAuth tokens without Instagram references', async () => {
+  const { encryptAccessToken, decryptAccessToken, getEncryptionKeyConfigurationStatus } = await import('../src/server/cryptoService');
+  const prevKey = process.env.ENCRYPTION_KEY;
+  process.env.ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  try {
+    const status = getEncryptionKeyConfigurationStatus();
+    assert.equal(status.configured, true);
+    assert.equal(status.sourceVar, 'ENCRYPTION_KEY');
+
+    const secretRefresh = '1//0g_google_refresh_token_sample_xyz';
+    const encrypted = encryptAccessToken(secretRefresh);
+    assert.notEqual(encrypted, secretRefresh);
+    assert.equal(encrypted.split(':').length, 3);
+    assert.equal(decryptAccessToken(encrypted), secretRefresh);
+  } finally {
+    if (prevKey !== undefined) process.env.ENCRYPTION_KEY = prevKey;
+    else delete process.env.ENCRYPTION_KEY;
   }
 
-  // 3. Confirm sorting logic works ascending and descending
-  const sortedAsc = [...(result.perLeadDiagnostics || [])].sort((a, b) => (a.followerCount ?? 0) - (b.followerCount ?? 0));
-  assert.equal(sortedAsc[0].followerCount, 2100);
-  assert.equal(sortedAsc[10].followerCount, 120000);
-
-  const sortedDesc = [...(result.perLeadDiagnostics || [])].sort((a, b) => (b.followerCount ?? 0) - (a.followerCount ?? 0));
-  assert.equal(sortedDesc[0].followerCount, 120000);
-  assert.equal(sortedDesc[10].followerCount, 2100);
-
-  // 4. Confirm username extraction helper handles various Instagram URL formats
   assert.equal(extractInstagramUsername('@diet_clinic'), 'diet_clinic');
   assert.equal(extractInstagramUsername(undefined, 'https://www.instagram.com/dr_nutrition/?hl=en'), 'dr_nutrition');
   assert.equal(extractInstagramUsername('', 'https://instagram.com/wellness_hub/'), 'wellness_hub');
-
-  // 5. Confirm computeFollowerFilteringDecision handles all edge cases cleanly
-  assert.equal(computeFollowerFilteringDecision(1200, true, 500, 2000), 'Within Range');
-  assert.equal(computeFollowerFilteringDecision(250, true, 500, 2000), 'Below Range');
-  assert.equal(computeFollowerFilteringDecision(3500, true, 500, 2000), 'Above Range');
-  assert.equal(computeFollowerFilteringDecision(undefined, true, 500, 2000), 'Unavailable');
-  assert.equal(computeFollowerFilteringDecision(null as any, true, 500, 2000), 'Unavailable');
-  assert.equal(computeFollowerFilteringDecision(0, true, 0, 2000), 'Within Range', 'Genuine 0 followers must be Within Range when min=0');
-  assert.equal(computeFollowerFilteringDecision(0, true, 500, 2000), 'Below Range', 'Genuine 0 followers must be Below Range when min=500');
-  assert.equal(computeFollowerFilteringDecision(1500, false), 'Unrestricted', 'When filter is disabled, decision is Unrestricted');
 });
-
-
-
-
-
-
-
-
-

@@ -37,8 +37,6 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
   const [targetClientId, setTargetClientId] = useState<string>(
     activeClient?.id || clientId || clients[0]?.id || ''
   );
-  const [minFollowersInput, setMinFollowersInput] = useState<string>('');
-  const [maxFollowersInput, setMaxFollowersInput] = useState<string>('');
   const [isScanning, setIsScanning] = useState(false);
   const [isRecovering, setIsRecovering] = useState(false);
   const [scanResult, setScanResult] = useState<ScanOrphanedLeadsResponse | null>(null);
@@ -48,23 +46,6 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
   const [statusMessage, setStatusMessage] = useState<string>(
     'Scan workspace database for orphaned leads missing client associations.'
   );
-
-  const parseFollowerBounds = () => {
-    const minVal = minFollowersInput.trim() !== '' ? Number(minFollowersInput.trim()) : undefined;
-    const maxVal = maxFollowersInput.trim() !== '' ? Number(maxFollowersInput.trim()) : undefined;
-    if ((minVal !== undefined && (!Number.isFinite(minVal) || minVal < 0)) ||
-        (maxVal !== undefined && (!Number.isFinite(maxVal) || maxVal < 0))) {
-      throw new Error('Follower bounds must be valid non-negative numbers.');
-    }
-    if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
-      throw new Error('Minimum followers cannot exceed maximum followers.');
-    }
-    return {
-      minInstagramFollowers: minVal,
-      maxInstagramFollowers: maxVal,
-      followerFilterActive: minVal !== undefined || maxVal !== undefined
-    };
-  };
 
   const handleScanDatabase = useCallback(async () => {
     if (!workspaceId) {
@@ -78,11 +59,9 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
     setStatusMessage('Querying Supabase leads and client_leads for orphaned records...');
 
     try {
-      const bounds = parseFollowerBounds();
       const result = await SupabaseDataService.scanOrphanedLeads(
         workspaceId,
-        targetClientId || undefined,
-        bounds
+        targetClientId || undefined
       );
       setScanResult(result);
 
@@ -106,7 +85,7 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
     } finally {
       setIsScanning(false);
     }
-  }, [workspaceId, targetClientId, minFollowersInput, maxFollowersInput]);
+  }, [workspaceId, targetClientId]);
 
   useEffect(() => {
     if (workspaceId) {
@@ -142,13 +121,11 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
     setStatusMessage('Re-validating qualification, linking into client_leads, and verifying readback...');
 
     try {
-      const bounds = parseFollowerBounds();
       const result = await SupabaseDataService.recoverOrphanedLeads(
         workspaceId,
         targetClientId,
         {
-          leadIds: Array.from(selectedLeadIds),
-          ...bounds
+          leadIds: Array.from(selectedLeadIds)
         }
       );
       setRecoveryResult(result);
@@ -163,8 +140,7 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
         // Refresh scan table cleanly to reflect newly linked client_leads rows
         const refreshed = await SupabaseDataService.scanOrphanedLeads(
           workspaceId,
-          targetClientId,
-          bounds
+          targetClientId
         );
         setScanResult(refreshed);
         setSelectedLeadIds(
@@ -213,8 +189,8 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
       {/* Body */}
       <div className="p-6 space-y-5 overflow-y-auto flex-1">
         {/* Controls */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+          <div className="flex-1">
             <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Target CRM Client
             </label>
@@ -240,43 +216,14 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-              Min IG Followers (Optional)
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={minFollowersInput}
-              onChange={(e) => setMinFollowersInput(e.target.value)}
-              placeholder="e.g. 500"
-              className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none"
-            />
-          </div>
-
-          <div className="flex flex-col justify-between">
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-              Max IG Followers (Optional)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min={0}
-                value={maxFollowersInput}
-                onChange={(e) => setMaxFollowersInput(e.target.value)}
-                placeholder="e.g. 2000"
-                className="flex-1 bg-white border border-gray-300 rounded-xl px-3 py-2 text-xs font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none"
-              />
-              <button
-                onClick={handleScanDatabase}
-                disabled={isScanning || isRecovering}
-                className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-3.5 py-2 rounded-xl font-semibold text-xs flex items-center gap-1.5 shrink-0"
-              >
-                {isScanning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                Rescan DB
-              </button>
-            </div>
-          </div>
+          <button
+            onClick={handleScanDatabase}
+            disabled={isScanning || isRecovering}
+            className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-2 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            {isScanning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+            Rescan DB
+          </button>
         </div>
 
         {/* Status / Error Banner */}
@@ -409,10 +356,7 @@ export const RecoveryView: React.FC<RecoveryProps> = ({
                         </p>
                         {orphan.instagramUsername && (
                           <p className="text-[11px] text-indigo-600">
-                            @{orphan.instagramUsername}{' '}
-                            {orphan.instagramFollowers !== null && orphan.instagramFollowers !== undefined
-                              ? `(${orphan.instagramFollowers.toLocaleString()} followers)`
-                              : '(followers unverified)'}
+                            @{orphan.instagramUsername}
                           </p>
                         )}
                       </div>

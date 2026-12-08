@@ -21,9 +21,6 @@ export type LeadPersistenceStatus = 'confirmed' | 'partial' | 'pending' | 'faile
 
 export interface SaveLeadsOptions {
   searchId?: string;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
-  followerFilterActive?: boolean;
   strictQualification?: boolean;
 }
 
@@ -56,7 +53,6 @@ export interface OrphanLeadPreviewItem {
   businessWebsite?: string;
   instagramUsername?: string;
   instagramProfileUrl?: string;
-  instagramFollowers?: number | null;
   createdAt?: string;
   qualified: boolean;
   duplicateInTargetClient?: boolean;
@@ -301,9 +297,6 @@ export class SupabaseDataService {
           clientId,
           leads: newLeads,
           searchId: opts.searchId,
-          minInstagramFollowers: opts.minInstagramFollowers,
-          maxInstagramFollowers: opts.maxInstagramFollowers,
-          followerFilterActive: opts.followerFilterActive,
           strictQualification: opts.strictQualification
         })
       }
@@ -358,25 +351,11 @@ export class SupabaseDataService {
    */
   static async scanOrphanedLeads(
     workspaceId: string,
-    clientId?: string,
-    options?: {
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
-      followerFilterActive?: boolean;
-    }
+    clientId?: string
   ): Promise<ScanOrphanedLeadsResponse> {
     if (!workspaceId) throw new Error('Workspace ID is required.');
     const params = new URLSearchParams();
     if (clientId) params.set('clientId', clientId);
-    if (options?.minInstagramFollowers !== undefined) {
-      params.set('minInstagramFollowers', String(options.minInstagramFollowers));
-    }
-    if (options?.maxInstagramFollowers !== undefined) {
-      params.set('maxInstagramFollowers', String(options.maxInstagramFollowers));
-    }
-    if (options?.followerFilterActive) {
-      params.set('followerFilterActive', 'true');
-    }
     const qs = params.toString();
     const apiRes = await callDataApi<ScanOrphanedLeadsResponse>(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/orphans${qs ? `?${qs}` : ''}`
@@ -396,9 +375,6 @@ export class SupabaseDataService {
     clientId: string,
     options?: {
       leadIds?: string[];
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
-      followerFilterActive?: boolean;
     }
   ): Promise<RecoverOrphanedLeadsResponse> {
     if (!workspaceId) throw new Error('Workspace ID is required.');
@@ -411,9 +387,6 @@ export class SupabaseDataService {
         body: JSON.stringify({
           clientId,
           leadIds: options?.leadIds,
-          minInstagramFollowers: options?.minInstagramFollowers,
-          maxInstagramFollowers: options?.maxInstagramFollowers,
-          followerFilterActive: options?.followerFilterActive,
           strictQualification: true
         })
       }

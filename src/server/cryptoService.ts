@@ -40,12 +40,12 @@ function isPlaceholderEncryptionSecret(raw?: string): boolean {
 function resolveRawEncryptionSecret(): { secret: string; sourceVar: string } | null {
   const candidates: Array<{ name: string; value?: string }> = [
     {
-      name: 'INSTAGRAM_TOKEN_ENCRYPTION_KEY',
-      value: process.env.INSTAGRAM_TOKEN_ENCRYPTION_KEY
-    },
-    {
       name: 'ENCRYPTION_KEY',
       value: process.env.ENCRYPTION_KEY
+    },
+    {
+      name: 'INSTAGRAM_TOKEN_ENCRYPTION_KEY',
+      value: process.env.INSTAGRAM_TOKEN_ENCRYPTION_KEY
     }
   ];
 
@@ -70,7 +70,7 @@ export function getEncryptionKeyConfigurationStatus(): {
       configured: false,
       sourceVar: null,
       reason:
-        'Stable server-side encryption key (INSTAGRAM_TOKEN_ENCRYPTION_KEY or ENCRYPTION_KEY) is missing or contains a placeholder value.'
+        'Stable server-side encryption key (ENCRYPTION_KEY) is missing or contains a placeholder value.'
     };
   }
   return {
@@ -87,7 +87,7 @@ function getEncryptionKey(): Buffer {
   const resolved = resolveRawEncryptionSecret();
   if (!resolved) {
     throw new EncryptionConfigurationError(
-      'INSTAGRAM_TOKEN_ENCRYPTION_KEY or ENCRYPTION_KEY server-side environment variable is not configured with a stable non-placeholder key.'
+      'ENCRYPTION_KEY server-side environment variable is not configured with a stable non-placeholder key.'
     );
   }
 
@@ -174,7 +174,7 @@ export function decryptAccessToken(encryptedData: string): string {
       throw err;
     }
     throw new TokenDecryptionError(
-      'Stored encrypted Instagram token could not be decrypted. Verify INSTAGRAM_TOKEN_ENCRYPTION_KEY / ENCRYPTION_KEY consistency across deployments and reconnect Instagram.'
+      'Stored encrypted token could not be decrypted. Verify ENCRYPTION_KEY consistency across deployments and reauthorize.'
     );
   }
 }

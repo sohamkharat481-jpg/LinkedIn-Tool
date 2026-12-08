@@ -85,7 +85,7 @@ test('CSV Export utility exports all required multi-platform columns properly es
       location: 'San Francisco, United States',
       instagramUsername: 'acmetech',
       instagramProfileUrl: 'https://instagram.com/acmetech',
-      instagramFollowers: 12500,
+      instagramSourceUrl: 'https://acmetechnologies.com',
       emailVerificationStatus: 'VERIFIED',
       phoneVerificationStatus: 'VERIFIED',
       websiteVerificationStatus: 'VERIFIED',

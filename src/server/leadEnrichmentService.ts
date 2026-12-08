@@ -10,7 +10,6 @@
 
 import { LeadRecord, RawLead } from '../types';
 import {
-  GraphCredentialsOverride,
   InstagramDiscoveryResult,
   InstagramDiscoveryService
 } from './instagramDiscoveryService';
@@ -27,7 +26,6 @@ export interface EnrichmentBatchOptions {
   maxLeadsToEnrich?: number;
   concurrency?: number;
   totalBudgetMs?: number;
-  graphCredentials?: GraphCredentialsOverride;
 }
 
 /**
@@ -181,36 +179,11 @@ export function mergeEnrichmentIntoLead<T extends RawLead | LeadRecord>(
       shouldKeepExistingInstagram && !isLookupFailed
         ? lead.instagramProfileStatus
         : enrichment.instagramProfileStatus || lead.instagramProfileStatus,
-    instagramFollowerStatus:
+    instagramSourceUrl:
       shouldKeepExistingInstagram && !isLookupFailed
-        ? lead.instagramFollowerStatus
-        : enrichment.instagramFollowerStatus || lead.instagramFollowerStatus,
-    instagramFollowers:
-      enrichment.instagramFollowers !== undefined
-        ? enrichment.instagramFollowers
-        : (lead as any).instagramFollowers,
-    instagramFollowersSource:
-      enrichment.instagramFollowers !== undefined
-        ? enrichment.instagramFollowersSource
-        : lead.instagramFollowersSource,
-    instagramFollowersRetrievedAt:
-      enrichment.instagramFollowersRetrievedAt || lead.instagramFollowersRetrievedAt,
-    instagramFollowerErrorReason:
-      enrichment.instagramFollowers !== undefined
-        ? undefined
-        : enrichment.instagramFollowerErrorReason || lead.instagramFollowerErrorReason,
-    instagramFollowerApiAttempted:
-      enrichment.instagramFollowerApiAttempted !== undefined
-        ? enrichment.instagramFollowerApiAttempted
-        : (lead as RawLead).instagramFollowerApiAttempted,
-    instagramFollowerErrorCategory:
-      enrichment.instagramFollowers !== undefined
-        ? undefined
-        : enrichment.instagramFollowerErrorCategory || (lead as RawLead).instagramFollowerErrorCategory,
-    connectionsOrFollowers:
-      enrichment.instagramFollowers !== undefined
-        ? `${enrichment.instagramFollowers.toLocaleString()} followers`
-        : lead.connectionsOrFollowers
+        ? lead.instagramSourceUrl
+        : enrichment.instagramSourceUrl || lead.instagramSourceUrl,
+    connectionsOrFollowers: lead.connectionsOrFollowers
   };
 }
 
@@ -249,8 +222,7 @@ export class LeadEnrichmentService {
         !l.businessPhone ||
         !l.contactPerson ||
         !l.contactPageUrl ||
-        (hasWebsite && !l.enrichedAt) ||
-        (Boolean(l.instagramUsername) && (l as any).instagramFollowers === undefined);
+        (hasWebsite && !l.enrichedAt);
       if (!needsEnrichment) continue;
       if (hasWebsite) {
         websiteIndices.push(i);
@@ -305,8 +277,7 @@ export class LeadEnrichmentService {
                 currentUsername: lead.instagramUsername
               },
               {
-                inspectBudgetMs,
-                graphCredentials: options.graphCredentials
+                inspectBudgetMs
               }
             ),
             new Promise<null>((resolve) => {

@@ -146,24 +146,10 @@ export function buildMergedEnrichmentUpdate(lead: LeadRecord, result: any) {
       keepExistingInstagram && !isLookupFailed
         ? lead.instagramProfileStatus
         : result?.instagramProfileStatus || lead.instagramProfileStatus,
-    instagramFollowerStatus:
+    instagramSourceUrl:
       keepExistingInstagram && !isLookupFailed
-        ? lead.instagramFollowerStatus
-        : result?.instagramFollowerStatus || lead.instagramFollowerStatus,
-    instagramFollowers:
-      result?.instagramFollowers !== undefined
-        ? result.instagramFollowers
-        : lead.instagramFollowers,
-    instagramFollowersSource:
-      result?.instagramFollowers !== undefined
-        ? result.instagramFollowersSource
-        : lead.instagramFollowersSource,
-    instagramFollowersRetrievedAt:
-      result?.instagramFollowersRetrievedAt || lead.instagramFollowersRetrievedAt,
-    instagramFollowerErrorReason:
-      result?.instagramFollowers !== undefined
-        ? undefined
-        : result?.instagramFollowerErrorReason || lead.instagramFollowerErrorReason,
+        ? lead.instagramSourceUrl
+        : result?.instagramSourceUrl || lead.instagramSourceUrl,
     businessEmail,
     emailSourceUrl: result?.discoveredEmail
       ? result.discoveredEmailSourceUrl || lead.emailSourceUrl

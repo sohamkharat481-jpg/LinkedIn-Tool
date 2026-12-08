@@ -1,9 +1,15 @@
 import { ExportSelectionMode, LeadRecord, RawLead } from '../types';
-import { normalizeProfileUrl, hasValidMandatoryContactInfo } from './deduplication';
+import {
+  normalizeProfileUrl,
+  hasValidMandatoryContactInfo,
+  isInstagramOnlyLead
+} from './deduplication';
 import {
   isGenuineLinkedInProfileUrl,
   isValidHttpUrl,
-  normalizeLeadRecord
+  normalizeInstagramProfileUrl,
+  normalizeLeadRecord,
+  sanitizeInstagramUsername
 } from './leadNormalizer';
 
 export interface ExportFilterInput {
@@ -117,6 +123,15 @@ export function buildLeadDedupKeys(lead: LeadRecord): string[] {
   const emailKey = (lead.businessEmail || '').trim().toLowerCase();
   const phoneKey = (lead.businessPhone || '').replace(/\D/g, '');
 
+  const igUrl = normalizeInstagramProfileUrl(lead.instagramProfileUrl, lead.instagramUsername);
+  if (igUrl) {
+    keys.push(`ig:${igUrl.toLowerCase()}`);
+  }
+  const igUser = sanitizeInstagramUsername(lead.instagramUsername);
+  if (igUser) {
+    keys.push(`iguser:${igUser.toLowerCase()}`);
+  }
+
   if (nameKey && (websiteHost || emailKey || phoneKey)) {
     keys.push(`biz:${nameKey}|${websiteHost}|${emailKey}|${phoneKey}`);
   }
@@ -166,8 +181,9 @@ export function filterEligibleLeadsForExport(input: ExportFilterInput): ExportFi
 
     const lead = normalizeLeadRecord(rawLead as Record<string, any>);
 
+    const igOnly = isInstagramOnlyLead(lead as RawLead);
     const contactCheck = hasValidMandatoryContactInfo(lead as RawLead);
-    if (!contactCheck.valid) {
+    if (!igOnly && !contactCheck.valid) {
       excludedOldCrmCount++;
       continue;
     }

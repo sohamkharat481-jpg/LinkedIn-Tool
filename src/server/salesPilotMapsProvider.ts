@@ -41,8 +41,6 @@ export interface SalesPilotMapsSearchParams {
   radiusMeters?: number;
   maxResults?: number;
   enrichContacts?: boolean;
-  minInstagramFollowers?: number;
-  maxInstagramFollowers?: number;
 }
 
 export interface SalesPilotBusinessRecord {
@@ -88,7 +86,6 @@ export interface SalesPilotDiscoveryPipelineResult {
     excludedMissingEmail?: number;
     excludedMissingPhone?: number;
     excludedMissingWebsite?: number;
-    excludedInstagramFollowers?: number;
   };
   exclusionBreakdown: LeadExclusionBreakdown;
   searchReport: LeadSearchReport;
@@ -508,7 +505,7 @@ export class SalesPilotMapsProvider {
 
   /**
    * Discovers businesses via SalesPilot Maps API, enriches websites for public contact/social data,
-   * then strictly enforces mandatory contact validation, follower range filtering, and deduplication.
+   * then strictly enforces mandatory contact validation and deduplication.
    */
   static async discoverAndEnrichBusinesses(
     params: SalesPilotMapsSearchParams,
@@ -521,8 +518,6 @@ export class SalesPilotMapsProvider {
     const mapsStart = Date.now();
     const targetQualifiedLeads = Math.min(Math.max(params.maxResults || 20, 5), 100);
     const MAX_DISCOVERY_LIMIT = 80;
-    const followerFilterActive =
-      params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
 
     const batchVariants: SalesPilotMapsSearchParams[] = [
       { ...params, maxResults: Math.min(targetQualifiedLeads * 2, 40) }
@@ -598,16 +593,13 @@ export class SalesPilotMapsProvider {
           ? await LeadEnrichmentService.enrichLeadsBatch(newRawLeads, {
               maxLeadsToEnrich: enrichOptions.maxLeadsToEnrich ?? Math.max(newRawLeads.length, 25),
               concurrency: enrichOptions.concurrency ?? 8,
-              totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000,
-              graphCredentials: enrichOptions.graphCredentials
+              totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
             })
           : newRawLeads;
 
         enrichedLeads = [...enrichedLeads, ...newlyEnriched];
 
         deduped = filterAndDeduplicateLeads(enrichedLeads, {
-          minInstagramFollowers: params.minInstagramFollowers,
-          maxInstagramFollowers: params.maxInstagramFollowers,
           jobTitles: [],
           industry: [],
           country: params.country,
@@ -620,7 +612,7 @@ export class SalesPilotMapsProvider {
           break;
         }
 
-        if (batchIndex === 1 && fetchedBatch.length < 5 && !followerFilterActive) {
+        if (batchIndex === 1 && fetchedBatch.length < 5) {
           break;
         }
       } catch (err: any) {
@@ -655,13 +647,10 @@ export class SalesPilotMapsProvider {
         ? await LeadEnrichmentService.enrichLeadsBatch(rawLeads, {
             maxLeadsToEnrich: Math.max(rawLeads.length, 25),
             concurrency: enrichOptions.concurrency ?? 8,
-            totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000,
-            graphCredentials: enrichOptions.graphCredentials
+            totalBudgetMs: enrichOptions.totalBudgetMs ?? 28000
           })
         : rawLeads;
       deduped = filterAndDeduplicateLeads(enrichedLeads, {
-        minInstagramFollowers: params.minInstagramFollowers,
-        maxInstagramFollowers: params.maxInstagramFollowers,
         jobTitles: [],
         industry: [],
         country: params.country,
@@ -764,29 +753,9 @@ export class SalesPilotMapsProvider {
       durationMs: enrichDurationMs
     });
 
-    const followersRetrieved = deduped.searchReport.followerCountRetrieved;
-    const followerErrors = Array.from(
-      new Set(
-        enrichedLeads
-          .map((l) => l.instagramFollowerErrorReason)
-          .filter((r): r is string => Boolean(r))
-      )
-    ).slice(0, 6);
-
-    pipelineTrace.push({
-      stage: 'follower_extraction',
-      requestReceived: `Retrieve public follower counts for ${igFound} Instagram profiles`,
-      providerInvoked: 'Meta Graph API (business_discovery) + Instagram Public Profile + JSON-LD InteractionCounter',
-      responseStatus: igFound === 0 ? 'SKIPPED' : followersRetrieved > 0 ? 'PARTIAL_OR_OK' : 'UNAVAILABLE',
-      recordsProcessed: igFound,
-      successfulRecords: followersRetrieved,
-      errorMessages: followerErrors,
-      durationMs: enrichDurationMs
-    });
-
     pipelineTrace.push({
       stage: 'validation_and_dedupe',
-      requestReceived: `Validate mandatory Email+Phone+Website, follower range (${params.minInstagramFollowers ?? 'any'}..${params.maxInstagramFollowers ?? 'any'}), and deduplicate`,
+      requestReceived: `Validate mandatory contact info / Instagram identity and deduplicate`,
       providerInvoked: 'filterAndDeduplicateLeads',
       responseStatus: deduped.searchReport.reconciled ? 'RECONCILED' : 'UNRECONCILED',
       recordsProcessed: enrichedLeads.length,
@@ -821,8 +790,7 @@ export class SalesPilotMapsProvider {
         leadsMeetingMandatoryRequirements: deduped.leadsMeetingMandatoryRequirements,
         excludedMissingEmail: deduped.excludedMissingEmail,
         excludedMissingPhone: deduped.excludedMissingPhone,
-        excludedMissingWebsite: deduped.excludedMissingWebsite,
-        excludedInstagramFollowers: deduped.excludedInstagramFollowers
+        excludedMissingWebsite: deduped.excludedMissingWebsite
       },
       exclusionBreakdown: deduped.exclusionBreakdown,
       searchReport: deduped.searchReport,

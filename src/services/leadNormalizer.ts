@@ -260,24 +260,61 @@ export function sanitizeInstagramUsername(raw: unknown): string | undefined {
   return undefined;
 }
 
-export function normalizeInstagramProfileUrl(rawUrl: unknown, usernameHint?: string): string | undefined {
-  if (typeof rawUrl === 'string' && isValidHttpUrl(rawUrl)) {
+export function extractInstagramHandleFromUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+
+  if (/^instagram:\/\//i.test(trimmed)) {
     try {
-      const parsed = new URL(rawUrl.trim());
-      const host = parsed.hostname.toLowerCase();
-      if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
-        const seg = parsed.pathname.split('/').filter(Boolean)[0];
-        const cleanSeg = sanitizeInstagramUsername(seg);
-        if (cleanSeg) {
-          return `https://www.instagram.com/${cleanSeg}/`;
-        }
-      }
+      const parsed = new URL(trimmed);
+      const userParam = parsed.searchParams.get('username');
+      const cleanParam = sanitizeInstagramUsername(userParam);
+      if (cleanParam) return cleanParam;
+      const seg = parsed.pathname.split('/').filter(Boolean)[0];
+      return sanitizeInstagramUsername(seg);
     } catch {
-      // fall through
+      const match = trimmed.match(/[?&]username=([a-zA-Z0-9._]{2,30})/i);
+      return match ? sanitizeInstagramUsername(match[1]) : undefined;
     }
+  }
+
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!isValidHttpUrl(candidate)) return undefined;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (
+      host === 'instagram.com' ||
+      host.endsWith('.instagram.com') ||
+      host === 'instagr.am'
+    ) {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0];
+      return sanitizeInstagramUsername(seg);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function normalizeInstagramProfileUrl(rawUrl: unknown, usernameHint?: string): string | undefined {
+  const fromUrl = extractInstagramHandleFromUrl(rawUrl);
+  if (fromUrl) {
+    return `https://www.instagram.com/${fromUrl}/`;
   }
   const cleanHint = sanitizeInstagramUsername(usernameHint);
   return cleanHint ? `https://www.instagram.com/${cleanHint}/` : undefined;
+}
+
+export function hasInstagramIdentity(lead: Record<string, any> | null | undefined): boolean {
+  if (!lead || typeof lead !== 'object') return false;
+  const username = sanitizeInstagramUsername(lead.instagramUsername ?? lead.instagram_username);
+  if (username) return true;
+  const handleFromUrl = extractInstagramHandleFromUrl(
+    lead.instagramProfileUrl ?? lead.instagram_profile_url
+  );
+  return Boolean(handleFromUrl);
 }
 
 export function isVerifiedInstagramStatus(status: unknown): boolean {
@@ -443,13 +480,21 @@ export function normalizeLeadRecord(
     source.instagramUsername,
     source.instagram_username
   );
-  const instagramUsername = sanitizeInstagramUsername(rawInstagramUsername);
   const rawInstagramProfileUrl = pickNonEmpty(
     overrides.instagramProfileUrl,
     source.instagramProfileUrl,
     source.instagram_profile_url
   );
+  const instagramUsername =
+    sanitizeInstagramUsername(rawInstagramUsername) ||
+    extractInstagramHandleFromUrl(rawInstagramProfileUrl);
   const instagramProfileUrl = normalizeInstagramProfileUrl(rawInstagramProfileUrl, instagramUsername);
+  const effectiveProfileUrl =
+    profileUrl || (instagramProfileUrl && isValidHttpUrl(instagramProfileUrl) ? instagramProfileUrl : '');
+  const effectiveFullName =
+    fullName || (!fullName && instagramUsername ? `@${instagramUsername}` : '');
+  const effectiveCompanyName =
+    companyName || (!companyName && instagramUsername ? `@${instagramUsername}` : '');
 
   const businessWebsite = pickNonEmpty(
     overrides.businessWebsite,
@@ -558,12 +603,12 @@ export function normalizeLeadRecord(
     clientId:
       pickNonEmpty(overrides.clientId, source.clientId, source.client_id) || '',
     searchId: pickNonEmpty(overrides.searchId, source.searchId, source.search_id),
-    fullName,
+    fullName: effectiveFullName,
     headline,
     currentJobTitle,
-    companyName,
+    companyName: effectiveCompanyName,
     location,
-    profileUrl,
+    profileUrl: effectiveProfileUrl,
     connectionsOrFollowers:
       pickNonEmpty(
         overrides.connectionsOrFollowers,
@@ -703,30 +748,16 @@ export function normalizeLeadRecord(
       source.instagramProfileStatus,
       source.instagram_profile_status
     ) as any,
-    instagramFollowerStatus: pickNonEmpty(
-      overrides.instagramFollowerStatus,
-      source.instagramFollowerStatus,
-      source.instagram_follower_status
-    ) as any,
-    instagramFollowers: pickNumber(
-      overrides.instagramFollowers,
-      source.instagramFollowers,
-      source.instagram_followers
+    instagramSourceUrl: pickNonEmpty(
+      overrides.instagramSourceUrl,
+      source.instagramSourceUrl,
+      source.instagram_source_url,
+      isValidHttpUrl(source.instagramDiscoverySource) ? source.instagramDiscoverySource : undefined
     ),
-    instagramFollowersSource: pickNonEmpty(
-      overrides.instagramFollowersSource,
-      source.instagramFollowersSource,
-      source.instagram_followers_source
-    ),
-    instagramFollowersRetrievedAt: pickNonEmpty(
-      overrides.instagramFollowersRetrievedAt,
-      source.instagramFollowersRetrievedAt,
-      source.instagram_followers_retrieved_at
-    ),
-    instagramFollowerErrorReason: pickNonEmpty(
-      overrides.instagramFollowerErrorReason,
-      source.instagramFollowerErrorReason,
-      source.instagram_follower_error_reason
+    instagramOwnershipScore: pickNumber(
+      overrides.instagramOwnershipScore,
+      source.instagramOwnershipScore,
+      source.instagram_ownership_score
     ),
     relevanceScore: pickNumber(
       overrides.relevanceScore,

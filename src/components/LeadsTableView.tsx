@@ -45,10 +45,11 @@ import {
   InstagramEnrichmentNotice
 } from '../services/instagramProfileActions';
 import {
-  hasVerifiedContactEvidence,
-  normalizeOfficialWebsiteUrl,
-  isGenuineLinkedInProfileUrl
+  extractInstagramHandleFromUrl,
+  hasInstagramIdentity,
+  normalizeInstagramProfileUrl
 } from '../services/leadNormalizer';
+import { isInstagramOnlyLead } from '../services/deduplication';
 import { exportLeadsToCsv } from '../services/sheetsExport';
 
 interface LeadsTableViewProps {
@@ -108,7 +109,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickMissingFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [sortBy, setSortBy] = useState<'dateAdded' | 'fullName' | 'companyName' | 'status' | 'relevanceScore' | 'followers'>('relevanceScore');
+  const [sortBy, setSortBy] = useState<'dateAdded' | 'fullName' | 'companyName' | 'status' | 'relevanceScore'>('relevanceScore');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   // Pagination
@@ -153,18 +154,15 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
         let matchesQuick = true;
         if (quickFilter === 'VERIFIED_ONLY') {
-          matchesQuick = Boolean(
-            lead.businessEmail &&
-            lead.businessPhone &&
-            lead.businessWebsite &&
-            (!lead.instagramUsername || lead.instagramFollowers !== undefined)
-          );
+          matchesQuick =
+            isInstagramOnlyLead(lead) ||
+            Boolean(lead.businessEmail && lead.businessPhone && lead.businessWebsite);
         } else if (quickFilter === 'MISSING_EMAIL') {
           matchesQuick = !lead.businessEmail || lead.businessEmail.trim().length === 0;
         } else if (quickFilter === 'MISSING_PHONE') {
           matchesQuick = !lead.businessPhone || lead.businessPhone.trim().length === 0;
         } else if (quickFilter === 'MISSING_INSTAGRAM') {
-          matchesQuick = !lead.instagramUsername || lead.instagramUsername.trim().length === 0;
+          matchesQuick = !hasInstagramIdentity(lead);
         } else if (quickFilter === 'MISSING_LINKEDIN') {
           matchesQuick = !lead.linkedInProfileUrl || lead.linkedInProfileUrl.trim().length === 0;
         }
@@ -187,9 +185,6 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         } else if (sortBy === 'relevanceScore') {
           valA = a.relevanceScore ?? 0;
           valB = b.relevanceScore ?? 0;
-        } else if (sortBy === 'followers') {
-          valA = (a as any).instagramFollowers ?? -1;
-          valB = (b as any).instagramFollowers ?? -1;
         }
 
         if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
@@ -562,31 +557,34 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                   className="rounded border-slate-700 bg-slate-800 text-blue-600 focus:ring-0 cursor-pointer"
                 />
               </th>
-              <th className="py-3 px-3 min-w-[180px]">Name &amp; Title</th>
-              <th className="py-3 px-3 min-w-[110px] text-center">LinkedIn</th>
-              <th className="py-3 px-3 min-w-[130px]">Instagram</th>
-              <th className="py-3 px-3 min-w-[100px] text-right">Followers</th>
-              <th className="py-3 px-3 min-w-[160px]">Email</th>
-              <th className="py-3 px-3 min-w-[130px]">Phone</th>
+              <th className="py-3 px-3 min-w-[170px]">Full Name</th>
               <th className="py-3 px-3 min-w-[140px]">Company</th>
+              <th className="py-3 px-3 min-w-[110px] text-center">LinkedIn Profile</th>
+              <th className="py-3 px-3 min-w-[130px]">Instagram ID</th>
+              <th className="py-3 px-3 min-w-[190px]">Instagram Profile URL</th>
+              <th className="py-3 px-3 min-w-[160px]">Business Email</th>
+              <th className="py-3 px-3 min-w-[130px]">Business Phone</th>
+              <th className="py-3 px-3 min-w-[150px]">Website</th>
               <th className="py-3 px-3 min-w-[120px]">Location</th>
-              <th className="py-3 px-3 min-w-[100px] text-center">Verification</th>
-              <th className="py-3 px-3 min-w-[90px] text-center">Actions</th>
+              <th className="py-3 px-3 min-w-[110px] text-center">Verification Status</th>
+              <th className="py-3 px-3 min-w-[70px] text-center">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 font-normal text-slate-300">
             {paginatedLeads.length === 0 ? (
               <tr>
-                <td colSpan={11} className="py-12 text-center text-slate-500 text-xs">
+                <td colSpan={12} className="py-12 text-center text-slate-500 text-xs">
                   No prospects match your current search and filter criteria.
                 </td>
               </tr>
             ) : (
               paginatedLeads.map((lead) => {
                 const isSelected = selectedIds.includes(lead.id);
-                const followersCount = (lead as any).instagramFollowers;
                 const emailStatus = getVerificationBadge(lead.emailVerificationStatus);
-                const phoneStatus = getVerificationBadge(lead.phoneVerificationStatus);
+                const igHandle = lead.instagramUsername || extractInstagramHandleFromUrl(lead.instagramProfileUrl);
+                const igUrl =
+                  normalizeInstagramProfileUrl(lead.instagramProfileUrl, igHandle) ||
+                  (igHandle ? `https://www.instagram.com/${igHandle}/` : '');
 
                 return (
                   <tr
@@ -604,7 +602,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       />
                     </td>
 
-                    {/* Name & Job Title */}
+                    {/* Full Name & Job Title */}
                     <td className="py-3 px-3">
                       <div className="font-bold text-white text-sm hover:text-blue-400 cursor-pointer transition-colors" onClick={() => setDrawerLead(lead)}>
                         {lead.fullName}
@@ -614,7 +612,12 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       </div>
                     </td>
 
-                    {/* LinkedIn */}
+                    {/* Company */}
+                    <td className="py-3 px-3">
+                      <div className="font-semibold text-slate-200 truncate max-w-[150px]">{lead.companyName || '—'}</div>
+                    </td>
+
+                    {/* LinkedIn Profile */}
                     <td className="py-3 px-3 text-center">
                       {lead.linkedInProfileUrl ? (
                         <a
@@ -632,24 +635,23 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       )}
                     </td>
 
-                    {/* Instagram */}
+                    {/* Instagram ID */}
                     <td className="py-3 px-3">
                       {discoveringInstagramIds.has(lead.id) ? (
                         <div className="inline-flex items-center gap-1.5 text-pink-400 text-xs font-medium">
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           <span>Finding...</span>
                         </div>
-                      ) : lead.instagramUsername ? (
+                      ) : igHandle ? (
                         <div className="flex flex-col gap-0.5">
                           <a
-                            href={lead.instagramProfileUrl || `https://www.instagram.com/${lead.instagramUsername}/`}
+                            href={igUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-pink-400 hover:text-pink-300 font-semibold truncate max-w-[130px]"
+                            className="inline-flex items-center gap-1 text-pink-400 hover:text-pink-300 font-semibold truncate max-w-[140px]"
                           >
                             <Instagram className="w-3 h-3 text-pink-400 shrink-0" />
-                            <span className="truncate">@{lead.instagramUsername}</span>
-                            <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                            <span className="truncate">@{igHandle}</span>
                           </a>
                           {lead.instagramVerificationStatus === 'Needs Review' && (
                             <span className="text-[10px] text-amber-400 font-medium">
@@ -679,20 +681,25 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       )}
                     </td>
 
-                    {/* Followers Count */}
-                    <td className="py-3 px-3 text-right">
-                      {followersCount !== undefined && followersCount !== null ? (
-                        <span className="font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                          {Number(followersCount).toLocaleString()}
-                        </span>
-                      ) : lead.instagramUsername ? (
-                        <span className="text-slate-500 text-[11px] italic">Unverified</span>
+                    {/* Instagram Profile URL */}
+                    <td className="py-3 px-3">
+                      {igUrl ? (
+                        <a
+                          href={igUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-pink-300/90 hover:text-pink-200 font-mono text-[11px] truncate max-w-[200px]"
+                          title={igUrl}
+                        >
+                          <span className="truncate">{igUrl}</span>
+                          <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
+                        </a>
                       ) : (
-                        <span className="text-slate-600">-</span>
+                        <span className="text-slate-600 italic">—</span>
                       )}
                     </td>
 
-                    {/* Email */}
+                    {/* Business Email */}
                     <td className="py-3 px-3">
                       {lead.businessEmail ? (
                         <div className="flex items-center gap-1.5">
@@ -712,31 +719,34 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       )}
                     </td>
 
-                    {/* Phone */}
+                    {/* Business Phone */}
                     <td className="py-3 px-3 font-mono text-[11px]">
                       {lead.businessPhone ? (
                         <div className="flex items-center gap-1">
                           <Phone className="w-2.5 h-2.5 text-slate-500 shrink-0" />
-                          <span className="text-slate-300 truncate max-w-[110px]">{lead.businessPhone}</span>
+                          <span className="text-slate-300 truncate max-w-[120px]">{lead.businessPhone}</span>
                         </div>
                       ) : (
                         <span className="text-slate-600 italic">Missing</span>
                       )}
                     </td>
 
-                    {/* Company */}
+                    {/* Website */}
                     <td className="py-3 px-3">
-                      <div className="font-semibold text-slate-200 truncate max-w-[130px]">{lead.companyName}</div>
-                      {lead.businessWebsite && (
+                      {lead.businessWebsite ? (
                         <a
                           href={lead.businessWebsite}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[10px] text-blue-400/80 hover:text-blue-300 flex items-center gap-0.5 truncate max-w-[120px]"
+                          className="text-[11px] text-blue-400/90 hover:text-blue-300 flex items-center gap-1 truncate max-w-[150px]"
+                          title={lead.businessWebsite}
                         >
-                          <Globe className="w-2.5 h-2.5 shrink-0" />
+                          <Globe className="w-3 h-3 shrink-0" />
                           <span className="truncate">{lead.businessWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
+                          <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
                         </a>
+                      ) : (
+                        <span className="text-slate-600 italic">Missing</span>
                       )}
                     </td>
 
@@ -748,13 +758,14 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       </div>
                     </td>
 
-                    {/* Verification Status / Quality Score */}
+                    {/* Verification Status */}
                     <td className="py-3 px-3 text-center">
                       <button
                         onClick={() => setExplainingLead(lead)}
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer ${getScoreColor(
                           lead.relevanceScore
                         )}`}
+                        title="View verification & quality breakdown"
                       >
                         <Award className="w-3 h-3" />
                         <span>{lead.relevanceScore !== undefined ? `${lead.relevanceScore}%` : '85%'}</span>
@@ -882,25 +893,33 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                 </div>
 
                 {/* Instagram */}
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-pink-600/20 text-pink-400 flex items-center justify-center border border-pink-500/20">
+                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-pink-600/20 text-pink-400 flex items-center justify-center border border-pink-500/20 shrink-0">
                       <Instagram className="w-4 h-4" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="font-semibold text-white block">Business Instagram</span>
-                      <span className="text-slate-400 text-[11px] block">
-                        {drawerLead.instagramUsername ? `@${drawerLead.instagramUsername}` : 'Not found'}
-                        {(drawerLead as any).instagramFollowers !== undefined && ` • ${Number((drawerLead as any).instagramFollowers).toLocaleString()} verified followers`}
+                      <span className="text-slate-300 text-[11px] block truncate">
+                        {drawerLead.instagramUsername
+                          ? `@${drawerLead.instagramUsername}`
+                          : drawerLead.instagramProfileUrl
+                          ? drawerLead.instagramProfileUrl
+                          : 'Not found'}
                       </span>
+                      {drawerLead.instagramSourceUrl && (
+                        <span className="text-slate-500 text-[10px] block truncate" title={drawerLead.instagramSourceUrl}>
+                          Source: {drawerLead.instagramSourceUrl}
+                        </span>
+                      )}
                     </div>
                   </div>
-                  {drawerLead.instagramUsername && (
+                  {(drawerLead.instagramUsername || drawerLead.instagramProfileUrl) && (
                     <a
                       href={drawerLead.instagramProfileUrl || `https://www.instagram.com/${drawerLead.instagramUsername}/`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded bg-pink-600 text-white font-bold text-[11px] hover:bg-pink-500 flex items-center gap-1"
+                      className="px-2.5 py-1 rounded bg-pink-600 text-white font-bold text-[11px] hover:bg-pink-500 flex items-center gap-1 shrink-0"
                     >
                       Visit <ExternalLink className="w-2.5 h-2.5" />
                     </a>

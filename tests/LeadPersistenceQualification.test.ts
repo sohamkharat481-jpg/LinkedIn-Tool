@@ -67,10 +67,7 @@ function buildQualifiedLead(overrides: Record<string, any> = {}) {
     instagramUsername: `clinic_${suffix}`,
     instagramProfileUrl: `https://www.instagram.com/clinic_${suffix}/`,
     instagramProfileStatus: 'PROFILE_FOUND',
-    instagramFollowerStatus: 'RETRIEVED',
-    instagramFollowers: 1200,
-    instagramFollowersSource: 'Instagram Graph API (business_discovery)',
-    instagramFollowersRetrievedAt: new Date().toISOString(),
+    instagramDiscoverySource: 'Official Business Website',
     ...overrides
   };
 }
@@ -314,15 +311,11 @@ test('1. Valid qualified lead saved and retrieved from CRM database with readbac
 
   const lead = buildQualifiedLead({
     companyName: 'Arogya Nutri Clinic',
-    fullName: 'Arogya Nutri Clinic',
-    instagramFollowers: 1450
+    fullName: 'Arogya Nutri Clinic'
   });
 
   const res = await saveQualifiedLeads([lead], 'user-1', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
     strictQualification: true,
     dbClient: mockDb.client
   });
@@ -332,10 +325,10 @@ test('1. Valid qualified lead saved and retrieved from CRM database with readbac
   assert.equal(res.savedCount, 1);
   assert.equal(res.dbInsertFailures, 0);
   assert.equal(res.leads.length, 1);
-  assert.equal(res.leads[0].instagramFollowers, 1450);
+  assert.equal(res.leads[0].instagramUsername, lead.instagramUsername);
+  assert.equal(res.leads[0].instagramProfileUrl, lead.instagramProfileUrl);
   assert.equal(mockDb.store.leads.size, 1);
   assert.equal(mockDb.store.client_leads.size, 1);
-  assert.equal(mockDb.capturedUpserts[0].instagram_followers, 1450);
 });
 
 test('2. Missing email rejected before DB insert', async () => {
@@ -379,7 +372,12 @@ test('4. Missing website rejected before DB insert', async () => {
   const clientId = '22222222-2222-4222-8222-222222222225';
   const mockDb = createMockSupabaseDbClient({ clients: [{ id: clientId, workspace_id: wsId }] });
 
-  const lead = buildQualifiedLead({ businessWebsite: undefined });
+  const lead = buildQualifiedLead({
+    businessWebsite: undefined,
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined,
+    instagramProfileStatus: 'NOT_FOUND'
+  });
   const res = await saveQualifiedLeads([lead], 'user-1', wsId, {
     clientId,
     strictQualification: true,
@@ -392,97 +390,118 @@ test('4. Missing website rejected before DB insert', async () => {
   assert.equal(mockDb.store.leads.size, 0);
 });
 
-test('5. Below-min Instagram follower count rejected before DB insert', async () => {
+test('5. Instagram-only lead (username or profileUrl without email/phone/website) persists cleanly', async () => {
   const wsId = '11111111-1111-4111-8111-111111111115';
   const clientId = '22222222-2222-4222-8222-222222222226';
   const mockDb = createMockSupabaseDbClient({ clients: [{ id: clientId, workspace_id: wsId }] });
 
-  const lead = buildQualifiedLead({ instagramFollowers: 499 });
-  const res = await saveQualifiedLeads([lead], 'user-1', wsId, {
+  const igOnlyLead = {
+    fullName: '',
+    companyName: '',
+    currentJobTitle: 'Instagram Business',
+    headline: 'Discovered IG Profile',
+    location: 'India',
+    profileUrl: '',
+    source: 'Public Website Discovery',
+    instagramUsername: '@wellness_studio_ig',
+    instagramProfileUrl: 'https://www.instagram.com/wellness_studio_ig/',
+    instagramProfileStatus: 'PROFILE_FOUND' as const,
+    instagramDiscoverySource: 'OpenGraph Meta'
+  };
+
+  const res = await saveQualifiedLeads([igOnlyLead], 'user-1', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
+    strictQualification: true,
     dbClient: mockDb.client
   });
 
-  assert.equal(res.savedCount, 0);
-  assert.equal(res.unqualifiedRejected, 1);
-  assert.equal(res.rejectedDetails[0].reason, 'instagramFollowersBelowMin');
-  assert.equal(mockDb.store.leads.size, 0);
+  assert.equal(res.success, true);
+  assert.equal(res.savedCount, 1);
+  assert.equal(res.unqualifiedRejected, 0);
+  assert.equal(mockDb.store.leads.size, 1);
+  assert.equal(mockDb.store.client_leads.size, 1);
+  assert.equal(mockDb.capturedUpserts[0].instagram_username, 'wellness_studio_ig');
+  assert.equal(mockDb.capturedUpserts[0].instagram_profile_url, 'https://www.instagram.com/wellness_studio_ig/');
+  assert.equal(mockDb.capturedUpserts[0].profile_url, 'https://www.instagram.com/wellness_studio_ig/');
+  assert.equal(mockDb.capturedUpserts[0].full_name, '@wellness_studio_ig');
 });
 
-test('6. Above-max Instagram follower count rejected before DB insert', async () => {
+test('6. Valid business lead without Instagram profile saves normally (NOT_FOUND)', async () => {
   const wsId = '11111111-1111-4111-8111-111111111116';
   const clientId = '22222222-2222-4222-8222-222222222227';
   const mockDb = createMockSupabaseDbClient({ clients: [{ id: clientId, workspace_id: wsId }] });
 
-  const lead = buildQualifiedLead({ instagramFollowers: 2001 });
-  const res = await saveQualifiedLeads([lead], 'user-1', wsId, {
+  const leadWithoutIg = buildQualifiedLead({
+    companyName: 'No IG Clinic',
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined,
+    instagramProfileStatus: 'NOT_FOUND'
+  });
+
+  const res = await saveQualifiedLeads([leadWithoutIg], 'user-1', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
+    strictQualification: true,
     dbClient: mockDb.client
   });
 
-  assert.equal(res.savedCount, 0);
-  assert.equal(res.unqualifiedRejected, 1);
-  assert.equal(res.rejectedDetails[0].reason, 'instagramFollowersAboveMax');
-  assert.equal(mockDb.store.leads.size, 0);
+  assert.equal(res.success, true);
+  assert.equal(res.savedCount, 1);
+  assert.equal(mockDb.store.leads.size, 1);
+  assert.equal(res.leads[0].instagramProfileStatus, 'NOT_FOUND');
 });
 
-test('7. Unavailable or null Instagram follower count rejected and never coerced to zero', async () => {
+test('7. Non-IG partial leads missing email or phone remain rejected before DB insert', async () => {
   const wsId = '11111111-1111-4111-8111-111111111117';
   const clientId = '22222222-2222-4222-8222-222222222228';
   const mockDb = createMockSupabaseDbClient({ clients: [{ id: clientId, workspace_id: wsId }] });
 
-  const leadNull = buildQualifiedLead({
-    instagramFollowers: null,
-    instagramFollowerStatus: 'FOLLOWER_COUNT_UNAVAILABLE'
+  const partialNoPhone = buildQualifiedLead({
+    businessPhone: undefined,
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined
   });
-  const res = await saveQualifiedLeads([leadNull], 'user-1', wsId, {
+  const res = await saveQualifiedLeads([partialNoPhone], 'user-1', wsId, {
     clientId,
-    minInstagramFollowers: 0,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
+    strictQualification: true,
     dbClient: mockDb.client
   });
 
   assert.equal(res.savedCount, 0);
   assert.equal(res.unqualifiedRejected, 1);
-  assert.equal(res.rejectedDetails[0].reason, 'instagramFollowersUnavailable');
+  assert.equal(res.rejectedDetails[0].reason, 'missingPhone');
   assert.equal(mockDb.store.leads.size, 0);
 });
 
-test('8. Boundary follower values (min, max, and genuine verified 0) saved cleanly', async () => {
+test('8. Duplicate Instagram-only leads are skipped cleanly by normalized handle', async () => {
   const wsId = '11111111-1111-4111-8111-111111111118';
   const clientId = '22222222-2222-4222-8222-222222222229';
   const mockDb = createMockSupabaseDbClient({ clients: [{ id: clientId, workspace_id: wsId }] });
 
-  const leadZero = buildQualifiedLead({ companyName: 'Zero Clinic', instagramFollowers: 0 });
-  const leadMin = buildQualifiedLead({ companyName: 'Min Clinic', instagramFollowers: 500 });
-  const leadMax = buildQualifiedLead({ companyName: 'Max Clinic', instagramFollowers: 2000 });
+  const ig1 = {
+    fullName: '@dup_brand',
+    companyName: 'Dup Brand',
+    location: 'Mumbai',
+    profileUrl: 'https://www.instagram.com/dup_brand/',
+    instagramUsername: 'dup_brand',
+    instagramProfileUrl: 'https://www.instagram.com/dup_brand/'
+  };
+  const ig2 = {
+    fullName: 'Dup Brand Co',
+    companyName: 'Dup Brand Co',
+    location: 'Mumbai',
+    profileUrl: 'https://instagram.com/dup_brand?utm_source=web',
+    instagramUsername: '@DUP_BRAND',
+    instagramProfileUrl: 'https://instagram.com/dup_brand'
+  };
 
-  const resZero = await saveQualifiedLeads([leadZero], 'user-1', wsId, {
+  const res = await saveQualifiedLeads([ig1, ig2], 'user-1', wsId, {
     clientId,
-    minInstagramFollowers: 0,
-    maxInstagramFollowers: 500,
-    followerFilterActive: true,
+    strictQualification: true,
     dbClient: mockDb.client
   });
-  assert.equal(resZero.savedCount, 1);
-  assert.equal(resZero.leads[0].instagramFollowers, 0);
-
-  const resRange = await saveQualifiedLeads([leadMin, leadMax], 'user-1', wsId, {
-    clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
-    dbClient: mockDb.client
-  });
-  assert.equal(resRange.savedCount, 2);
-  assert.equal(mockDb.store.leads.size, 3);
+  assert.equal(res.savedCount, 1);
+  assert.equal(res.duplicatesSkipped, 1);
+  assert.equal(mockDb.store.leads.size, 1);
 });
 
 test('9. Duplicate website and duplicate profile URL skipped across batch and DB', async () => {
@@ -605,13 +624,13 @@ test('13. CRM lead list and client leadsCount refresh accurately after saving qu
   const clientId = clientJson.client.id;
 
   const qualifiedLead = buildQualifiedLead({
-    companyName: 'Verified NutriHub',
-    instagramFollowers: 850
+    companyName: 'Verified NutriHub'
   });
   const unqualifiedLead = buildQualifiedLead({
     companyName: 'Missing Phone NutriHub',
     businessPhone: undefined,
-    instagramFollowers: 950
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined
   });
 
   const saveRes = await fetch(`${baseUrl}/api/workspaces/${ws}/leads/qualified`, {
@@ -622,9 +641,6 @@ test('13. CRM lead list and client leadsCount refresh accurately after saving qu
     },
     body: JSON.stringify({
       clientId,
-      minInstagramFollowers: 500,
-      maxInstagramFollowers: 2000,
-      followerFilterActive: true,
       leads: [qualifiedLead, unqualifiedLead]
     })
   });
@@ -640,7 +656,7 @@ test('13. CRM lead list and client leadsCount refresh accurately after saving qu
   const getLeadsJson = await getLeadsRes.json();
   assert.equal(getLeadsJson.leads.length, 1);
   assert.equal(getLeadsJson.leads[0].companyName, 'Verified NutriHub');
-  assert.equal(getLeadsJson.leads[0].instagramFollowers, 850);
+  assert.equal(getLeadsJson.leads[0].instagramUsername, qualifiedLead.instagramUsername);
 
   const getClientsRes = await fetch(`${baseUrl}/api/workspaces/${ws}/clients`, {
     headers: { Authorization: `Bearer ${token}` }
@@ -655,7 +671,7 @@ test('14. Missing optional DB schema column triggers non-destructive retry prese
   const clientId = '22222222-2222-4222-8222-222222222233';
   const mockDb = createMockSupabaseDbClient({
     clients: [{ id: clientId, workspace_id: wsId }],
-    missingColumns: ['instagram_followers', 'email_source_url']
+    missingColumns: ['instagram_discovery_source', 'email_source_url']
   });
 
   const lead = buildQualifiedLead({
@@ -749,12 +765,7 @@ test('16. Production schema parity: 3 qualified leads + 16 unmigrated leads cols
       'website_verification_status',
       'linkedin_verification_status',
       'last_verified_at',
-      'instagram_profile_status',
-      'instagram_follower_status',
-      'instagram_followers',
-      'instagram_followers_source',
-      'instagram_followers_retrieved_at',
-      'instagram_follower_error_reason'
+      'instagram_profile_status'
     ]
   });
 
@@ -768,23 +779,20 @@ test('16. Production schema parity: 3 qualified leads + 16 unmigrated leads cols
       emailVerificationStatus: 'verified',
       websiteVerificationStatus: 'verified',
       linkedinVerificationStatus: 'unverified',
-      lastVerifiedAt: new Date().toISOString(),
-      instagramFollowers: 800 + n * 100
+      lastVerifiedAt: new Date().toISOString()
     })
   );
   const unqualified = buildQualifiedLead({
     companyName: 'Prod Unqualified Clinic',
     businessEmail: undefined,
-    instagramFollowers: 1000
+    instagramUsername: undefined,
+    instagramProfileUrl: undefined
   });
 
   const res = await saveQualifiedLeads([...qualified, unqualified], 'user-prod', wsId, {
     clientId,
     searchId,
     organizationId: orgId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
     strictQualification: true,
     dbClient: mockDb.client
   });
@@ -856,9 +864,6 @@ test('18. Orphaned leads in public.leads without client_leads link are recovered
 
   const res = await saveQualifiedLeads([lead], 'user-prod', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
     strictQualification: true,
     dbClient: mockDb.client
   });
@@ -879,14 +884,11 @@ test('19. Missing unique constraints (Postgres 42P10) on leads & client_leads fa
     missingClientLeadsUniqueConstraint: true
   });
 
-  const lead1 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic One', instagramFollowers: 1100 });
-  const lead2 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic Two', instagramFollowers: 1300 });
+  const lead1 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic One' });
+  const lead2 = buildQualifiedLead({ companyName: '42P10 Resilient Clinic Two' });
 
   const res = await saveQualifiedLeads([lead1, lead2], 'user-prod', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
     strictQualification: true,
     dbClient: mockDb.client
   });
@@ -1020,9 +1022,7 @@ test('21. Qualified-only & duplicate-safe server orphan recovery links valid orp
     business_phone: '+91 98200 20000',
     business_website: 'https://validrecovery.in',
     instagram_profile_url: 'https://www.instagram.com/validrecovery/',
-    instagram_followers: 1250,
-    instagram_followers_source: 'Instagram Graph API (business_discovery)',
-    instagram_follower_status: 'RETRIEVED'
+    instagram_profile_status: 'PROFILE_FOUND'
   });
 
   // Orphan 2: Duplicate website of already-linked lead
@@ -1037,9 +1037,7 @@ test('21. Qualified-only & duplicate-safe server orphan recovery links valid orp
     business_phone: '+91 98200 30000',
     business_website: 'https://www.dup-target.in/',
     instagram_profile_url: 'https://www.instagram.com/duptarget/',
-    instagram_followers: 900,
-    instagram_followers_source: 'Instagram Graph API (business_discovery)',
-    instagram_follower_status: 'RETRIEVED'
+    instagram_profile_status: 'PROFILE_FOUND'
   });
 
   // Orphan 3: Duplicate within batch of Orphan 1
@@ -1054,12 +1052,10 @@ test('21. Qualified-only & duplicate-safe server orphan recovery links valid orp
     business_phone: '+91 98200 40000',
     business_website: 'https://validrecovery.in',
     instagram_profile_url: 'https://www.instagram.com/validrecovery2/',
-    instagram_followers: 1100,
-    instagram_followers_source: 'Instagram Graph API (business_discovery)',
-    instagram_follower_status: 'RETRIEVED'
+    instagram_profile_status: 'PROFILE_FOUND'
   });
 
-  // Orphan 4: Unqualified (missing email & out-of-range followers)
+  // Orphan 4: Unqualified (missing email and no IG handle)
   mockDb.store.leads.set('orphan-bad', {
     id: 'orphan-bad',
     workspace_id: wsId,
@@ -1068,18 +1064,11 @@ test('21. Qualified-only & duplicate-safe server orphan recovery links valid orp
     full_name: 'Unqualified Orphan',
     current_job_title: 'Nutritionist',
     business_phone: '+91 98200 50000',
-    business_website: 'https://badclinic.in',
-    instagram_profile_url: 'https://www.instagram.com/badclinic/',
-    instagram_followers: 150,
-    instagram_followers_source: 'Instagram Graph API (business_discovery)',
-    instagram_follower_status: 'RETRIEVED'
+    business_website: 'https://badclinic.in'
   });
 
   const recRes = await recoverOrphanedWorkspaceLeads('user-1', wsId, {
     clientId,
-    minInstagramFollowers: 500,
-    maxInstagramFollowers: 2000,
-    followerFilterActive: true,
     strictQualification: true,
     dbClient: mockDb.client
   });

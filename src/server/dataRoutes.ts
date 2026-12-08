@@ -29,7 +29,7 @@ import {
     normalizeInstagramProfileUrl
 } from '../services/leadNormalizer';
 
-import { checkMandatoryContactInfo, getLeadFollowerCount } from '../services/deduplication';
+import { checkMandatoryContactInfo } from '../services/deduplication';
 import {
     saveQualifiedLeads,
     scanOrphanedWorkspaceLeads,
@@ -897,9 +897,6 @@ const handleSaveWorkspaceLeads = async (req: Request, res: Response, forceStrict
         clientId,
         leads,
         searchId,
-        minInstagramFollowers,
-        maxInstagramFollowers,
-        followerFilterActive,
         strictQualification: explicitStrict
     } = req.body || {};
 
@@ -911,25 +908,17 @@ const handleSaveWorkspaceLeads = async (req: Request, res: Response, forceStrict
         const hasBusinessDiscoveryLead = rawLeadList.some(
             (l: any) => l?.leadType === 'business' || l?.lead_type === 'business' || l?.source === 'SalesPilot Maps API'
         );
-        const hasFollowerFilter = Boolean(
-            followerFilterActive === true ||
-            minInstagramFollowers !== undefined ||
-            maxInstagramFollowers !== undefined
-        );
         const strictQualification = forceStrict
             ? true
             : explicitStrict !== undefined
             ? Boolean(explicitStrict)
-            : (hasFollowerFilter || hasBusinessDiscoveryLead);
+            : hasBusinessDiscoveryLead;
 
         const dbClient = getRequestDbClient(req);
         const result = await saveQualifiedLeads(rawLeadList, auth.user?.userId || '', workspaceId, {
             clientId,
             searchId,
             organizationId: auth.user?.organizationId,
-            minInstagramFollowers,
-            maxInstagramFollowers,
-            followerFilterActive: hasFollowerFilter,
             strictQualification,
             dbClient
         });
@@ -948,8 +937,7 @@ const handleSaveWorkspaceLeads = async (req: Request, res: Response, forceStrict
         return res.status(200).json(result);
     } catch (err: any) {
         logger.error('Lead persistence failed', { workspaceId, clientId, error: err.message });
-        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
-        res.status(status).json({
+        res.status(500).json({
             success: false,
             qualifiedCandidatesCount: 0,
             savedCount: 0,
@@ -985,21 +973,11 @@ dataRouter.get('/workspaces/:workspaceId/leads/orphans', async (req: Request, re
 
     try {
         const clientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : undefined;
-        const minFollowers = req.query.minInstagramFollowers !== undefined && req.query.minInstagramFollowers !== ''
-            ? Number(req.query.minInstagramFollowers)
-            : undefined;
-        const maxFollowers = req.query.maxInstagramFollowers !== undefined && req.query.maxInstagramFollowers !== ''
-            ? Number(req.query.maxInstagramFollowers)
-            : undefined;
-        const followerFilterActive = req.query.followerFilterActive === 'true' || minFollowers !== undefined || maxFollowers !== undefined;
         const strictQualification = req.query.strictQualification !== 'false';
 
         const dbClient = getRequestDbClient(req);
         const result = await scanOrphanedWorkspaceLeads(auth.user?.userId || '', workspaceId, {
             clientId,
-            minInstagramFollowers: minFollowers,
-            maxInstagramFollowers: maxFollowers,
-            followerFilterActive,
             strictQualification,
             dbClient
         });
@@ -1012,8 +990,7 @@ dataRouter.get('/workspaces/:workspaceId/leads/orphans', async (req: Request, re
 
         return res.status(200).json(result);
     } catch (err: any) {
-        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
-        return res.status(status).json({
+        return res.status(500).json({
             success: false,
             workspaceId,
             scannedTotal: 0,
@@ -1038,9 +1015,6 @@ dataRouter.post('/workspaces/:workspaceId/leads/recover', async (req: Request, r
         clientId,
         leadIds,
         searchId,
-        minInstagramFollowers,
-        maxInstagramFollowers,
-        followerFilterActive,
         strictQualification
     } = req.body || {};
 
@@ -1072,20 +1046,12 @@ dataRouter.post('/workspaces/:workspaceId/leads/recover', async (req: Request, r
     }
 
     try {
-        const hasFollowerFilter = Boolean(
-            followerFilterActive === true ||
-            minInstagramFollowers !== undefined ||
-            maxInstagramFollowers !== undefined
-        );
         const dbClient = getRequestDbClient(req);
         const result = await recoverOrphanedWorkspaceLeads(auth.user?.userId || '', workspaceId, {
             clientId: clientId.trim(),
             leadIds: Array.isArray(leadIds) ? leadIds : undefined,
             searchId,
             organizationId: auth.user?.organizationId,
-            minInstagramFollowers,
-            maxInstagramFollowers,
-            followerFilterActive: hasFollowerFilter,
             strictQualification: strictQualification !== false,
             dbClient
         });
@@ -1105,8 +1071,7 @@ dataRouter.post('/workspaces/:workspaceId/leads/recover', async (req: Request, r
 
         return res.status(200).json(result);
     } catch (err: any) {
-        const status = err?.message?.includes('Minimum followers') || err?.message?.includes('negative') ? 400 : 500;
-        return res.status(status).json({
+        return res.status(500).json({
             success: false,
             workspaceId,
             clientId: clientId.trim(),
@@ -1324,14 +1289,6 @@ export const buildEnrichmentUpdatePayload = (
         assignMerged('instagram_platform_checked_at', src.instagram_platform_checked_at, src.instagramPlatformCheckedAt);
         assignMerged('email_source_url', src.email_source_url, src.emailSourceUrl);
         assignMerged('instagram_profile_status', src.instagram_profile_status, src.instagramProfileStatus);
-        assignMerged('instagram_follower_status', src.instagram_follower_status, src.instagramFollowerStatus);
-        assignMerged('instagram_followers_source', src.instagram_followers_source, src.instagramFollowersSource);
-        assignMerged('instagram_followers_retrieved_at', src.instagram_followers_retrieved_at, src.instagramFollowersRetrievedAt);
-        assignMerged('instagram_follower_error_reason', src.instagram_follower_error_reason, src.instagramFollowerErrorReason);
-        const followersCountVal = getLeadFollowerCount(src as any);
-        if (followersCountVal !== undefined) {
-            update.instagram_followers = followersCountVal;
-        }
 
         const incomingSocials = Array.isArray(src.other_social_urls ?? src.otherSocialUrls)
             ? (src.other_social_urls ?? src.otherSocialUrls)
@@ -1528,42 +1485,6 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
         const dbClient = getRequestDbClient(req);
         const { LeadEnrichmentService } = await import('./leadEnrichmentService');
 
-        const { InstagramCredentialService } = await import('./instagramCredentialService');
-        const { InstagramDiscoveryService } = await import('./instagramDiscoveryService');
-        const requestedClientId =
-          (typeof req.body?.clientId === 'string' && req.body.clientId.trim()) ||
-          (typeof req.headers?.['x-client-id'] === 'string' && req.headers['x-client-id'].trim()) ||
-          undefined;
-        let persistedIg = await InstagramCredentialService.resolvePersistedInstagramCredential({
-          workspaceId,
-          clientId: requestedClientId,
-          userId: auth.user?.userId
-        });
-        if (persistedIg.found && persistedIg.accessToken && persistedIg.connectionStatus === 'Connected') {
-          persistedIg = await InstagramDiscoveryService.refreshPersistedTokenIfNeeded(persistedIg);
-        }
-        const workspaceGraphCredentials = persistedIg.found
-          ? persistedIg.decryptionError
-            ? {
-                igBusinessAccountId: persistedIg.igBusinessAccountId,
-                blockEnvFallbackReason: persistedIg.decryptionError
-              }
-            : persistedIg.connectionStatus === 'REAUTHORIZATION_REQUIRED'
-            ? {
-                igBusinessAccountId: persistedIg.igBusinessAccountId,
-                blockEnvFallbackReason:
-                  persistedIg.dbConnectionStatus === 'Revoked'
-                    ? 'Persisted Instagram Graph API token was revoked (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
-                    : 'Persisted Instagram Graph API session has expired (REAUTHORIZATION_REQUIRED). Reconnect Instagram while other discovery providers continue.'
-              }
-            : persistedIg.accessToken
-            ? {
-                accessToken: persistedIg.accessToken,
-                igBusinessAccountId: persistedIg.igBusinessAccountId
-              }
-            : undefined
-          : undefined;
-
         if (dbClient) {
             let query = dbClient
                 .from('leads')
@@ -1594,8 +1515,7 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
             const enriched = await LeadEnrichmentService.enrichLeadsBatch(normalizedTargets, {
                 maxLeadsToEnrich: normalizedTargets.length,
                 concurrency: 4,
-                totalBudgetMs: 12000,
-                graphCredentials: workspaceGraphCredentials
+                totalBudgetMs: 12000
             });
 
             const updatedLeads: LeadRecord[] = [];
@@ -1637,8 +1557,7 @@ dataRouter.post('/workspaces/:workspaceId/leads/enrich', async (req: Request, re
             const enriched = await LeadEnrichmentService.enrichLeadsBatch(targets, {
                 maxLeadsToEnrich: targets.length,
                 concurrency: 4,
-                totalBudgetMs: 10000,
-                graphCredentials: workspaceGraphCredentials
+                totalBudgetMs: 10000
             });
             const updatedLeads: LeadRecord[] = [];
             for (const l of enriched) {

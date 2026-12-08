@@ -376,23 +376,18 @@ export default function App() {
     let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
     let persistenceMessage =
       candidatesFound > 0
-        ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria.`
+        ? `0 of ${candidatesFound} candidates met all mandatory contact criteria.`
         : 'No candidates matched the provided search filters.';
 
     let activeMeta = leadSessionMetaRef.current;
 
     if (leads.length > 0) {
-      const hasFollowerFilter =
-        filters.minInstagramFollowers !== undefined || filters.maxInstagramFollowers !== undefined;
       const saveRes = await SupabaseDataService.saveLeadsForClient(
         activeWorkspace.id,
         targetClient.id,
         leads,
         {
           searchId,
-          minInstagramFollowers: filters.minInstagramFollowers,
-          maxInstagramFollowers: filters.maxInstagramFollowers,
-          followerFilterActive: hasFollowerFilter,
           strictQualification: true
         }
       );
@@ -459,8 +454,6 @@ export default function App() {
       radiusMeters?: number;
       maxResults?: number;
       enrichContacts?: boolean;
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
     },
     targetClient: Client
   ) => {
@@ -499,8 +492,6 @@ export default function App() {
         industry: params.category ? [params.category] : [],
         country: params.country,
         city: params.city,
-        minInstagramFollowers: params.minInstagramFollowers,
-        maxInstagramFollowers: params.maxInstagramFollowers,
         seniority: [],
         companySize: [],
         maxLeads: params.maxResults || 20
@@ -534,23 +525,18 @@ export default function App() {
     let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
     let persistenceMessage =
       candidatesFound > 0
-        ? `0 of ${candidatesFound} discovered businesses met all mandatory contact and follower criteria.`
+        ? `0 of ${candidatesFound} discovered businesses met all mandatory contact criteria.`
         : 'No businesses matched the provided SalesPilot Maps query.';
 
     let activeMeta = leadSessionMetaRef.current;
 
     if (leads.length > 0) {
-      const hasFollowerFilter =
-        params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
       const saveRes = await SupabaseDataService.saveLeadsForClient(
         activeWorkspace.id,
         targetClient.id,
         leads as LeadRecord[],
         {
           searchId,
-          minInstagramFollowers: params.minInstagramFollowers,
-          maxInstagramFollowers: params.maxInstagramFollowers,
-          followerFilterActive: hasFollowerFilter,
           strictQualification: true
         }
       );
@@ -617,8 +603,6 @@ export default function App() {
       city?: string;
       companyName?: string;
       companySize?: string[];
-      minInstagramFollowers?: number;
-      maxInstagramFollowers?: number;
       maxLeads: number;
       keywords?: string;
     },
@@ -666,8 +650,6 @@ export default function App() {
           country: params.country,
           city: params.city,
           companyName: params.companyName,
-          minInstagramFollowers: params.minInstagramFollowers,
-          maxInstagramFollowers: params.maxInstagramFollowers,
           companySize: (params.companySize as any) || [],
           seniority: [],
           maxLeads: params.maxLeads
@@ -696,23 +678,18 @@ export default function App() {
     let persistenceStatus: 'confirmed' | 'partial' | 'failed' = 'confirmed';
     let persistenceMessage =
       candidatesFound > 0
-        ? `0 of ${candidatesFound} candidates met all mandatory contact and follower criteria.`
+        ? `0 of ${candidatesFound} candidates met all mandatory contact criteria.`
         : 'No candidates matched the provided search filters.';
 
     let activeMeta = leadSessionMetaRef.current;
 
     if (leads.length > 0) {
-      const hasFollowerFilter =
-        params.minInstagramFollowers !== undefined || params.maxInstagramFollowers !== undefined;
       const saveRes = await SupabaseDataService.saveLeadsForClient(
         activeWorkspace.id,
         targetClient.id,
         leads as LeadRecord[],
         {
           searchId,
-          minInstagramFollowers: params.minInstagramFollowers,
-          maxInstagramFollowers: params.maxInstagramFollowers,
-          followerFilterActive: hasFollowerFilter,
           strictQualification: true
         }
       );
