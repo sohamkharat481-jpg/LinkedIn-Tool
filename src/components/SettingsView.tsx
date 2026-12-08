@@ -4,84 +4,197 @@ import {
   Workspace,
   ProviderStatusInfo,
   Client,
-  BuildVersionInfo
+  BuildVersionInfo,
+  Organization,
+  WorkspacePreferences,
+  WorkspacePlanUsage,
+  PlanTierId,
+  LeadRecord
 } from '../types';
 import {
   Building2,
   Database,
   CheckCircle2,
   Activity,
-  Server,
-  Clock,
-  Zap,
   Lock,
   Plus,
   FileCode,
   AlertCircle,
   RefreshCw,
-  GitBranch
+  User,
+  Users,
+  FolderKanban,
+  FileSpreadsheet,
+  Plug,
+  Download,
+  Shield,
+  ChevronDown,
+  ChevronUp,
+  LogOut,
+  Sparkles,
+  KeyRound
 } from 'lucide-react';
-import { googleSignIn, googleSignOut } from '../services/auth';
+import { googleSignIn, googleSignOut, updateUserPassword, resetPassword } from '../services/auth';
 import { SupabaseDiagnosticStatus, testSupabaseHealth } from '../services/supabase';
 import { apiUrl, authenticatedFetch } from '../services/apiClient';
 import { getClientBuildVersionInfo } from '../shared/buildInfo';
+import { PLAN_CATALOG } from '../shared/planConfig';
+import { SupabaseDataService } from '../services/supabaseDataService';
+import { TeamManagementView } from './TeamManagementView';
+import { exportLeadsToCsv } from '../services/sheetsExport';
+import { formatUserFriendlyError } from '../utils/errorMessages';
+
+export type SettingsTab =
+  | 'profile'
+  | 'workspace'
+  | 'team'
+  | 'clients'
+  | 'sheets'
+  | 'services'
+  | 'export'
+  | 'security';
 
 interface SettingsViewProps {
+  organization?: Organization | null;
   workspaces: Workspace[];
   activeWorkspace: Workspace | null;
+  onSelectWorkspace?: (workspaceId: string) => void;
   onCreateWorkspace: (name: string, desc: string) => Promise<any>;
+  onUpdateWorkspace?: (
+    workspaceId: string,
+    updates: {
+      name?: string;
+      description?: string;
+      agencyName?: string;
+      industry?: string;
+      preferences?: Partial<WorkspacePreferences>;
+    }
+  ) => Promise<any>;
+  workspacePreferences?: WorkspacePreferences;
+  onSavePreferences?: (workspaceId: string, prefs: Partial<WorkspacePreferences>) => Promise<any>;
+  planUsage?: WorkspacePlanUsage | null;
+  onRefreshPlanUsage?: () => Promise<void> | void;
   providerConfig: LeadProviderConfig;
   onUpdateProviderConfig: (config: Partial<LeadProviderConfig>) => void;
   currentUser?: any;
   userEmail?: string;
   isGoogleConnected?: boolean;
   onGoogleAuthSuccess?: (user: any, token: string) => void;
+  onGoogleDisconnected?: () => void;
   providerStatus: ProviderStatusInfo;
   onRefreshProviderStatus: () => void;
   clients: Client[];
   activeClient: Client | null;
+  allLeads?: LeadRecord[];
   onSelectClient: (clientId: string) => void;
+  onNavigateToClients?: () => void;
+  onOpenOnboarding?: () => void;
+  onSignOut?: () => Promise<void> | void;
+  onNotify?: (variant: 'success' | 'error' | 'info' | 'warning', message: string) => void;
 }
 
+const SETTINGS_TABS: Array<{
+  id: SettingsTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'profile', label: 'Profile', icon: User },
+  { id: 'workspace', label: 'Workspace', icon: Building2 },
+  { id: 'team', label: 'Team Members', icon: Users },
+  { id: 'clients', label: 'Clients', icon: FolderKanban },
+  { id: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet },
+  { id: 'services', label: 'Connected Services', icon: Plug },
+  { id: 'export', label: 'Data Export', icon: Download },
+  { id: 'security', label: 'Account Security', icon: Shield }
+];
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  organization = null,
   workspaces,
   activeWorkspace,
+  onSelectWorkspace,
   onCreateWorkspace,
+  onUpdateWorkspace,
+  workspacePreferences,
+  onSavePreferences,
+  planUsage,
+  onRefreshPlanUsage,
   providerConfig,
   onUpdateProviderConfig,
   currentUser,
   userEmail,
   isGoogleConnected,
   onGoogleAuthSuccess,
+  onGoogleDisconnected,
   providerStatus,
   onRefreshProviderStatus,
   clients,
   activeClient,
-  onSelectClient
+  allLeads = [],
+  onSelectClient,
+  onNavigateToClients,
+  onOpenOnboarding,
+  onSignOut,
+  onNotify
 }) => {
+  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>('workspace');
   const [providerType, setProviderType] = useState<LeadProviderConfig['providerType']>(
     providerConfig?.providerType || 'salespilot-maps'
   );
+
   useEffect(() => {
     if (providerConfig?.providerType) {
       setProviderType(providerConfig.providerType);
     }
   }, [providerConfig?.providerType]);
-  // Health check test state
-  const [isTestingHealth, setIsTestingHealth] = useState(false);
-  const [healthTestResult, setHealthTestResult] = useState<ProviderStatusInfo | null>(null);
 
-  // Workspace creation state
+  // Workspace profile & preferences form
+  const [editWsName, setEditWsName] = useState(activeWorkspace?.name || '');
+  const [editWsDesc, setEditWsDesc] = useState(activeWorkspace?.description || '');
+  const [editAgencyName, setEditAgencyName] = useState(
+    workspacePreferences?.agencyName || activeWorkspace?.agencyName || ''
+  );
+  const [editIndustry, setEditIndustry] = useState(
+    workspacePreferences?.industry || activeWorkspace?.industry || ''
+  );
+  const [editDefaultCountry, setEditDefaultCountry] = useState(
+    workspacePreferences?.defaultCountry || 'United States'
+  );
+  const [editDefaultMaxLeads, setEditDefaultMaxLeads] = useState<number>(
+    workspacePreferences?.defaultMaxLeads || 20
+  );
+  const [isSavingWs, setIsSavingWs] = useState(false);
+
+  useEffect(() => {
+    setEditWsName(activeWorkspace?.name || '');
+    setEditWsDesc(activeWorkspace?.description || '');
+    setEditAgencyName(workspacePreferences?.agencyName || activeWorkspace?.agencyName || '');
+    setEditIndustry(workspacePreferences?.industry || activeWorkspace?.industry || '');
+    setEditDefaultCountry(workspacePreferences?.defaultCountry || 'United States');
+    setEditDefaultMaxLeads(workspacePreferences?.defaultMaxLeads || 20);
+  }, [activeWorkspace?.id, activeWorkspace?.name, workspacePreferences]);
+
+  // Create workspace modal
   const [isNewWsModalOpen, setIsNewWsModalOpen] = useState(false);
   const [wsNameInput, setWsNameInput] = useState('');
   const [wsDescInput, setWsDescInput] = useState('');
   const [wsModalError, setWsModalError] = useState<string | null>(null);
   const [isCreatingWs, setIsCreatingWs] = useState(false);
 
-  // Supabase Config & Diagnostics state
-  const [supabaseDiag, setSupabaseDiag] = useState<SupabaseDiagnosticStatus | null>(null);
+  // Plan switching state
+  const [isUpdatingPlan, setIsUpdatingPlan] = useState(false);
 
-  // SalesPilot Maps API Diagnostics state (read-only, zero paid calls)
+  // Security password form
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [securityMessage, setSecurityMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Diagnostics & System Tools (collapsed cleanly by default)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [isTestingHealth, setIsTestingHealth] = useState(false);
+  const [healthTestResult, setHealthTestResult] = useState<ProviderStatusInfo | null>(null);
+  const [supabaseDiag, setSupabaseDiag] = useState<SupabaseDiagnosticStatus | null>(null);
   const [salesPilotDiag, setSalesPilotDiag] = useState<{
     providerName: string;
     endpointConfigured: boolean;
@@ -103,34 +216,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [isLoadingSalesPilotDiag, setIsLoadingSalesPilotDiag] = useState(false);
   const [serverBuildVersion, setServerBuildVersion] = useState<BuildVersionInfo | null>(null);
+  const [schemaNotice, setSchemaNotice] = useState<string | null>(null);
   const clientBuildVersion = getClientBuildVersionInfo();
+
+  const notify = (variant: 'success' | 'error' | 'info' | 'warning', message: string) => {
+    if (onNotify) onNotify(variant, message);
+  };
 
   const fetchServerBuildVersion = async () => {
     try {
       const res = await fetch(apiUrl('/api/version'));
-      if (res.ok) {
-        const data = await res.json();
-        setServerBuildVersion(data);
-      }
-    } catch {
-      // Ignore transient network error in settings view
-    }
+      if (res.ok) setServerBuildVersion(await res.json());
+    } catch {}
   };
 
   const fetchSalesPilotDiag = async () => {
     setIsLoadingSalesPilotDiag(true);
     try {
       const res = await fetch(apiUrl('/api/salespilot-maps/diagnostics'));
-      if (res.ok) {
-        const data = await res.json();
-        setSalesPilotDiag(data);
-      }
-    } catch {
-      // Ignore network fetch error in settings preview
-    } finally {
+      if (res.ok) setSalesPilotDiag(await res.json());
+    } catch {} finally {
       setIsLoadingSalesPilotDiag(false);
     }
   };
+
+  const fetchSupabaseDiag = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/supabase-status'));
+      if (res.ok) {
+        setSupabaseDiag(await res.json());
+      } else {
+        setSupabaseDiag(await testSupabaseHealth());
+      }
+    } catch {
+      setSupabaseDiag(await testSupabaseHealth());
+    }
+  };
+
+  useEffect(() => {
+    fetchSupabaseDiag();
+    fetchSalesPilotDiag();
+    fetchServerBuildVersion();
+  }, []);
 
   const handleCheckSecretFingerprint = async () => {
     setIsCheckingFingerprint(true);
@@ -150,13 +277,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          setFingerprintError(
-            data?.error || 'Unauthorized admin access. Sign in with an administrator or owner account.'
-          );
-        } else {
-          setFingerprintError(data?.error || `Diagnostic check failed (HTTP ${res.status}).`);
-        }
+        setFingerprintError(
+          res.status === 401 || res.status === 403
+            ? data?.error || 'Administrator permission is required to run this check.'
+            : data?.error || `Check failed (HTTP ${res.status}).`
+        );
         return;
       }
       setAuthFingerprintDiag({
@@ -164,33 +289,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         fingerprint: typeof data?.fingerprint === 'string' ? data.fingerprint : null
       });
     } catch {
-      setFingerprintError('Unable to reach the SalesPilot Maps secret fingerprint endpoint.');
+      setFingerprintError('Unable to reach the diagnostic check endpoint.');
     } finally {
       setIsCheckingFingerprint(false);
     }
   };
-
-  const fetchSupabaseDiag = async () => {
-    try {
-      const res = await fetch(apiUrl('/api/supabase-status'));
-      if (res.ok) {
-        const data = await res.json();
-        setSupabaseDiag(data);
-      } else {
-        const fallback = await testSupabaseHealth();
-        setSupabaseDiag(fallback);
-      }
-    } catch {
-      const fallback = await testSupabaseHealth();
-      setSupabaseDiag(fallback);
-    }
-  };
-
-  useEffect(() => {
-    fetchSupabaseDiag();
-    fetchSalesPilotDiag();
-    fetchServerBuildVersion();
-  }, []);
 
   const handleRunHealthCheck = async () => {
     setIsTestingHealth(true);
@@ -205,20 +308,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           clientId: activeClient?.id || ''
         })
       });
-      const data = await res.json();
-      setHealthTestResult(data);
+      setHealthTestResult(await res.json());
       onRefreshProviderStatus();
     } catch (err: any) {
       setHealthTestResult({
         configured: false,
-        providerName: 'External Lead API',
+        providerName: 'Discovery Service',
         status: 'Error',
-        message: err.message || 'Health check ping failed.',
+        message: formatUserFriendlyError(err, 'Connection test failed.'),
         isMock: false,
-        endpointStatus: 'Ping Failed',
+        endpointStatus: 'Unavailable',
         authStatus: 'Unknown',
         lastSuccessfulRequest: 'None',
-        lastError: err.message || 'Network error',
+        lastError: err?.message || 'Network error',
         responseTimeMs: 'N/A',
         isExternal: false
       });
@@ -238,589 +340,903 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         link.download = 'supabase_schema.sql';
         link.click();
         URL.revokeObjectURL(url);
+        setSchemaNotice('Schema SQL downloaded.');
       })
-      .catch(() => alert('Schema file ready at /supabase_schema.sql'));
+      .catch(() => setSchemaNotice('Schema template is available at /supabase_schema.sql.'));
+  };
+
+  const handleSaveWorkspaceSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeWorkspace) return;
+    setIsSavingWs(true);
+    try {
+      if (onUpdateWorkspace) {
+        await onUpdateWorkspace(activeWorkspace.id, {
+          name: editWsName.trim() || activeWorkspace.name,
+          description: editWsDesc.trim(),
+          agencyName: editAgencyName.trim(),
+          industry: editIndustry.trim(),
+          preferences: {
+            agencyName: editAgencyName.trim(),
+            industry: editIndustry.trim(),
+            defaultCountry: editDefaultCountry.trim() || 'United States',
+            defaultMaxLeads: editDefaultMaxLeads
+          }
+        });
+      }
+      if (onSavePreferences) {
+        await onSavePreferences(activeWorkspace.id, {
+          agencyName: editAgencyName.trim(),
+          industry: editIndustry.trim(),
+          defaultCountry: editDefaultCountry.trim() || 'United States',
+          defaultMaxLeads: editDefaultMaxLeads
+        });
+      }
+      notify('success', 'Workspace settings saved.');
+    } catch (err: any) {
+      notify('error', formatUserFriendlyError(err, 'Could not update workspace settings.'));
+    } finally {
+      setIsSavingWs(false);
+    }
+  };
+
+  const handleChangePlanTier = async (tier: PlanTierId) => {
+    if (!activeWorkspace) return;
+    setIsUpdatingPlan(true);
+    try {
+      await SupabaseDataService.updateWorkspacePlan(activeWorkspace.id, tier);
+      if (onRefreshPlanUsage) await onRefreshPlanUsage();
+      notify('success', `Workspace plan switched to ${PLAN_CATALOG[tier].name}.`);
+    } catch (err: any) {
+      notify('error', formatUserFriendlyError(err, 'Could not update workspace plan.'));
+    } finally {
+      setIsUpdatingPlan(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecurityMessage(null);
+    if (newPassword.length < 6) {
+      setSecurityMessage({ type: 'error', text: 'Password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setSecurityMessage({ type: 'error', text: 'Passwords do not match.' });
+      return;
+    }
+    setIsUpdatingPassword(true);
+    try {
+      await updateUserPassword(newPassword);
+      setNewPassword('');
+      setConfirmPassword('');
+      setSecurityMessage({ type: 'success', text: 'Your password has been updated.' });
+    } catch (err: any) {
+      setSecurityMessage({
+        type: 'error',
+        text: formatUserFriendlyError(err, 'Could not update password. Please sign in again and retry.')
+      });
+    } finally {
+      setIsUpdatingPassword(false);
+    }
   };
 
   const activeDiagnostics = healthTestResult || providerStatus;
+  const resolvedEmail = currentUser?.email || userEmail || '';
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto">
-      {/* Header */}
+    <div className="space-y-6 max-w-6xl mx-auto">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 tracking-tight">System & Workspace Settings</h1>
-        <p className="text-xs text-gray-500 mt-1">
-          Configure lead provider credentials, health status, Google Workspace authentication, and tenant database policies.
+        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Settings</h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Manage your profile, workspace preferences, team access, exports, and account security.
         </p>
       </div>
 
-      {/* Workspace Management Card */}
-      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="w-5 h-5 text-blue-600" />
-            <div>
-              <h2 className="text-base font-bold text-gray-900">Workspaces</h2>
-              <p className="text-xs text-gray-500">
-                Manage your isolated workspaces and tenant environments.
-              </p>
+      {/* Horizontal Scrollable Tab Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-1.5 overflow-x-auto">
+        <div className="flex items-center gap-1 min-w-max">
+          {SETTINGS_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSettingsTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSettingsTab(tab.id)}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* TAB 1: PROFILE */}
+      {activeSettingsTab === 'profile' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center font-bold text-lg uppercase">
+                {(resolvedEmail || 'U').charAt(0)}
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {currentUser?.user_metadata?.full_name || resolvedEmail || 'Account User'}
+                </h2>
+                <p className="text-xs text-slate-500">{resolvedEmail || 'Signed-in account'}</p>
+              </div>
+            </div>
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="min-h-[42px] px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" /> Re-open Setup Guide
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">Organization</span>
+              <span className="text-sm font-semibold text-slate-900 mt-1 block">
+                {organization?.name || 'Personal Organization'}
+              </span>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">Active Workspace</span>
+              <span className="text-sm font-semibold text-slate-900 mt-1 block">
+                {activeWorkspace?.name || 'None'}
+              </span>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">Clients Managed</span>
+              <span className="text-sm font-semibold text-slate-900 mt-1 block tabular-nums">
+                {clients.length}
+              </span>
             </div>
           </div>
-          <button
-            onClick={() => {
-              setWsNameInput('');
-              setWsDescInput('');
-              setWsModalError(null);
-              setIsNewWsModalOpen(true);
-            }}
-            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs"
-          >
-            <Plus className="w-4 h-4" /> Create Workspace
-          </button>
         </div>
+      )}
 
-        <div className="space-y-2">
-          {workspaces.length === 0 ? (
-            <p className="text-xs text-gray-500 italic py-2">No workspaces found. Click "Create Workspace" to create your first workspace.</p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {workspaces.map((ws) => (
-                <div key={ws.id} className={`p-3 rounded-xl border ${activeWorkspace?.id === ws.id ? 'bg-blue-50/70 border-blue-300' : 'bg-gray-50 border-gray-200'} flex items-center justify-between`}>
+      {/* TAB 2: WORKSPACE & PLAN QUOTAS */}
+      {activeSettingsTab === 'workspace' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Active Workspace Details</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Customize your workspace name, business branding, and default lead search settings.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsNameInput('');
+                  setWsDescInput('');
+                  setWsModalError(null);
+                  setIsNewWsModalOpen(true);
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Create Workspace
+              </button>
+            </div>
+
+            {activeWorkspace && (
+              <form onSubmit={handleSaveWorkspaceSettings} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <h3 className="text-xs font-bold text-gray-900">{ws.name}</h3>
-                    {ws.description && <p className="text-[11px] text-gray-500 mt-0.5">{ws.description}</p>}
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Workspace Name</label>
+                    <input
+                      type="text"
+                      value={editWsName}
+                      onChange={(e) => setEditWsName(e.target.value)}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
-                  {activeWorkspace?.id === ws.id && (
-                    <span className="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">Active</span>
-                  )}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Business or Agency Name</label>
+                    <input
+                      type="text"
+                      value={editAgencyName}
+                      onChange={(e) => setEditAgencyName(e.target.value)}
+                      placeholder="e.g. Growth Partner Agency"
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Primary Industry</label>
+                    <input
+                      type="text"
+                      value={editIndustry}
+                      onChange={(e) => setEditIndustry(e.target.value)}
+                      placeholder="e.g. B2B SaaS, Healthcare, Marketing"
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Default Country</label>
+                    <input
+                      type="text"
+                      value={editDefaultCountry}
+                      onChange={(e) => setEditDefaultCountry(e.target.value)}
+                      placeholder="United States"
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Description</label>
+                    <input
+                      type="text"
+                      value={editWsDesc}
+                      onChange={(e) => setEditWsDesc(e.target.value)}
+                      placeholder="Short workspace description"
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Default Leads per Search</label>
+                    <select
+                      value={editDefaultMaxLeads}
+                      onChange={(e) => setEditDefaultMaxLeads(Number(e.target.value))}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value={10}>10 leads</option>
+                      <option value={20}>20 leads</option>
+                      <option value={35}>35 leads</option>
+                      <option value={50}>50 leads</option>
+                    </select>
+                  </div>
                 </div>
-              ))}
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isSavingWs}
+                    className="min-h-[42px] px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                  >
+                    {isSavingWs ? 'Saving...' : 'Save Workspace Settings'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Switch Workspaces */}
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                All Workspaces ({workspaces.length})
+              </h3>
+              {workspaces.length === 0 ? (
+                <p className="text-xs text-slate-500">No workspaces created yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {workspaces.map((ws) => {
+                    const isActive = activeWorkspace?.id === ws.id;
+                    return (
+                      <div
+                        key={ws.id}
+                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 ${
+                          isActive ? 'bg-blue-50/60 border-blue-300' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-slate-900 truncate">{ws.name}</h4>
+                          {ws.description && (
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">{ws.description}</p>
+                          )}
+                        </div>
+                        {isActive ? (
+                          <span className="text-[11px] font-semibold text-blue-700 bg-blue-100 px-2.5 py-0.5 rounded-md shrink-0">
+                            Active
+                          </span>
+                        ) : onSelectWorkspace ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectWorkspace(ws.id)}
+                            className="text-xs font-semibold text-blue-600 hover:underline shrink-0 cursor-pointer"
+                          >
+                            Switch
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Configurable Plan & Usage Quotas Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Plan Tier & Workspace Usage</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Track workspace capacity across clients, team seats, and monthly searches.
+                </p>
+              </div>
+              {planUsage && (
+                <span className="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-200">
+                  {planUsage.tierName} Tier {planUsage.enforcementEnabled ? '• Strict Quotas Active' : '• Flexible Monitoring'}
+                </span>
+              )}
+            </div>
+
+            {planUsage && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1.5">
+                    <span>Clients</span>
+                    <span>{planUsage.usage.clientsCount} / {planUsage.limits.maxClients}</span>
+                  </div>
+                  <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-blue-600 rounded-full"
+                      style={{ width: `${Math.min(100, Math.round((planUsage.usage.clientsCount / Math.max(1, planUsage.limits.maxClients)) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1.5">
+                    <span>Monthly Searches</span>
+                    <span>{planUsage.usage.searchesThisMonth} / {planUsage.limits.monthlySearchLimit}</span>
+                  </div>
+                  <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 rounded-full"
+                      style={{ width: `${Math.min(100, Math.round((planUsage.usage.searchesThisMonth / Math.max(1, planUsage.limits.monthlySearchLimit)) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1.5">
+                    <span>Saved Leads</span>
+                    <span>{planUsage.usage.savedLeadsCount}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">Up to {planUsage.limits.maxLeadsPerSearch} leads per search</p>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+              {(Object.keys(PLAN_CATALOG) as PlanTierId[]).map((tierId) => {
+                const tier = PLAN_CATALOG[tierId];
+                const isSelected = planUsage?.tier === tierId;
+                return (
+                  <div
+                    key={tierId}
+                    className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                      isSelected ? 'border-blue-600 bg-blue-50/50' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">{tier.name}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{tier.tagline}</div>
+                      <ul className="mt-2.5 space-y-1 text-[11px] text-slate-600 tabular-nums">
+                        <li>• Up to {tier.limits.maxClients} clients</li>
+                        <li>• {tier.limits.monthlySearchLimit} searches / mo</li>
+                        <li>• {tier.limits.maxTeamMembers} team seats</li>
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSelected || isUpdatingPlan}
+                      onClick={() => handleChangePlanTier(tierId)}
+                      className={`min-h-[36px] w-full rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-blue-600 text-white cursor-default'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
+                    >
+                      {isSelected ? 'Current Tier' : `Select ${tier.name}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: TEAM MEMBERS */}
+      {activeSettingsTab === 'team' && (
+        <div className="space-y-4">
+          <TeamManagementView organization={organization} currentUser={currentUser} embedded />
+        </div>
+      )}
+
+      {/* TAB 4: CLIENTS OVERVIEW */}
+      {activeSettingsTab === 'clients' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Clients in {activeWorkspace?.name || 'Workspace'}</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Switch your active client or open full client campaign management.
+              </p>
+            </div>
+            {onNavigateToClients && (
+              <button
+                type="button"
+                onClick={onNavigateToClients}
+                className="min-h-[40px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Manage All Clients
+              </button>
+            )}
+          </div>
+
+          {clients.length === 0 ? (
+            <p className="text-xs text-slate-500 py-6 text-center">No clients created in this workspace yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {clients.map((client) => {
+                const count = allLeads.filter((l) => l.clientId === client.id).length;
+                const isSelected = activeClient?.id === client.id;
+                return (
+                  <div key={client.id} className="py-3.5 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">{client.name}</div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {client.niche} • {count} saved leads
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectClient(client.id)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        isSelected
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {isSelected ? 'Active Client' : 'Set Active'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Provider Diagnostics Card */}
-      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-md border border-slate-800 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Activity className="w-5 h-5 text-blue-400" />
+      {/* TAB 5: GOOGLE SHEETS */}
+      {activeSettingsTab === 'sheets' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
-              <h2 className="text-base font-bold">Provider Diagnostics & Health</h2>
-              <p className="text-xs text-slate-400">Live telemetry (API secrets & tokens remain strictly hidden)</p>
+              <h2 className="text-base font-bold text-slate-900">Google Sheets Export Integration</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Connect your Google account once to create client spreadsheets and export clean lead tables directly.
+              </p>
             </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRunHealthCheck}
-              disabled={isTestingHealth}
-              className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all shadow-xs cursor-pointer"
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border self-start sm:self-auto ${
+                isGoogleConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
             >
-              {isTestingHealth ? (
+              {isGoogleConnected ? (
                 <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Testing Provider API...
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Connected
                 </>
               ) : (
-                <>
-                  <Activity className="w-3.5 h-3.5" /> Test Provider Connection
-                </>
+                'Not Connected'
               )}
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                {resolvedEmail ? `Account: ${resolvedEmail}` : 'Link your Google Account'}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                We only request spreadsheet creation and file access for sheets created by this app.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  if (currentUser && isGoogleConnected) {
+                    await googleSignOut();
+                    if (onGoogleDisconnected) onGoogleDisconnected();
+                    notify('info', 'Google Sheets disconnected.');
+                  } else {
+                    const res = await googleSignIn();
+                    if (res && onGoogleAuthSuccess) onGoogleAuthSuccess(currentUser, res.accessToken);
+                    notify('success', 'Google Sheets connected.');
+                  }
+                } catch (err: any) {
+                  notify('error', formatUserFriendlyError(err, 'Google authorization could not be completed.'));
+                }
+              }}
+              className="min-h-[42px] px-4 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer shrink-0"
+            >
+              {isGoogleConnected ? 'Disconnect Google Sheets' : 'Connect Google Account'}
             </button>
           </div>
         </div>
+      )}
 
-        {/* 6 Required Diagnostic Fields */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {/* 1. Provider Name */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <Server className="w-3 h-3 text-blue-400" /> Provider Name
-            </p>
-            <p className="text-sm font-bold text-white mt-1 truncate">{activeDiagnostics.providerName}</p>
-          </div>
-
-          {/* 2. Endpoint Status */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <Zap className="w-3 h-3 text-purple-400" /> Endpoint Status
-            </p>
-            <p className="text-xs font-semibold text-slate-200 mt-1 truncate">{activeDiagnostics.endpointStatus || 'Configured'}</p>
-          </div>
-
-          {/* 3. Authentication Status */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <Lock className="w-3 h-3 text-emerald-400" /> Authentication Status
-            </p>
-            <p className="text-xs font-semibold text-slate-200 mt-1 truncate">{activeDiagnostics.authStatus || 'Missing API Key'}</p>
-          </div>
-
-          {/* 4. Last Successful Request */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <Clock className="w-3 h-3 text-emerald-400" /> Last Successful Request
-            </p>
-            <p className="text-xs font-bold text-emerald-400 mt-1 truncate">{activeDiagnostics.lastSuccessfulRequest || 'None yet'}</p>
-          </div>
-
-          {/* 5. Last Error */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <AlertCircle className="w-3 h-3 text-amber-400" /> Last Error
-            </p>
-            <p className={`text-xs font-bold mt-1 truncate ${activeDiagnostics.lastError !== 'None' ? 'text-amber-400' : 'text-slate-400'}`}>
-              {activeDiagnostics.lastError || 'None'}
-            </p>
-          </div>
-
-          {/* 6. Response Time */}
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
-              <Activity className="w-3 h-3 text-blue-400" /> Response Time
-            </p>
-            <p className="text-xs font-bold text-blue-400 mt-1 truncate">{activeDiagnostics.responseTimeMs || 'N/A'}</p>
-          </div>
-        </div>
-
-        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between">
-          <span>Overall Status Message: <span className="font-bold text-white">{activeDiagnostics.message}</span></span>
-          <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono">Secrets Hidden</span>
-        </div>
-      </div>
-
-      {/* SalesPilot Maps Business Discovery Diagnostics Card */}
-      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-md border border-slate-800 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="w-5 h-5 text-emerald-400" />
-            <div>
-              <h2 className="text-base font-bold">SalesPilot Maps API Diagnostics</h2>
-              <p className="text-xs text-slate-400">
-                Primary Business Discovery Provider (uses server-side SALESPILOT_MAPS_API_URL)
+      {/* TAB 6: CONNECTED SERVICES + COLLAPSIBLE SYSTEM DIAGNOSTICS */}
+      {activeSettingsTab === 'services' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+            <div className="border-b border-slate-100 pb-4">
+              <h2 className="text-base font-bold text-slate-900">Lead Discovery Data Sources</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Choose your preferred discovery engine and monitor connection readiness.
               </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Business Maps</span>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    {salesPilotDiag?.connectionStatus === 'Connected' ? 'Ready' : salesPilotDiag?.connectionStatus || 'Checking'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600">Finds local & regional B2B companies, addresses, websites, and phone numbers.</p>
+              </div>
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Wikidata Directory</span>
+                  <span className="text-[11px] font-semibold text-emerald-700">Ready</span>
+                </div>
+                <p className="text-xs text-slate-600">Public company & executive records across countries and industries.</p>
+              </div>
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Website & Instagram Finder</span>
+                  <span className="text-[11px] font-semibold text-emerald-700">Active</span>
+                </div>
+                <p className="text-xs text-slate-600">Extracts public contact emails and Instagram profiles from company websites.</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-2">
+              <label className="block max-w-md w-full space-y-1.5">
+                <span className="text-xs font-semibold text-slate-700">Default Discovery Source</span>
+                <select
+                  value={providerType}
+                  onChange={(event) => {
+                    const nextProvider = event.target.value as LeadProviderConfig['providerType'];
+                    setProviderType(nextProvider);
+                    onUpdateProviderConfig({ providerType: nextProvider });
+                  }}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                >
+                  <option value="salespilot-maps">Business Maps & Website Discovery (Recommended)</option>
+                  <option value="wikidata">Public Company & Executive Directory</option>
+                </select>
+              </label>
+
+              <button
+                type="button"
+                onClick={handleRunHealthCheck}
+                disabled={isTestingHealth}
+                className="min-h-[42px] inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0"
+              >
+                <Activity className={`w-4 h-4 ${isTestingHealth ? 'animate-spin' : ''}`} />
+                {isTestingHealth ? 'Checking...' : 'Test Discovery Connection'}
+              </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={fetchSalesPilotDiag}
-            disabled={isLoadingSalesPilotDiag}
-            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 rounded-xl border border-slate-700 transition-all cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSalesPilotDiag ? 'animate-spin' : ''}`} />
-            Refresh Status
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">API Connection</p>
-            <p
-              className={`text-xs font-bold mt-1 ${
-                salesPilotDiag?.connectionStatus === 'Connected'
-                  ? 'text-emerald-400'
-                  : salesPilotDiag?.connectionStatus === 'Error'
-                  ? 'text-red-400'
-                  : 'text-amber-400'
-              }`}
+          {/* Collapsible System & Admin Diagnostics (Keeps customer UI clean while retaining admin tools & test contract) */}
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen((prev) => !prev)}
+              className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
             >
-              {salesPilotDiag?.connectionStatus || 'Checking...'}
-            </p>
-          </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">System & Administrator Diagnostics</h3>
+                <p className="text-xs text-slate-500">
+                  Technical health telemetry, database status, and administrator credential verification.
+                </p>
+              </div>
+              {diagnosticsOpen ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+            </button>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">Authentication Status</p>
-            <p className="text-xs font-semibold text-slate-200 mt-1 truncate">
-              {salesPilotDiag?.authStatus || 'Unknown'}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">Response Time</p>
-            <p className="text-xs font-bold text-blue-400 mt-1">
-              {salesPilotDiag ? `${salesPilotDiag.lastResponseTimeMs} ms` : 'N/A'}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">Businesses Retrieved</p>
-            <p className="text-xs font-bold text-emerald-400 mt-1">
-              {salesPilotDiag
-                ? `${salesPilotDiag.lastBusinessesRetrieved} (Total: ${salesPilotDiag.totalBusinessesRetrieved})`
-                : '0'}
-            </p>
-          </div>
-
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
-            <p className="text-[10px] uppercase font-bold text-slate-400">Last Error</p>
-            <p
-              className={`text-xs font-bold mt-1 truncate ${
-                salesPilotDiag?.lastError ? 'text-amber-400' : 'text-slate-400'
-              }`}
-              title={salesPilotDiag?.lastError || 'None'}
-            >
-              {salesPilotDiag?.lastError || 'None'}
-            </p>
-          </div>
-        </div>
-
-        <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
-          <span className="truncate">
-            Endpoint: <span className="font-mono text-white">{salesPilotDiag?.endpointOrigin || 'Not Configured'}</span>
-          </span>
-          <span className="text-[10px] bg-slate-700 px-2 py-0.5 rounded text-slate-300 font-mono shrink-0">
-            Requests: {salesPilotDiag?.requestCount ?? 0}
-          </span>
-        </div>
-
-        {/* Build & Deployment Version Alignment */}
-        <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700 space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-slate-200 flex items-center gap-1.5">
-              <GitBranch className="w-3.5 h-3.5 text-emerald-400" /> Build & Deployment Alignment
-            </span>
-            {serverBuildVersion && (
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                  serverBuildVersion.buildTag === clientBuildVersion.buildTag
-                    ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
-                    : 'bg-amber-950 text-amber-300 border-amber-700'
-                }`}
-              >
-                {serverBuildVersion.buildTag === clientBuildVersion.buildTag
-                  ? 'Client & Backend Aligned'
-                  : 'Version Mismatch'}
-              </span>
-            )}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
-            <div>
-              <span className="text-slate-400 block text-[10px] uppercase">Client Build Tag</span>
-              <span className="font-mono text-slate-100">{clientBuildVersion.buildTag}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[10px] uppercase">Backend Build Tag</span>
-              <span className="font-mono text-slate-100">{serverBuildVersion?.buildTag || 'Checking...'}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[10px] uppercase">Deployed Commit SHA</span>
-              <span className="font-mono text-slate-100">
-                {serverBuildVersion?.commitShortSha || clientBuildVersion.commitShortSha || 'Local / Unset'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[10px] uppercase">Environment / Runtime</span>
-              <span className="font-mono text-slate-100">
-                {serverBuildVersion ? `${serverBuildVersion.environment} (${serverBuildVersion.runtime})` : 'Checking...'}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Authenticated SalesPilot Maps Secret Fingerprint Diagnostic Card */}
-      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <Lock className="w-5 h-5 text-blue-600" />
-            <div>
-              <h2 className="text-base font-bold text-gray-900">SalesPilot Maps Secret Fingerprint</h2>
-              <p className="text-xs text-gray-500">
-                Administrator-only read-only check verifying SALESPILOT_MAPS_API_KEY via your active session.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleCheckSecretFingerprint}
-            disabled={isCheckingFingerprint}
-            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-xs cursor-pointer shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingFingerprint ? 'animate-spin' : ''}`} />
-            {isCheckingFingerprint ? 'Checking...' : 'Check SalesPilot Maps Secret Fingerprint'}
-          </button>
-        </div>
-
-        {fingerprintError && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{fingerprintError}</span>
-          </div>
-        )}
-
-        {authFingerprintDiag && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
-            <div>
-              <span className="text-[10px] font-bold text-gray-500 uppercase block">Configuration Status</span>
-              <span
-                className={`text-xs font-bold mt-1 inline-block px-2 py-0.5 rounded border ${
-                  authFingerprintDiag.configured
-                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                    : 'text-amber-800 bg-amber-50 border-amber-200'
-                }`}
-              >
-                {authFingerprintDiag.configured ? 'Configured' : 'Not Configured'}
-              </span>
-            </div>
-
-            <div>
-              <span className="text-[10px] font-bold text-gray-500 uppercase block">
-                8-Character SHA-256 Fingerprint
-              </span>
-              <code className="text-xs font-mono font-bold text-gray-900 mt-1 inline-block bg-white px-2 py-0.5 rounded border border-gray-200">
-                {authFingerprintDiag.fingerprint ?? 'None'}
-              </code>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Card 1: Lead Discovery Provider Abstraction */}
-      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-          <div className="flex items-center gap-2">
-            <Database className="w-5 h-5 text-blue-600" />
-            <div>
-              <h2 className="text-base font-bold text-gray-900">Lead Discovery Data Provider</h2>
-              <p className="text-xs text-gray-500">
-                Select the active provider for business discovery and lead enrichment.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="space-y-4 pt-2">
-            <label className="block max-w-md space-y-1.5">
-              <span className="text-xs font-semibold text-gray-700">Active provider</span>
-              <select
-                value={providerType}
-                onChange={event => {
-                  const nextProvider = event.target.value as LeadProviderConfig['providerType'];
-                  setProviderType(nextProvider);
-                  onUpdateProviderConfig({ providerType: nextProvider });
-                }}
-                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
-              >
-                <option value="salespilot-maps">SalesPilot Maps API (Primary Business Discovery)</option>
-                <option value="wikidata">Wikidata SPARQL Query Service (Secondary / B2B Entities)</option>
-              </select>
-            </label>
-
-          <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h3 className="text-xs font-bold text-blue-900 uppercase tracking-wider">
-                    Server-configured provider credentials
-                  </h3>
-                  <p className="text-xs text-blue-800">
-                    {providerType === 'salespilot-maps'
-                      ? 'SalesPilot Maps API uses server-configured endpoint and M2M credentials (SALESPILOT_MAPS_API_URL / SALESPILOT_MAPS_API_KEY) with automated website contact and public Instagram profile discovery.'
-                      : 'Wikidata does not require an API key and is automatically configured.'}
-                  </p>
+            <div className={`${diagnosticsOpen ? 'block' : 'hidden'} p-6 pt-2 border-t border-slate-100 space-y-5`}>
+              {/* Provider Telemetry */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-slate-500 block">Provider</span>
+                  <span className="font-semibold text-slate-900">{activeDiagnostics.providerName}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-slate-500 block">Status</span>
+                  <span className="font-semibold text-slate-900">{activeDiagnostics.status} ({activeDiagnostics.endpointStatus})</span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-slate-500 block">Response Time</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">{activeDiagnostics.responseTimeMs || 'N/A'}</span>
                 </div>
               </div>
-          </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <button
-              type="button"
-              onClick={handleRunHealthCheck}
-              disabled={isTestingHealth}
-              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs"
-            >
-              {isTestingHealth ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" /> Testing Provider Connection...
-                </>
-              ) : (
-                <>
-                  <Activity className="w-4 h-4" /> Run Live Provider Health Ping
-                </>
-              )}
-            </button>
+              {/* SalesPilot Maps Secret Fingerprint Check */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-blue-600" /> SalesPilot Maps Secret Fingerprint
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Administrator check verifying server credential configuration without exposing keys.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchSalesPilotDiag}
+                      disabled={isLoadingSalesPilotDiag}
+                      className="px-3 py-2 bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold rounded-xl cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 inline mr-1 ${isLoadingSalesPilotDiag ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCheckSecretFingerprint}
+                      disabled={isCheckingFingerprint}
+                      className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                    >
+                      {isCheckingFingerprint ? 'Checking...' : 'Check SalesPilot Maps Secret Fingerprint'}
+                    </button>
+                  </div>
+                </div>
+
+                {fingerprintError && (
+                  <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" /> {fingerprintError}
+                  </div>
+                )}
+
+                {authFingerprintDiag && (
+                  <div className="flex items-center gap-4 text-xs bg-white p-3 rounded-lg border border-slate-200">
+                    <span>Configured: <strong>{authFingerprintDiag.configured ? 'Yes' : 'No'}</strong></span>
+                    <span>Fingerprint: <code className="font-mono">{authFingerprintDiag.fingerprint ?? 'None'}</code></span>
+                  </div>
+                )}
+              </div>
+
+              {/* Supabase & Version Diagnostics */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-blue-600" /> Database & Build Status
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSchema}
+                    className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer"
+                  >
+                    <FileCode className="w-3.5 h-3.5 text-blue-600" /> Export SQL Schema
+                  </button>
+                </div>
+                {schemaNotice && <p className="text-xs text-emerald-700">{schemaNotice}</p>}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div><span className="text-slate-500 block text-[11px]">Supabase URL</span><strong>{supabaseDiag?.supabaseUrlStatus || 'CHECKING'}</strong></div>
+                  <div><span className="text-slate-500 block text-[11px]">Query Check</span><strong>{supabaseDiag?.databaseQueryStatus || 'CHECKING'}</strong></div>
+                  <div><span className="text-slate-500 block text-[11px]">Auth Service</span><strong>{supabaseDiag?.authServiceStatus || 'CHECKING'}</strong></div>
+                  <div><span className="text-slate-500 block text-[11px]">Build Tag</span><strong className="font-mono">{serverBuildVersion?.buildTag || clientBuildVersion.buildTag}</strong></div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-
-      {/* Card 2: Google Workspace OAuth Integration */}
-      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">Google Workspace & Sheets Integration</h2>
-            <p className="text-xs text-gray-500">
-              Required for exporting leads to Google Sheets and creating client spreadsheet files.
+      {/* TAB 7: DATA EXPORT */}
+      {activeSettingsTab === 'export' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+          <div className="border-b border-slate-100 pb-4">
+            <h2 className="text-base font-bold text-slate-900">Workspace & Client Data Export</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Download your saved leads and client lists anytime in spreadsheet-ready CSV format.
             </p>
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Active Client CSV</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {activeClient
+                    ? `Download all leads saved under "${activeClient.name}".`
+                    : 'Select a client in the top bar first.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!activeClient || allLeads.filter((l) => l.clientId === activeClient.id).length === 0}
+                onClick={() => {
+                  if (!activeClient) return;
+                  const clientLeads = allLeads.filter((l) => l.clientId === activeClient.id);
+                  exportLeadsToCsv(activeClient.name, clientLeads);
+                }}
+                className="min-h-[40px] px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Client CSV
+              </button>
+            </div>
 
-          <div>
-            {isGoogleConnected ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <CheckCircle2 className="w-4 h-4" /> Connected
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                Not Connected
-              </span>
+            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Complete Workspace Backup ({allLeads.length} leads)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Download every saved lead across all clients in {activeWorkspace?.name || 'this workspace'}.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={allLeads.length === 0}
+                onClick={() => exportLeadsToCsv(activeWorkspace?.name || 'Workspace', allLeads)}
+                className="min-h-[40px] px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Download All Workspace Leads
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: ACCOUNT SECURITY */}
+      {activeSettingsTab === 'security' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <KeyRound className="w-4 h-4 text-blue-600" />
+              <h2 className="text-base font-bold text-slate-900">Change Password</h2>
+            </div>
+
+            {securityMessage && (
+              <div
+                className={`p-3 rounded-xl text-xs border ${
+                  securityMessage.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {securityMessage.text}
+              </div>
             )}
-          </div>
-        </div>
 
-        <div className="flex items-center justify-between bg-gray-50 p-4 rounded-xl border border-gray-200">
-          <div>
-            <p className="text-xs font-bold text-gray-800">
-              {currentUser?.email || userEmail ? `Signed in as ${currentUser?.email || userEmail}` : 'Google Account Unlinked'}
+            <form onSubmit={handleChangePassword} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">New Password</label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Confirm New Password</label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isUpdatingPassword}
+                className="min-h-[42px] px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                {isUpdatingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <Shield className="w-4 h-4 text-emerald-600" />
+              <h2 className="text-base font-bold text-slate-900">Session & Tenant Security</h2>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your workspaces, clients, and saved lead lists are protected by authenticated session tokens and workspace-level access controls.
             </p>
-            <p className="text-[11px] text-gray-500 mt-0.5">
-              Authorized Scopes: <code className="text-blue-700 bg-blue-50 px-1 py-0.5 rounded">spreadsheets</code>, <code className="text-blue-700 bg-blue-50 px-1 py-0.5 rounded">drive.file</code>
-            </p>
-          </div>
-
-          <button
-            onClick={async () => {
-              if (currentUser && isGoogleConnected) {
-                await googleSignOut();
-              } else {
-                await googleSignIn();
-              }
-            }}
-            className="px-4 py-2 bg-white border border-gray-300 hover:bg-gray-100 text-gray-800 text-xs font-bold rounded-xl transition-colors shadow-xs"
-          >
-            {isGoogleConnected ? 'Disconnect Account' : 'Connect Google Account'}
-          </button>
-        </div>
-      </div>
-
-      {/* Card 3: Database & Supabase RLS Schema */}
-      <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">Supabase Connection Diagnostics</h2>
-            <p className="text-xs text-gray-500">
-              Multi-tenant database connection telemetry (Keys and secret tokens are strictly hidden).
-            </p>
-          </div>
-
-          <button
-            onClick={handleDownloadSchema}
-            className="flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold px-3 py-2 rounded-xl border border-gray-300"
-          >
-            <FileCode className="w-4 h-4 text-blue-600" /> Export SQL Schema
-          </button>
-        </div>
-
-        {/* 4 Required Supabase Diagnostics Metrics */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
-          <div>
-            <span className="text-[10px] font-bold text-gray-500 uppercase block">Supabase URL</span>
-            <span className={`text-xs font-bold mt-1 inline-block ${supabaseDiag?.supabaseUrlStatus === 'CONFIGURED' ? 'text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200' : 'text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200'}`}>
-              {supabaseDiag?.supabaseUrlStatus || 'MISSING'}
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] font-bold text-gray-500 uppercase block">Supabase Client</span>
-            <span className={`text-xs font-bold mt-1 inline-block ${supabaseDiag?.supabaseClientStatus === 'CONNECTED' ? 'text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200' : 'text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200'}`}>
-              {supabaseDiag?.supabaseClientStatus || 'FAILED'}
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] font-bold text-gray-500 uppercase block">Database Query</span>
-            <span className={`text-xs font-bold mt-1 inline-block ${supabaseDiag?.databaseQueryStatus === 'PASS' ? 'text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200' : 'text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200'}`}>
-              {supabaseDiag?.databaseQueryStatus || 'FAIL'}
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] font-bold text-gray-500 uppercase block">Auth Service</span>
-            <span className={`text-xs font-bold mt-1 inline-block ${supabaseDiag?.authServiceStatus === 'AVAILABLE' ? 'text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200' : 'text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200'}`}>
-              {supabaseDiag?.authServiceStatus || 'FAILED'}
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] font-bold text-gray-500 uppercase block">Server Auth Mode</span>
-            <span
-              className={`text-xs font-bold mt-1 inline-block px-2 py-0.5 rounded border ${
-                supabaseDiag?.serviceRoleKeyStatus === 'VALID_SERVICE_ROLE'
-                  ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                  : supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE' || supabaseDiag?.serviceRoleKeyStatus === 'INVALID'
-                  ? 'text-amber-800 bg-amber-50 border-amber-200'
-                  : 'text-blue-700 bg-blue-50 border-blue-200'
-              }`}
-            >
-              {supabaseDiag?.serviceRoleKeyStatus === 'VALID_SERVICE_ROLE'
-                ? 'SERVICE_ROLE'
-                : supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE'
-                ? 'USER_JWT_RLS (Anon Key Rejected)'
-                : supabaseDiag?.serviceRoleKeyStatus === 'INVALID'
-                ? 'USER_JWT_RLS (Invalid Key)'
-                : 'USER_JWT_RLS'}
-            </span>
+            <div className="flex flex-wrap gap-3 pt-2">
+              {resolvedEmail && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await resetPassword(resolvedEmail);
+                      setSecurityMessage({
+                        type: 'success',
+                        text: `Password reset instructions sent to ${resolvedEmail}.`
+                      });
+                    } catch (err: any) {
+                      setSecurityMessage({
+                        type: 'error',
+                        text: formatUserFriendlyError(err, 'Could not send reset email.')
+                      });
+                    }
+                  }}
+                  className="min-h-[42px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Send Password Reset Email
+                </button>
+              )}
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="min-h-[42px] px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out of Account
+                </button>
+              )}
+            </div>
           </div>
         </div>
-
-        {(supabaseDiag?.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE' || supabaseDiag?.serviceRoleKeyStatus === 'INVALID') && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-            <span className="font-bold">Service Role Key Notice:</span>{' '}
-            {supabaseDiag.serviceRoleKeyStatus === 'ANON_OR_PUBLISHABLE'
-              ? 'The configured server service key env var holds an anon/publishable key, not a service_role key. Server requests are safely enforcing user JWT + RLS.'
-              : 'The configured server service key env var is invalid/malformed. Server requests are safely enforcing user JWT + RLS.'}
-          </div>
-        )}
-
-        {supabaseDiag?.missingVariableNames && supabaseDiag.missingVariableNames.length > 0 && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-1">
-            <p className="font-bold flex items-center gap-1.5">
-              <AlertCircle className="w-4 h-4 text-amber-600" /> Missing Required Deployment Environment Variables:
-            </p>
-            <ul className="list-disc pl-5 font-mono text-[11px] text-amber-800 space-y-0.5">
-              {supabaseDiag.missingVariableNames.map((v: string) => (
-                <li key={v}>{v}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
-          <span className="font-bold">Row Level Security (RLS):</span> Multi-tenant client isolation is active across all database operations. All clients and search records are partitioned by <code className="bg-blue-100 px-1 py-0.5 rounded font-mono">workspace_id</code>.
-        </div>
-      </div>
+      )}
 
       {/* Create Workspace Modal */}
       {isNewWsModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">Create New Workspace</h3>
-              <button onClick={() => setIsNewWsModalOpen(false)} className="text-gray-400 hover:text-gray-600 font-bold">×</button>
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-new-ws-title"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 id="settings-new-ws-title" className="text-base font-bold text-slate-900">Create New Workspace</h3>
+              <button
+                type="button"
+                onClick={() => setIsNewWsModalOpen(false)}
+                aria-label="Close modal"
+                className="text-slate-400 hover:text-slate-700 font-bold p-1 cursor-pointer"
+              >
+                ×
+              </button>
             </div>
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Workspace Name</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Workspace Name</label>
                 <input
                   type="text"
                   value={wsNameInput}
                   onChange={(e) => setWsNameInput(e.target.value)}
-                  placeholder="e.g. Anjana Workspace"
-                  className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="e.g. North America Sales"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Description (Optional)</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Description (Optional)</label>
                 <input
                   type="text"
                   value={wsDescInput}
                   onChange={(e) => setWsDescInput(e.target.value)}
-                  placeholder="e.g. Lead discovery and client management workspace"
-                  className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="e.g. Outbound prospecting workspace"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
@@ -835,7 +1251,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsNewWsModalOpen(false)}
-                className="px-4 py-2 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 hover:bg-gray-100"
+                className="min-h-[40px] px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -848,13 +1264,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   try {
                     await onCreateWorkspace(wsNameInput.trim(), wsDescInput.trim());
                     setIsNewWsModalOpen(false);
+                    notify('success', `Workspace "${wsNameInput.trim()}" created.`);
                   } catch (err: any) {
-                    setWsModalError(err.message || 'Failed to create workspace.');
+                    setWsModalError(formatUserFriendlyError(err, 'Could not create workspace.'));
                   } finally {
                     setIsCreatingWs(false);
                   }
                 }}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-2"
+                className="min-h-[40px] px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer"
               >
                 {isCreatingWs ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null} Create Workspace
               </button>

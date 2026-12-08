@@ -14,6 +14,7 @@ import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
 import { UnifiedLeadDiscoveryService } from './unifiedLeadDiscoveryService';
 import { getServerBuildVersionInfo } from '../shared/buildInfo';
+import { getConfigurableSupportInfo } from './planLimitsService';
 
 export const apiRouter = express.Router();
 
@@ -63,6 +64,10 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
 
 apiRouter.get('/version', (_req: Request, res: Response) => {
   res.json(getServerBuildVersionInfo());
+});
+
+apiRouter.get('/support-config', (_req: Request, res: Response) => {
+  res.json(getConfigurableSupportInfo());
 });
 
 apiRouter.get('/supabase-status', async (_req: Request, res: Response) => {
@@ -276,8 +281,8 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
       return;
     }
 
-    if (!rawParams.country) {
-      res.status(400).json({ success: false, error: 'Target country is required for unified discovery.' });
+    if (!rawParams.country && !rawParams.companyWebsite) {
+      res.status(400).json({ success: false, error: 'Target country or company website is required for unified discovery.' });
       return;
     }
 
@@ -285,9 +290,10 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
       industry: rawParams.industry || rawParams.niche,
       niche: rawParams.niche,
       jobTitles: rawParams.jobTitles,
-      country: String(rawParams.country),
+      country: rawParams.country ? String(rawParams.country) : '',
       city: rawParams.city ? String(rawParams.city) : undefined,
       companyName: rawParams.companyName ? String(rawParams.companyName) : undefined,
+      companyWebsite: rawParams.companyWebsite ? String(rawParams.companyWebsite) : undefined,
       companySize: rawParams.companySize,
       maxLeads: Number(rawParams.maxLeads) || 20,
       keywords: rawParams.keywords ? String(rawParams.keywords) : undefined,

@@ -218,6 +218,11 @@ export function filterEligibleLeadsForExport(input: ExportFilterInput): ExportFi
         includeCustomizedBatch &&
         ((lead.id && customBatchSet.has(lead.id)) || Boolean(lead.customizedAt));
       isModeEligible = isExplicitlySelected || isInCustomizedBatch;
+    } else if (mode === 'complete_client') {
+      isModeEligible = Boolean(
+        (!activeClientId || lead.clientId === activeClientId) &&
+        (!activeWorkspaceId || !lead.workspaceId || lead.workspaceId === activeWorkspaceId)
+      );
     }
 
     if (!isModeEligible) {

@@ -37,6 +37,7 @@ export interface UnifiedDiscoveryParams {
   country: string;
   city?: string;
   companyName?: string;
+  companyWebsite?: string;
   companySize?: string[];
   maxLeads: number;
   keywords?: string;
@@ -86,9 +87,10 @@ export class UnifiedLeadDiscoveryService {
     const warnings: string[] = [];
 
     const targetQualifiedCount = Math.min(Math.max(Number(params.maxLeads) || 20, 1), 200);
-    const country = params.country.trim();
+    const country = (params.country || '').trim();
     const city = params.city?.trim();
     const companyName = params.companyName?.trim();
+    const normalizedInputWebsite = normalizeOfficialWebsiteUrl(params.companyWebsite);
     const jobTitles = cleanStringArray(params.jobTitles);
     const industries = cleanStringArray(params.industry || params.niche);
     const primaryNiche = industries[0] || (jobTitles[0] ? `${jobTitles[0]} Services` : 'Business');
@@ -99,6 +101,7 @@ export class UnifiedLeadDiscoveryService {
       country,
       city,
       companyName,
+      companyWebsite: normalizedInputWebsite,
       companySize: (params.companySize as any) || [],
       seniority: [],
       maxLeads: targetQualifiedCount,
@@ -109,10 +112,34 @@ export class UnifiedLeadDiscoveryService {
     let peopleCandidates: RawLead[] = [];
     let businessCandidates: RawLead[] = [];
 
+    if (normalizedInputWebsite) {
+      let hostLabel = normalizedInputWebsite;
+      try {
+        hostLabel = new URL(normalizedInputWebsite).hostname.replace(/^www\./, '');
+      } catch {}
+      businessCandidates.push({
+        fullName: companyName || hostLabel,
+        headline: industries[0] ? `${industries[0]} company website lookup` : 'Company website lookup',
+        currentJobTitle: jobTitles[0] || industries[0] || 'Business Contact',
+        companyName: companyName || hostLabel,
+        location: [city, country].filter(Boolean).join(', ') || country || 'Global',
+        profileUrl: normalizedInputWebsite,
+        source: 'Company Website Discovery',
+        businessWebsite: normalizedInputWebsite,
+        businessCategory: industries[0],
+        businessCity: city,
+        businessCountry: country,
+        leadType: 'business'
+      });
+    }
+
     // Stage 1: Parallel Multi-Platform Candidate Discovery
     const discoveryStart = Date.now();
 
-    const [peopleResult, placesResult] = await Promise.allSettled([
+    const shouldRunBroadDiscovery = Boolean(country) && (!normalizedInputWebsite || Boolean(industries.length > 0 || jobTitles.length > 0 || companyName));
+
+    const [peopleResult, placesResult] = shouldRunBroadDiscovery
+      ? await Promise.allSettled([
       // 1. Wikidata Executive & Professional Search
       (async () => {
         try {
@@ -170,13 +197,14 @@ export class UnifiedLeadDiscoveryService {
           return [];
         }
       })()
-    ]);
+    ])
+      : [{ status: 'fulfilled' as const, value: [] }, { status: 'fulfilled' as const, value: [] }];
 
     if (peopleResult.status === 'fulfilled') {
       peopleCandidates = peopleResult.value;
     }
     if (placesResult.status === 'fulfilled') {
-      businessCandidates = placesResult.value;
+      businessCandidates = [...businessCandidates, ...placesResult.value];
     }
 
     const totalDiscoveredCount = peopleCandidates.length + businessCandidates.length;

@@ -387,7 +387,7 @@ export async function verifyWorkspaceAccess(req: any, workspaceId: string): Prom
         return { 
             authorized: true, 
             status: 200, 
-            user: { ...authResult.user, role: 'owner', organizationId: userOrgId } 
+            user: { ...authResult.user, role: authResult.user.role || 'owner', organizationId: userOrgId } 
         };
     }
 

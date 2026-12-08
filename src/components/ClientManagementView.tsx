@@ -1,8 +1,33 @@
 import React, { useState, useEffect } from 'react';
-import { Client, LeadRecord, SearchHistoryRecord, InstagramVerificationStatus } from '../types';
-import { Plus, Edit2, Trash2, FolderOpen, Users, Search, FileText, X, Check, FileSpreadsheet, AlertCircle, Building2, CheckCircle2 } from 'lucide-react';
+import {
+  Client,
+  ExportSelectionMode,
+  FollowUpStatus,
+  InstagramVerificationStatus,
+  LeadRecord,
+  LeadStatus,
+  SearchHistoryRecord
+} from '../types';
+import {
+  Plus,
+  Edit2,
+  Trash2,
+  FolderOpen,
+  Users,
+  Search,
+  X,
+  FileSpreadsheet,
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Download,
+  History,
+  Calendar
+} from 'lucide-react';
 import { LeadsTableView } from './LeadsTableView';
-import { resolveAuthToken } from '../services/supabaseDataService';
+import { exportLeadsToCsv } from '../services/sheetsExport';
+import { ConfirmModal } from './ToastBanner';
+import { formatUserFriendlyError } from '../utils/errorMessages';
 
 interface ClientManagementViewProps {
   clients: Client[];
@@ -14,8 +39,14 @@ interface ClientManagementViewProps {
   onDeleteClient: (clientId: string) => Promise<void> | void;
   getLeadsForClient: (clientId: string) => LeadRecord[];
   getSearchesForClient: (clientId: string) => SearchHistoryRecord[];
-  onUpdateLeadStatus: (leadId: string, status: any) => void;
+  onUpdateLeadStatus: (leadId: string, status: LeadStatus) => void;
   onUpdateLeadNotes: (leadId: string, notes: string) => void;
+  onAssignLeadClient?: (leadId: string, targetClientId: string) => Promise<void> | void;
+  onUpdateLeadFollowUp?: (
+    leadId: string,
+    followUpStatus: FollowUpStatus,
+    followUpDate?: string
+  ) => Promise<void> | void;
   onUpdateLeadInstagram?: (
     leadId: string,
     instagramData: Record<string, any> & {
@@ -34,7 +65,12 @@ interface ClientManagementViewProps {
     failures: Array<{ leadId: string; error: string }>;
   }>;
   onDeleteLeads: (leadIds: string[]) => void;
-  onExportToSheets: (leadsToExport: LeadRecord[], clientName: string, clientId?: string) => void;
+  onExportToSheets: (
+    leadsToExport: LeadRecord[],
+    clientName: string,
+    clientId?: string,
+    initialMode?: ExportSelectionMode
+  ) => void;
   isGoogleConnected: boolean;
   supabaseError?: string | null;
   isLoading?: boolean;
@@ -53,6 +89,8 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
   getSearchesForClient,
   onUpdateLeadStatus,
   onUpdateLeadNotes,
+  onAssignLeadClient,
+  onUpdateLeadFollowUp,
   onUpdateLeadInstagram,
   onBatchEnrichLeads,
   onDeleteLeads,
@@ -64,8 +102,8 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
 }) => {
   const [selectedDetailClient, setSelectedDetailClient] = useState<Client | null>(activeClient);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<'leads' | 'activity'>('leads');
 
-  // Synchronize detail client when activeClient prop changes or clients load
   useEffect(() => {
     if (activeClient) {
       setSelectedDetailClient(activeClient);
@@ -74,15 +112,14 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
     }
   }, [activeClient?.id, clients]);
 
-  // Always resolve the freshest client object from clients list; if no clients exist, resolve to null
   const activeOrSelectedClient = (Array.isArray(clients) && clients.length > 0)
     ? ((selectedDetailClient ? clients.find((c) => c.id === selectedDetailClient.id) || selectedDetailClient : activeClient) || clients[0] || null)
     : null;
 
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  // Form State
   const [nameInput, setNameInput] = useState('');
   const [nicheInput, setNicheInput] = useState('');
   const [notesInput, setNotesInput] = useState('');
@@ -119,7 +156,7 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
       return;
     }
     if (!activeWorkspaceId) {
-      setFormError('No active workspace selected. Please select or create a workspace first.');
+      setFormError('Please select or create a workspace before adding clients.');
       return;
     }
 
@@ -142,25 +179,25 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
         setNotesInput('');
       }
     } catch (err: any) {
-      console.error('Failed to save client:', err);
-      setFormError(err.message || 'Failed to save client. Please check your database connection.');
+      setFormError(formatUserFriendlyError(err, 'Could not save client details. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (deletingClientId) {
-      try {
-        await onDeleteClient(deletingClientId);
-        if (selectedDetailClient?.id === deletingClientId) {
-          setSelectedDetailClient(null);
-        }
-      } catch (err: any) {
-        console.error('Failed to delete client:', err);
-      } finally {
-        setDeletingClientId(null);
+    if (!deletingClientId) return;
+    setIsDeleting(true);
+    try {
+      await onDeleteClient(deletingClientId);
+      if (selectedDetailClient?.id === deletingClientId) {
+        setSelectedDetailClient(null);
       }
+    } catch (err) {
+      console.error('Failed to delete client:', err);
+    } finally {
+      setIsDeleting(false);
+      setDeletingClientId(null);
     }
   };
 
@@ -172,275 +209,338 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
       {/* Top Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Client Directory</h1>
-          <p className="text-xs text-gray-500 mt-1">
-            Manage agency clients. Lead data and search history are completely isolated per client.
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Clients & Lead Campaigns</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Organize prospects into dedicated client lists inside your active workspace.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={async () => {
-              if (!activeWorkspaceId) return;
-              try {
-                const token = await resolveAuthToken();
-                const url = `/api/production-audit?workspaceId=${activeWorkspaceId}${activeOrSelectedClient ? `&clientId=${activeOrSelectedClient.id}` : ''}`;
-                const res = await fetch(url, {
-                  headers: {
-                    'Authorization': `Bearer ${token || ''}`
-                  }
-                });
-                const data = await res.json();
-                console.log('[PROD DIAGNOSTIC]', data);
-                alert('Diagnostic Result:\n' + JSON.stringify(data, null, 2));
-              } catch (e: any) {
-                alert('Diagnostic Failed: ' + e.message);
-              }
-            }}
-            className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs"
-          >
-            <Search className="w-4 h-4" /> Run Production Diagnostic
-          </button>
-          <button
-            onClick={handleOpenCreateModal}
-            disabled={!activeWorkspaceId}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs"
-          >
-            <Plus className="w-4 h-4" /> Create New Client
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleOpenCreateModal}
+          disabled={!activeWorkspaceId}
+          className="min-h-[44px] inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer shrink-0"
+        >
+          <Plus className="w-4 h-4" /> New Client
+        </button>
       </div>
 
-      {/* Workspace warning if no active workspace */}
+      {/* Workspace warning */}
       {!activeWorkspaceId && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-3 text-amber-800 text-xs">
           <Building2 className="w-5 h-5 text-amber-600 shrink-0" />
           <div>
-            <span className="font-semibold">No active workspace selected.</span> Please select an existing workspace from the top bar or create a new workspace in Settings before creating clients.
+            <span className="font-semibold">No active workspace selected.</span> Please select or create a workspace from the top bar before creating clients.
           </div>
         </div>
       )}
 
-      {/* Supabase Error banner */}
+      {/* Error banner */}
       {supabaseError && (
         <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between gap-3 text-red-800 text-xs">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-            <span>{supabaseError}</span>
+            <span>{formatUserFriendlyError(supabaseError, supabaseError)}</span>
           </div>
           {onRetry && (
             <button
+              type="button"
               onClick={onRetry}
-              className="px-3 py-1 bg-red-100 hover:bg-red-200 text-red-800 font-semibold rounded-lg shrink-0 transition-colors"
+              className="px-3 py-1.5 bg-red-100 hover:bg-red-200 text-red-800 font-semibold rounded-lg shrink-0 transition-colors cursor-pointer"
             >
-              Retry Connection
+              Retry
             </button>
           )}
         </div>
       )}
 
-      {/* Loading state indicator */}
+      {/* Loading indicator */}
       {isLoading && (
         <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-center gap-3 text-blue-800 text-xs">
           <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-          <span>Synchronizing client directory with database...</span>
+          <span>Refreshing client directory...</span>
         </div>
       )}
 
-      {/* Empty State when no clients exist */}
+      {/* Empty State or Client Cards */}
       {clients.length === 0 && !isLoading ? (
-        <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-12 text-center">
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center">
           <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto mb-3">
             <Users className="w-6 h-6" />
           </div>
-          <h3 className="text-base font-bold text-gray-900">No Clients in this Workspace</h3>
-          <p className="text-xs text-gray-500 max-w-md mx-auto mt-1 mb-5">
-            Create your first agency client to begin discovering targeted LinkedIn leads and managing outreach with isolated campaign data.
+          <h3 className="text-base font-bold text-slate-900">No clients yet</h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-5">
+            Create your first client or campaign folder to organize leads, add follow-up notes, and export clean client reports.
           </p>
           <button
+            type="button"
             onClick={handleOpenCreateModal}
             disabled={!activeWorkspaceId}
-            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs"
+            className="min-h-[44px] inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" /> Create First Client
           </button>
         </div>
       ) : (
-        /* Client Selection Cards Grid */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {clients.map((client) => {
-          const isSelected = activeOrSelectedClient?.id === client.id;
-          const isActive = activeClient?.id === client.id;
-          const leads = getLeadsForClient(client.id);
-          const searches = getSearchesForClient(client.id);
+          {clients.map((client) => {
+            const isSelected = activeOrSelectedClient?.id === client.id;
+            const isActive = activeClient?.id === client.id;
+            const leads = getLeadsForClient(client.id);
+            const searches = getSearchesForClient(client.id);
 
-          return (
-            <div
-              key={client.id}
-              onClick={() => {
-                setSelectedDetailClient(client);
-                onSelectClient(client.id);
-              }}
-              className={`p-5 rounded-2xl border transition-all cursor-pointer bg-white relative ${
-                isSelected
-                  ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md'
-                  : 'border-gray-200/90 hover:border-blue-300 shadow-xs'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-gray-900">{client.name}</h3>
-                    {isActive && (
-                      <span className="text-[10px] font-bold bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">
-                        Active Target
-                      </span>
-                    )}
+            return (
+              <div
+                key={client.id}
+                onClick={() => {
+                  setSelectedDetailClient(client);
+                  onSelectClient(client.id);
+                }}
+                className={`p-5 rounded-2xl border transition-all cursor-pointer bg-white relative ${
+                  isSelected
+                    ? 'border-blue-600 ring-2 ring-blue-500/15'
+                    : 'border-slate-200 hover:border-blue-300'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-bold text-slate-900 truncate">{client.name}</h3>
+                      {isActive && (
+                        <span className="text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-md">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-slate-600 truncate">
+                      {client.niche || 'General B2B'}
+                    </div>
                   </div>
-                  <span className="inline-block mt-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md">
-                    {client.niche}
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => handleOpenEditModal(client, e)}
+                      className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                      title="Edit client"
+                      aria-label={`Edit ${client.name}`}
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingClientId(client.id);
+                      }}
+                      className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                      title="Delete client"
+                      aria-label={`Delete ${client.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {client.notes && (
+                  <p className="text-xs text-slate-600 mt-3 line-clamp-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                    {client.notes}
+                  </p>
+                )}
+
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                  <span className="font-semibold text-slate-900">{leads.length} leads</span>
+                  <span>{searches.length} searches</span>
+                  <span className="text-blue-600 font-semibold flex items-center gap-1">
+                    Open <FolderOpen className="w-3.5 h-3.5" />
                   </span>
                 </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={(e) => handleOpenEditModal(client, e)}
-                    className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                    title="Edit client"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDeletingClientId(client.id);
-                    }}
-                    className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                    title="Delete client"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
               </div>
-
-              {client.notes && (
-                <p className="text-xs text-gray-600 mt-3 line-clamp-2 bg-gray-50 p-2 rounded-lg border border-gray-100">
-                  {client.notes}
-                </p>
-              )}
-
-              <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-                <span className="font-medium text-gray-900">{leads.length} Leads</span>
-                <span>•</span>
-                <span>{searches.length} Searches</span>
-                <span>•</span>
-                <span className="text-blue-600 font-semibold flex items-center gap-1">
-                  Open Leads <FolderOpen className="w-3.5 h-3.5" />
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
       )}
 
       {/* Selected Client Detailed Workstation */}
       {activeOrSelectedClient ? (
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden mt-6">
-          <div className="p-6 border-b border-gray-100 bg-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-blue-400 font-semibold uppercase tracking-wider">Client Workspace</span>
-                <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full">
-                  ID: {activeOrSelectedClient.id}
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden mt-6">
+          {/* Light SaaS Client Header */}
+          <div className="p-5 sm:p-6 border-b border-slate-200 bg-slate-50 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-blue-700 uppercase tracking-wider">
+                  Client Campaign
                 </span>
+                <span className="text-slate-300">•</span>
+                <span className="text-xs text-slate-500">{activeOrSelectedClient.niche}</span>
+                {isGoogleConnected && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    <CheckCircle2 className="w-3 h-3" /> Sheets Connected
+                  </span>
+                )}
               </div>
-              <h2 className="text-xl font-bold mt-0.5">{activeOrSelectedClient.name}</h2>
-              <p className="text-xs text-slate-300 mt-1">
-                Niche: <span className="font-semibold text-white">{activeOrSelectedClient.niche}</span> • Isolated Lead Database
-              </p>
+              <h2 className="text-xl font-bold text-slate-900">{activeOrSelectedClient.name}</h2>
+              {activeOrSelectedClient.notes && (
+                <p className="text-xs text-slate-600 max-w-2xl">{activeOrSelectedClient.notes}</p>
+              )}
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              {/* Google Connection Status Badge */}
-              <div className="flex items-center gap-2">
-                {isGoogleConnected ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300 bg-emerald-950/60 border border-emerald-800/80 px-2.5 py-1.5 rounded-xl">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Google Connected
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-2.5 py-1.5 rounded-xl" title="Clicking export will connect Google account via OAuth">
-                    <AlertCircle className="w-3.5 h-3.5 text-slate-400" /> Google Offline
-                  </span>
-                )}
-              </div>
-
-              {/* Export Button with Clear Disabled Explanation */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onExportToSheets([], activeOrSelectedClient.name, activeOrSelectedClient.id)}
-                  disabled={currentLeads.length === 0}
-                  title={
-                    currentLeads.length === 0
-                      ? `Export disabled: 0 leads collected for "${activeOrSelectedClient.name}". Please discover leads using the Lead Finder first.`
-                      : `Open Google Sheets export controls for "${activeOrSelectedClient.name}"`
-                  }
-                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>Export Client Sheet</span>
-                </button>
-                {currentLeads.length === 0 && (
-                  <span className="text-[11px] text-slate-400 bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 hidden sm:inline-block">
-                    0 leads to export
-                  </span>
-                )}
-              </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => exportLeadsToCsv(activeOrSelectedClient.name, currentLeads)}
+                disabled={currentLeads.length === 0}
+                className="min-h-[40px] inline-flex items-center gap-2 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 border border-slate-200 text-xs font-semibold px-3.5 py-2 rounded-xl transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Complete CSV ({currentLeads.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onExportToSheets(
+                    currentLeads,
+                    activeOrSelectedClient.name,
+                    activeOrSelectedClient.id,
+                    'complete_client'
+                  )
+                }
+                disabled={currentLeads.length === 0}
+                title={
+                  currentLeads.length === 0
+                    ? `No leads saved for "${activeOrSelectedClient.name}" yet.`
+                    : `Export all saved leads for "${activeOrSelectedClient.name}" to Google Sheets`
+                }
+                className="min-h-[40px] inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Export Client Sheet</span>
+              </button>
             </div>
           </div>
 
-          <div className="p-6 space-y-6">
-            {/* Leads Table for this Client */}
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-base font-bold text-gray-900">
-                  Isolated Leads for {activeOrSelectedClient.name} ({currentLeads.length})
-                </h3>
-              </div>
+          {/* Sub-tabs: Client Leads vs Discovery Activity */}
+          <div className="px-5 sm:px-6 pt-3 border-b border-slate-200 flex items-center gap-2 bg-white">
+            <button
+              type="button"
+              onClick={() => setDetailTab('leads')}
+              className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                detailTab === 'leads'
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Saved Leads ({currentLeads.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailTab('activity')}
+              className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                detailTab === 'activity'
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Discovery Activity ({currentSearches.length})
+            </button>
+          </div>
 
+          <div className="p-5 sm:p-6">
+            {detailTab === 'leads' ? (
               <LeadsTableView
                 leads={currentLeads}
+                clients={clients}
+                activeClient={activeOrSelectedClient}
                 clientName={activeOrSelectedClient.name}
                 onUpdateStatus={onUpdateLeadStatus}
                 onUpdateNotes={onUpdateLeadNotes}
+                onAssignClient={onAssignLeadClient}
+                onUpdateFollowUp={onUpdateLeadFollowUp}
                 onUpdateInstagram={onUpdateLeadInstagram}
                 onBatchEnrichLeads={onBatchEnrichLeads}
                 onDeleteLeads={onDeleteLeads}
-                onExportToSheets={(selected) => onExportToSheets(selected, activeOrSelectedClient.name, activeOrSelectedClient.id)}
+                onExportToSheets={(selected) =>
+                  onExportToSheets(
+                    selected,
+                    activeOrSelectedClient.name,
+                    activeOrSelectedClient.id,
+                    selected.length > 0 ? 'selected_customized' : 'complete_client'
+                  )
+                }
                 isGoogleConnected={isGoogleConnected}
               />
-            </div>
+            ) : currentSearches.length === 0 ? (
+              <div className="py-12 text-center text-slate-500 border border-dashed border-slate-200 rounded-2xl bg-slate-50/50">
+                <Search className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-800">No searches run for {activeOrSelectedClient.name} yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Open Lead Finder with {activeOrSelectedClient.name} selected to track campaign search activity here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {currentSearches.map((search) => (
+                  <div
+                    key={search.id}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                        <Search className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          {search.filters?.jobTitles?.join(', ') || search.filters?.industry?.join(', ') || 'B2B Search'}
+                        </span>
+                        {search.filters?.country && (
+                          <span className="text-slate-500 font-normal">in {search.filters.country}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3" />
+                          {new Date(search.searchDate).toLocaleDateString()} {new Date(search.searchDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        <span>Discovered: {search.candidatesFound}</span>
+                        <span>Duplicates removed: {search.duplicatesRemoved}</span>
+                        {search.createdBy && <span>Run by: {search.createdBy}</span>}
+                      </div>
+                    </div>
+                    <div className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg tabular-nums self-start sm:self-auto">
+                      {search.finalLeadCount} leads saved
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       ) : (
-        <div className="bg-white p-12 rounded-2xl border border-gray-200 text-center text-gray-500">
-          Select a client above to view their isolated lead database and search history.
+        <div className="bg-white p-12 rounded-2xl border border-slate-200 text-center text-slate-500 text-sm">
+          Select a client above to inspect saved leads and discovery history.
         </div>
       )}
 
       {/* Create / Edit Client Modal */}
       {(isCreateModalOpen || editingClient) && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-md w-full overflow-hidden">
-            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gray-50">
-              <h3 className="text-base font-bold text-gray-900">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="client-modal-title"
+        >
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <h3 id="client-modal-title" className="text-base font-bold text-slate-900">
                 {editingClient ? 'Edit Client' : 'Create New Client'}
               </h3>
               <button
+                type="button"
                 onClick={() => {
                   setIsCreateModalOpen(false);
                   setEditingClient(null);
                 }}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg"
+                aria-label="Close modal"
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -448,51 +548,51 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
 
             <form onSubmit={handleSaveClient} className="p-5 space-y-4">
               {formError && (
-                <div className="text-xs text-red-600 bg-red-50 border border-red-200 p-3 rounded-lg">
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
                   {formError}
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
-                  Client Name *
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Client or Campaign Name *
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Dr. Sharma, Apex Software Labs"
+                  placeholder="e.g. Acme Dental Group"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  className="w-full text-sm border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full min-h-[44px] text-sm border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
-                  Business / Niche *
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Industry / Target Niche *
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Doctor, Dental Clinic, SaaS, Real Estate"
+                  placeholder="e.g. Dental Clinics, B2B SaaS, Real Estate"
                   value={nicheInput}
                   onChange={(e) => setNicheInput(e.target.value)}
-                  className="w-full text-sm border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full min-h-[44px] text-sm border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
-                  Notes / Search Instructions
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Campaign Notes (Optional)
                 </label>
                 <textarea
                   rows={3}
-                  placeholder="Target job titles, preferred locations, ICP specifics..."
+                  placeholder="Target job titles, preferred regions, or outreach goals..."
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
-                  className="w-full text-sm border border-gray-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full text-sm border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
-              <div className="pt-3 border-t border-gray-100 flex items-center justify-end gap-3">
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   disabled={isSubmitting}
@@ -500,19 +600,19 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
                     setIsCreateModalOpen(false);
                     setEditingClient(null);
                   }}
-                  className="px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-800 disabled:opacity-50"
+                  className="min-h-[40px] px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl transition-all shadow-xs flex items-center gap-2"
+                  className="min-h-[40px] px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-2 cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
                       <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Saving Client...
+                      Saving...
                     </>
                   ) : editingClient ? (
                     'Save Changes'
@@ -526,34 +626,17 @@ export const ClientManagementView: React.FC<ClientManagementViewProps> = ({
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deletingClientId && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-sm w-full p-6 text-center">
-            <div className="w-12 h-12 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-3">
-              <Trash2 className="w-6 h-6" />
-            </div>
-            <h3 className="text-base font-bold text-gray-900">Delete Client?</h3>
-            <p className="text-xs text-gray-500 mt-2">
-              This will permanently delete this client and all associated leads and search history. This action cannot be undone.
-            </p>
-            <div className="mt-6 flex items-center justify-center gap-3">
-              <button
-                onClick={() => setDeletingClientId(null)}
-                className="px-4 py-2 bg-gray-100 text-gray-700 text-xs font-semibold rounded-xl hover:bg-gray-200"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 bg-red-600 text-white text-xs font-semibold rounded-xl hover:bg-red-700"
-              >
-                Delete Client
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Accessible Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(deletingClientId)}
+        title="Delete Client Campaign?"
+        description="This will permanently remove this client and all associated saved leads and search history. This action cannot be undone."
+        confirmLabel="Delete Client"
+        destructive
+        isBusy={isDeleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeletingClientId(null)}
+      />
     </div>
   );
 };

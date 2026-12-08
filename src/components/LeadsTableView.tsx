@@ -1,8 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import {
+  Client,
+  FollowUpStatus,
   LeadRecord,
   LeadStatus,
-  B2BLeadClassification,
   InstagramVerificationStatus,
   FieldVerificationStatus
 } from '../types';
@@ -17,7 +18,6 @@ import {
   ChevronRight,
   Filter,
   Info,
-  ShieldCheck,
   CheckCircle2,
   X,
   AlertTriangle,
@@ -25,18 +25,14 @@ import {
   Award,
   Loader2,
   Instagram,
-  Check,
-  Sparkles,
   Phone,
   Mail,
   Linkedin,
   MapPin,
-  Building2,
   ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
-  UserCheck,
-  Eye
+  Eye,
+  CalendarClock,
+  FolderInput
 } from 'lucide-react';
 import { authenticatedFetch } from '../services/apiClient';
 import {
@@ -51,12 +47,22 @@ import {
 } from '../services/leadNormalizer';
 import { isInstagramOnlyLead } from '../services/deduplication';
 import { exportLeadsToCsv } from '../services/sheetsExport';
+import { ConfirmModal } from './ToastBanner';
+import { formatUserFriendlyError } from '../utils/errorMessages';
 
 interface LeadsTableViewProps {
   leads: LeadRecord[];
+  clients?: Client[];
+  activeClient?: Client | null;
   clientName?: string;
   onUpdateStatus: (leadId: string, status: LeadStatus) => void;
   onUpdateNotes: (leadId: string, notes: string) => void;
+  onAssignClient?: (leadId: string, targetClientId: string) => Promise<void> | void;
+  onUpdateFollowUp?: (
+    leadId: string,
+    followUpStatus: FollowUpStatus,
+    followUpDate?: string
+  ) => Promise<void> | void;
   onUpdateInstagram?: (
     leadId: string,
     instagramData: Record<string, any> & {
@@ -79,76 +85,104 @@ interface LeadsTableViewProps {
   isGoogleConnected: boolean;
 }
 
-const STATUS_OPTIONS: { label: LeadStatus; color: string; bgColor: string }[] = [
-  { label: 'Not Contacted', color: 'text-slate-700', bgColor: 'bg-slate-100 border-slate-200' },
-  { label: 'Contacted', color: 'text-blue-700', bgColor: 'bg-blue-50 border-blue-200' },
-  { label: 'Follow-up Required', color: 'text-indigo-700', bgColor: 'bg-indigo-50 border-indigo-200' },
-  { label: 'Replied', color: 'text-amber-700', bgColor: 'bg-amber-50 border-amber-200' },
-  { label: 'Interested', color: 'text-emerald-700', bgColor: 'bg-emerald-50 border-emerald-200' },
-  { label: 'Not Interested', color: 'text-rose-700', bgColor: 'bg-rose-50 border-rose-200' },
-  { label: 'Converted', color: 'text-purple-700', bgColor: 'bg-purple-50 border-purple-200' }
+const STATUS_OPTIONS: LeadStatus[] = [
+  'Not Contacted',
+  'Contacted',
+  'Follow-up Required',
+  'Replied',
+  'Interested',
+  'Not Interested',
+  'Converted'
 ];
 
-type QuickMissingFilter = 'ALL' | 'VERIFIED_ONLY' | 'MISSING_EMAIL' | 'MISSING_PHONE' | 'MISSING_INSTAGRAM' | 'MISSING_LINKEDIN';
+const FOLLOWUP_OPTIONS: FollowUpStatus[] = ['None', 'Pending', 'Scheduled', 'Completed'];
+
+type QuickMissingFilter =
+  | 'ALL'
+  | 'VERIFIED_ONLY'
+  | 'MISSING_EMAIL'
+  | 'MISSING_PHONE'
+  | 'MISSING_INSTAGRAM'
+  | 'MISSING_LINKEDIN'
+  | 'FOLLOWUP_DUE';
 
 export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
   leads,
+  clients = [],
+  activeClient,
   clientName,
   onUpdateStatus,
   onUpdateNotes,
+  onAssignClient,
+  onUpdateFollowUp,
   onUpdateInstagram,
   onBatchEnrichLeads,
   onDeleteLeads,
-  onExportToSheets,
-  isGoogleConnected
+  onExportToSheets
 }) => {
-  // Selection
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-
-  // Filtering & Sorting
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickMissingFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [sortBy, setSortBy] = useState<'dateAdded' | 'fullName' | 'companyName' | 'status' | 'relevanceScore'>('relevanceScore');
+  const [sortBy, setSortBy] = useState<'dateAdded' | 'fullName' | 'companyName' | 'status' | 'relevanceScore'>('dateAdded');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
-  // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
 
-  // Detail Drawer State
   const [drawerLead, setDrawerLead] = useState<LeadRecord | null>(null);
-
-  // Note editing modal state
   const [editingNoteLead, setEditingNoteLead] = useState<LeadRecord | null>(null);
   const [noteInputValue, setNoteInputValue] = useState('');
-
-  // Transparency / Relevance Breakdown Modal state
   const [explainingLead, setExplainingLead] = useState<LeadRecord | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
-  // Instagram Discovery & Verification State
   const [discoveringInstagramIds, setDiscoveringInstagramIds] = useState<Set<string>>(new Set());
   const [batchDiscovering, setBatchDiscovering] = useState<boolean>(false);
-  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [enrichmentNotice, setEnrichmentNotice] = useState<InstagramEnrichmentNotice | null>(null);
-  const [editingInstagramLead, setEditingInstagramLead] = useState<LeadRecord | null>(null);
-  const [instagramFormUsername, setInstagramFormUsername] = useState<string>('');
-  const [instagramFormStatus, setInstagramFormStatus] = useState<InstagramVerificationStatus>('Verified');
-  const [instagramFormEvidence, setInstagramFormEvidence] = useState<string>('');
-  const [explainingInstagramLead, setExplainingInstagramLead] = useState<LeadRecord | null>(null);
 
-  // Filtered & Sorted Leads
+  const [reassignTargetId, setReassignTargetId] = useState<string>('');
+  const [isReassigning, setIsReassigning] = useState(false);
+
+  // Detect duplicate emails/websites within visible list so users spot overlaps easily
+  const duplicateLeadIds = useMemo(() => {
+    const emailCounts = new Map<string, number>();
+    const domainCounts = new Map<string, number>();
+    leads.forEach((l) => {
+      if (l.businessEmail) {
+        const key = l.businessEmail.trim().toLowerCase();
+        emailCounts.set(key, (emailCounts.get(key) || 0) + 1);
+      }
+      if (l.businessWebsite) {
+        const cleanDomain = l.businessWebsite
+          .toLowerCase()
+          .replace(/^https?:\/\/(www\.)?/, '')
+          .split('/')[0];
+        if (cleanDomain) domainCounts.set(cleanDomain, (domainCounts.get(cleanDomain) || 0) + 1);
+      }
+    });
+    const dupSet = new Set<string>();
+    leads.forEach((l) => {
+      const emailKey = l.businessEmail?.trim().toLowerCase();
+      const domainKey = l.businessWebsite?.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
+      if ((emailKey && (emailCounts.get(emailKey) || 0) > 1) || (domainKey && (domainCounts.get(domainKey) || 0) > 1)) {
+        dupSet.add(l.id);
+      }
+    });
+    return dupSet;
+  }, [leads]);
+
   const processedLeads = useMemo(() => {
     return leads
       .filter((lead) => {
+        const q = searchQuery.toLowerCase();
         const matchesQuery =
-          !searchQuery ||
-          lead.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          lead.companyName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          lead.currentJobTitle.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (lead.businessEmail && lead.businessEmail.toLowerCase().includes(searchQuery.toLowerCase())) ||
-          (lead.businessPhone && lead.businessPhone.toLowerCase().includes(searchQuery.toLowerCase())) ||
-          (lead.instagramUsername && lead.instagramUsername.toLowerCase().includes(searchQuery.toLowerCase()));
+          !q ||
+          lead.fullName.toLowerCase().includes(q) ||
+          lead.companyName.toLowerCase().includes(q) ||
+          lead.currentJobTitle.toLowerCase().includes(q) ||
+          (lead.businessEmail && lead.businessEmail.toLowerCase().includes(q)) ||
+          (lead.businessPhone && lead.businessPhone.toLowerCase().includes(q)) ||
+          (lead.instagramUsername && lead.instagramUsername.toLowerCase().includes(q));
 
         const matchesStatus = statusFilter === 'ALL' || lead.status === statusFilter;
 
@@ -165,6 +199,11 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
           matchesQuick = !hasInstagramIdentity(lead);
         } else if (quickFilter === 'MISSING_LINKEDIN') {
           matchesQuick = !lead.linkedInProfileUrl || lead.linkedInProfileUrl.trim().length === 0;
+        } else if (quickFilter === 'FOLLOWUP_DUE') {
+          matchesQuick =
+            lead.status === 'Follow-up Required' ||
+            lead.followUpStatus === 'Pending' ||
+            lead.followUpStatus === 'Scheduled';
         }
 
         return matchesQuery && matchesStatus && matchesQuick;
@@ -172,7 +211,6 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       .sort((a, b) => {
         let valA: any = a.dateAdded || '';
         let valB: any = b.dateAdded || '';
-
         if (sortBy === 'fullName') {
           valA = (a.fullName || '').toLowerCase();
           valB = (b.fullName || '').toLowerCase();
@@ -193,43 +231,40 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       });
   }, [leads, searchQuery, statusFilter, quickFilter, sortBy, sortOrder]);
 
-  // Paginated leads
   const paginatedLeads = useMemo(() => {
     const startIndex = (currentPage - 1) * pageSize;
     return processedLeads.slice(startIndex, startIndex + pageSize);
   }, [processedLeads, currentPage, pageSize]);
 
   const totalPages = Math.ceil(processedLeads.length / pageSize) || 1;
+  const isAllSelected = paginatedLeads.length > 0 && selectedIds.length === paginatedLeads.length;
 
-  // Selection handlers
-  const handleToggleSelectAll = () => {
-    if (selectedIds.length === paginatedLeads.length) {
-      setSelectedIds([]);
+  const toggleSort = (column: typeof sortBy) => {
+    if (sortBy === column) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
-      setSelectedIds(paginatedLeads.map((l) => l.id));
+      setSortBy(column);
+      setSortOrder('asc');
     }
   };
 
-  const handleToggleSelectRow = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+  const handleToggleSelectAll = () => {
+    setSelectedIds(isAllSelected ? [] : paginatedLeads.map((l) => l.id));
   };
 
-  const isAllSelected =
-    paginatedLeads.length > 0 && selectedIds.length === paginatedLeads.length;
+  const handleToggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
 
   const handleExportSelected = () => {
-    const selectedLeadsList = selectedIds.length > 0
-      ? leads.filter((l) => selectedIds.includes(l.id))
-      : processedLeads;
+    const selectedLeadsList =
+      selectedIds.length > 0 ? leads.filter((l) => selectedIds.includes(l.id)) : processedLeads;
     onExportToSheets(selectedLeadsList);
   };
 
   const handleExportCsvDirect = () => {
-    const targetLeads = selectedIds.length > 0
-      ? leads.filter((l) => selectedIds.includes(l.id))
-      : processedLeads;
+    const targetLeads =
+      selectedIds.length > 0 ? leads.filter((l) => selectedIds.includes(l.id)) : processedLeads;
     if (targetLeads.length === 0) return;
     exportLeadsToCsv(clientName || 'leads', targetLeads);
   };
@@ -241,18 +276,21 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
   const handleSaveNote = () => {
     if (editingNoteLead) {
-      onUpdateNotes(editingNoteLead.id, noteInputValue.trim());
+      const updatedNotes = noteInputValue.trim();
+      onUpdateNotes(editingNoteLead.id, updatedNotes);
+      if (drawerLead && drawerLead.id === editingNoteLead.id) {
+        setDrawerLead({ ...drawerLead, notes: updatedNotes });
+      }
       setEditingNoteLead(null);
     }
   };
 
-  const handleDeleteSelected = () => {
+  const handleConfirmDelete = () => {
     if (selectedIds.length > 0) {
-      if (window.confirm(`Delete ${selectedIds.length} selected lead(s)?`)) {
-        onDeleteLeads(selectedIds);
-        setSelectedIds([]);
-      }
+      onDeleteLeads(selectedIds);
+      setSelectedIds([]);
     }
+    setShowDeleteConfirm(false);
   };
 
   const handleDiscoverInstagram = async (lead: LeadRecord) => {
@@ -270,11 +308,10 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       });
       setEnrichmentNotice(outcome.notice);
     } catch (err: any) {
-      console.error('Failed to discover/persist enrichment for lead:', err);
       const displayName = lead.companyName?.trim() || lead.fullName?.trim() || 'this business';
       setEnrichmentNotice({
         type: 'error',
-        message: err?.message || `Failed to enrich or persist data for ${displayName}.`
+        message: formatUserFriendlyError(err, `Failed to enrich data for ${displayName}.`)
       });
     } finally {
       setDiscoveringInstagramIds((prev) => {
@@ -288,9 +325,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
   const handleBatchDiscoverInstagram = async () => {
     if ((!onBatchEnrichLeads && !onUpdateInstagram) || selectedIds.length === 0 || batchDiscovering) return;
     setBatchDiscovering(true);
-    setBatchProgress({ current: 0, total: selectedIds.length });
     setEnrichmentNotice(null);
-
     const targetLeads = leads.filter((l) => selectedIds.includes(l.id));
 
     try {
@@ -299,12 +334,12 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         if (result.failures && result.failures.length > 0) {
           setEnrichmentNotice({
             type: 'error',
-            message: `Persisted ${result.updatedCount}/${result.processed} leads. ${result.failures.length} failed: ${result.failures[0].error}`
+            message: `Updated ${result.updatedCount}/${result.processed} leads. ${result.failures[0].error}`
           });
         } else {
           setEnrichmentNotice({
             type: 'success',
-            message: `Enriched & persisted ${result.updatedCount} lead(s) to database.`
+            message: `Enriched and saved ${result.updatedCount} lead(s).`
           });
         }
         return;
@@ -327,7 +362,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success || !Array.isArray(data.leads)) {
-        throw new Error(data.error || `Batch enrichment failed with status ${response.status}`);
+        throw new Error(data.error || `Enrichment failed (${response.status})`);
       }
 
       let updatedCount = 0;
@@ -336,109 +371,104 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         if (matchedLead && onUpdateInstagram) {
           await onUpdateInstagram(matchedLead.id, buildMergedEnrichmentUpdate(matchedLead, enrichedLead));
           updatedCount++;
-          setBatchProgress({ current: updatedCount, total: targetLeads.length });
         }
       }
-
-      setEnrichmentNotice({
-        type: 'success',
-        message: `Enriched & persisted ${updatedCount} lead(s).`
-      });
+      setEnrichmentNotice({ type: 'success', message: `Enriched ${updatedCount} lead(s).` });
     } catch (err: any) {
-      console.error('Batch enrichment failed:', err);
       setEnrichmentNotice({
         type: 'error',
-        message: err?.message || 'Batch enrichment failed while persisting to database.'
+        message: formatUserFriendlyError(err, 'Could not complete batch enrichment.')
       });
     } finally {
       setBatchDiscovering(false);
-      setBatchProgress(null);
     }
   };
 
   const getScoreColor = (score?: number) => {
-    if (score === undefined || score === null) return 'text-slate-400 bg-slate-50 border-slate-200';
+    if (score === undefined || score === null) return 'text-slate-600 bg-slate-50 border-slate-200';
     if (score >= 80) return 'text-emerald-700 bg-emerald-50 border-emerald-200';
     if (score >= 60) return 'text-blue-700 bg-blue-50 border-blue-200';
-    if (score >= 40) return 'text-amber-700 bg-amber-50 border-amber-200';
-    return 'text-rose-700 bg-rose-50 border-rose-200';
+    return 'text-amber-700 bg-amber-50 border-amber-200';
   };
 
   const getVerificationBadge = (status?: FieldVerificationStatus | string) => {
     switch (status) {
       case 'VERIFIED':
-        return {
-          label: 'Verified',
-          classes: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
-        };
+        return { label: 'Verified', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
       case 'FOUND_NOT_VERIFIED':
-        return {
-          label: 'Found',
-          classes: 'bg-amber-500/10 text-amber-600 border-amber-500/20'
-        };
+        return { label: 'Found', classes: 'bg-amber-50 text-amber-700 border-amber-200' };
       case 'LOOKUP_FAILED':
-        return {
-          label: 'Failed',
-          classes: 'bg-rose-500/10 text-rose-600 border-rose-500/20'
-        };
+        return { label: 'Unverified', classes: 'bg-red-50 text-red-700 border-red-200' };
       default:
-        return {
-          label: 'None',
-          classes: 'bg-slate-500/10 text-slate-500 border-slate-500/20'
-        };
+        return { label: 'Listed', classes: 'bg-slate-50 text-slate-600 border-slate-200' };
     }
   };
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden flex flex-col space-y-4">
-      {/* Top Header & Search Bar */}
-      <div className="p-4 sm:p-6 bg-slate-950/60 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
+      {/* Header & Global Controls */}
+      <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-white tracking-tight">
-              {clientName ? `${clientName} Leads` : 'B2B Lead Management'}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+              {clientName ? `${clientName} Leads` : 'Saved Leads'}
             </h2>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
-              {processedLeads.length} Total
+            <span className="text-xs font-semibold text-slate-500 tabular-nums">
+              ({processedLeads.length} {processedLeads.length === 1 ? 'lead' : 'leads'})
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Verified B2B prospects across LinkedIn, Instagram, and web contact channels
+          <p className="text-xs text-slate-500 mt-0.5">
+            Track outreach progress, schedule follow-ups, reassign leads across clients, or export.
           </p>
         </div>
 
-        {/* Global Search and Actions */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative min-w-[220px]">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1 sm:flex-initial">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search name, company, email..."
+              placeholder="Search name, company, email, IG..."
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full bg-slate-900/90 text-white placeholder-slate-500 text-xs rounded-xl pl-9 pr-3 py-2 border border-slate-700/80 focus:outline-none focus:border-blue-500 transition-colors"
+              className="w-full min-h-[40px] bg-slate-50 text-slate-900 placeholder-slate-400 text-xs rounded-xl pl-9 pr-3 py-2 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
-          {/* Direct CSV Export Button */}
+          <select
+            aria-label="Filter by outreach status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="min-h-[40px] bg-white border border-slate-200 text-xs font-medium text-slate-700 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+          >
+            <option value="ALL">All Statuses</option>
+            {STATUS_OPTIONS.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+
           <button
+            type="button"
             onClick={handleExportCsvDirect}
             disabled={processedLeads.length === 0}
-            title="Download CSV export immediately"
-            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold px-3.5 py-2 rounded-xl border border-slate-700 transition-all cursor-pointer shadow-xs"
+            className="min-h-[40px] flex items-center gap-1.5 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-xs font-semibold px-3.5 py-2 rounded-xl border border-slate-200 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 text-blue-400" />
-            <span>CSV</span>
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>Download CSV</span>
           </button>
 
-          {/* Google Sheets Export Button */}
           <button
+            type="button"
             onClick={handleExportSelected}
             disabled={leads.length === 0}
-            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all cursor-pointer shadow-xs shadow-emerald-600/20"
+            className="min-h-[40px] flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold px-3.5 py-2 rounded-xl cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>{selectedIds.length > 0 ? `Export (${selectedIds.length})` : 'Google Sheets'}</span>
@@ -446,32 +476,33 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         </div>
       </div>
 
-      {/* Quick Missing-Field Filter Bar */}
-      <div className="px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-xs border-b border-slate-800/80 pb-4">
+      {/* Filter & Bulk Action Toolbar */}
+      <div className="px-4 sm:px-5 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-slate-400 font-semibold mr-1 flex items-center gap-1">
-            <Filter className="w-3 h-3 text-blue-400" /> Filters:
+          <span className="text-slate-500 font-semibold mr-1 inline-flex items-center gap-1">
+            <Filter className="w-3.5 h-3.5" /> Quick Filters:
           </span>
           {[
-            { id: 'ALL', label: 'All Leads' },
-            { id: 'VERIFIED_ONLY', label: 'Fully Qualified' },
+            { id: 'ALL', label: 'All' },
+            { id: 'VERIFIED_ONLY', label: 'Verified' },
+            { id: 'FOLLOWUP_DUE', label: 'Follow-ups' },
             { id: 'MISSING_EMAIL', label: 'Missing Email' },
             { id: 'MISSING_PHONE', label: 'Missing Phone' },
-            { id: 'MISSING_INSTAGRAM', label: 'Missing Instagram' },
-            { id: 'MISSING_LINKEDIN', label: 'Missing LinkedIn' }
+            { id: 'MISSING_INSTAGRAM', label: 'Missing Instagram' }
           ].map((tab) => {
             const isActive = quickFilter === tab.id;
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => {
                   setQuickFilter(tab.id as QuickMissingFilter);
                   setCurrentPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-lg font-medium text-xs transition-all cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-blue-600 text-white shadow-xs font-bold'
-                    : 'bg-slate-800/60 text-slate-300 hover:bg-slate-800 hover:text-white border border-slate-700/50'
+                    ? 'bg-blue-600 text-white font-semibold'
+                    : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
                 }`}
               >
                 {tab.label}
@@ -480,21 +511,22 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
           })}
         </div>
 
-        {/* Selected Batch Actions */}
         {selectedIds.length > 0 && (
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">{selectedIds.length} selected</span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-slate-600 font-semibold tabular-nums">{selectedIds.length} selected</span>
             <button
+              type="button"
               onClick={handleBatchDiscoverInstagram}
               disabled={batchDiscovering}
-              className="flex items-center gap-1.5 bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 border border-blue-500/30 px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+              className="min-h-[34px] flex items-center gap-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 px-3 py-1 rounded-lg font-semibold cursor-pointer"
             >
-              {batchDiscovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Instagram className="w-3.5 h-3.5 text-pink-400" />}
+              {batchDiscovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Instagram className="w-3.5 h-3.5 text-pink-600" />}
               <span>Enrich Selected</span>
             </button>
             <button
-              onClick={handleDeleteSelected}
-              className="flex items-center gap-1 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30 px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              className="min-h-[34px] flex items-center gap-1 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 px-3 py-1 rounded-lg font-semibold cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete</span>
@@ -506,21 +538,21 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
       {/* Enrichment Notice Banner */}
       {enrichmentNotice && (
         <div
-          className={`mx-4 sm:mx-6 mb-4 p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+          className={`mx-4 sm:mx-5 mt-4 p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
             enrichmentNotice.type === 'error'
-              ? 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+              ? 'bg-red-50 border-red-200 text-red-800'
               : enrichmentNotice.type === 'warning'
-              ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
-              : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
           <div className="flex items-center gap-2 flex-1 min-w-0">
             {enrichmentNotice.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
             ) : enrichmentNotice.type === 'warning' ? (
-              <Info className="w-4 h-4 shrink-0 text-amber-400" />
+              <Info className="w-4 h-4 shrink-0 text-amber-600" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
             )}
             <span className="truncate">{enrichmentNotice.message}</span>
             {enrichmentNotice.actionUrl && (
@@ -528,7 +560,7 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                 href={enrichmentNotice.actionUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="ml-2 inline-flex items-center gap-1 font-bold underline text-blue-400 hover:text-blue-300 shrink-0"
+                className="ml-2 inline-flex items-center gap-1 font-semibold underline text-blue-700 hover:text-blue-900 shrink-0"
               >
                 <span>{enrichmentNotice.actionLabel || 'Open Profile'}</span>
                 <ExternalLink className="w-3 h-3" />
@@ -536,45 +568,69 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
             )}
           </div>
           <button
+            type="button"
             onClick={() => setEnrichmentNotice(null)}
-            className="text-slate-400 hover:text-white p-1 rounded-md cursor-pointer"
+            className="text-slate-500 hover:text-slate-900 p-1 rounded-md cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Main Table: Dedicated Multi-Platform Columns */}
-      <div className="overflow-x-auto px-4 sm:px-6">
+      {/* Main Responsive Table */}
+      <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
-            <tr className="border-b border-slate-800 text-slate-400 font-semibold text-[11px] uppercase tracking-wider">
-              <th className="py-3 px-3 w-8 text-center">
+            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-[11px] uppercase tracking-wider">
+              <th className="py-3 px-3 w-10 text-center">
                 <input
                   type="checkbox"
+                  aria-label="Select all visible leads"
                   checked={isAllSelected}
                   onChange={handleToggleSelectAll}
-                  className="rounded border-slate-700 bg-slate-800 text-blue-600 focus:ring-0 cursor-pointer"
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                 />
               </th>
-              <th className="py-3 px-3 min-w-[170px]">Full Name</th>
-              <th className="py-3 px-3 min-w-[140px]">Company</th>
-              <th className="py-3 px-3 min-w-[110px] text-center">LinkedIn Profile</th>
+              <th className="py-3 px-3 min-w-[165px]">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('fullName')}
+                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                >
+                  <span>Full Name</span>
+                  <ArrowUpDown className="w-3 h-3" />
+                </button>
+              </th>
+              <th className="py-3 px-3 min-w-[140px]">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('companyName')}
+                  className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                >
+                  <span>Company</span>
+                  <ArrowUpDown className="w-3 h-3" />
+                </button>
+              </th>
+              <th className="py-3 px-3 min-w-[100px] text-center">LinkedIn</th>
               <th className="py-3 px-3 min-w-[130px]">Instagram ID</th>
-              <th className="py-3 px-3 min-w-[190px]">Instagram Profile URL</th>
-              <th className="py-3 px-3 min-w-[160px]">Business Email</th>
-              <th className="py-3 px-3 min-w-[130px]">Business Phone</th>
-              <th className="py-3 px-3 min-w-[150px]">Website</th>
-              <th className="py-3 px-3 min-w-[120px]">Location</th>
-              <th className="py-3 px-3 min-w-[110px] text-center">Verification Status</th>
-              <th className="py-3 px-3 min-w-[70px] text-center">Actions</th>
+              <th className="py-3 px-3 min-w-[175px]">Instagram URL</th>
+              <th className="py-3 px-3 min-w-[165px]">Business Email</th>
+              <th className="py-3 px-3 min-w-[125px]">Phone</th>
+              <th className="py-3 px-3 min-w-[140px]">Website</th>
+              <th className="py-3 px-3 min-w-[120px]">Outreach</th>
+              <th className="py-3 px-3 min-w-[105px]">Follow-Up</th>
+              <th className="py-3 px-3 min-w-[100px]">Source</th>
+              <th className="py-3 px-3 min-w-[90px] text-center">Status</th>
+              <th className="py-3 px-3 min-w-[70px] text-center">Details</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/60 font-normal text-slate-300">
+          <tbody className="divide-y divide-slate-100 text-slate-700">
             {paginatedLeads.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-12 text-center text-slate-500 text-xs">
-                  No prospects match your current search and filter criteria.
+                <td colSpan={14} className="py-12 text-center text-slate-500 text-sm">
+                  {leads.length === 0
+                    ? 'No leads saved for this client yet. Use Lead Finder to discover verified prospects.'
+                    : 'No leads match your current filters.'}
                 </td>
               </tr>
             ) : (
@@ -585,95 +641,103 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                 const igUrl =
                   normalizeInstagramProfileUrl(lead.instagramProfileUrl, igHandle) ||
                   (igHandle ? `https://www.instagram.com/${igHandle}/` : '');
+                const isDup = duplicateLeadIds.has(lead.id);
 
                 return (
                   <tr
                     key={lead.id}
-                    className={`hover:bg-slate-800/50 transition-colors ${
-                      isSelected ? 'bg-blue-900/20' : ''
-                    }`}
+                    className={`hover:bg-slate-50/80 transition-colors ${isSelected ? 'bg-blue-50/50' : ''}`}
                   >
                     <td className="py-3 px-3 text-center">
                       <input
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => handleToggleSelectRow(lead.id)}
-                        className="rounded border-slate-700 bg-slate-800 text-blue-600 focus:ring-0 cursor-pointer"
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                       />
                     </td>
 
-                    {/* Full Name & Job Title */}
                     <td className="py-3 px-3">
-                      <div className="font-bold text-white text-sm hover:text-blue-400 cursor-pointer transition-colors" onClick={() => setDrawerLead(lead)}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawerLead(lead);
+                          setReassignTargetId(lead.clientId || activeClient?.id || '');
+                        }}
+                        className="font-semibold text-slate-900 hover:text-blue-600 text-left cursor-pointer block"
+                      >
                         {lead.fullName}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-[200px]">
+                      </button>
+                      <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
                         {lead.currentJobTitle || 'Business Prospect'}
                       </div>
+                      {isDup && (
+                        <span className="text-[10px] font-semibold text-amber-700">Possible duplicate</span>
+                      )}
                     </td>
 
-                    {/* Company */}
                     <td className="py-3 px-3">
-                      <div className="font-semibold text-slate-200 truncate max-w-[150px]">{lead.companyName || '—'}</div>
+                      <div className="font-medium text-slate-800 truncate max-w-[140px]">
+                        {lead.companyName || '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate max-w-[140px]">
+                        {lead.location || lead.businessCountry || ''}
+                      </div>
                     </td>
 
-                    {/* LinkedIn Profile */}
                     <td className="py-3 px-3 text-center">
                       {lead.linkedInProfileUrl ? (
                         <a
                           href={lead.linkedInProfileUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 font-semibold bg-blue-500/10 px-2 py-1 rounded-md border border-blue-500/20"
+                          className="inline-flex items-center gap-1 text-blue-600 hover:underline font-medium"
                         >
-                          <Linkedin className="w-3 h-3" />
+                          <Linkedin className="w-3.5 h-3.5" />
                           <span>Profile</span>
-                          <ExternalLink className="w-2.5 h-2.5 opacity-60" />
                         </a>
                       ) : (
-                        <span className="text-slate-600 italic">Not found</span>
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    {/* Instagram ID */}
                     <td className="py-3 px-3">
                       {discoveringInstagramIds.has(lead.id) ? (
-                        <div className="inline-flex items-center gap-1.5 text-pink-400 text-xs font-medium">
+                        <span className="inline-flex items-center gap-1.5 text-pink-600 font-medium">
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           <span>Finding...</span>
-                        </div>
+                        </span>
                       ) : igHandle ? (
                         <div className="flex flex-col gap-0.5">
                           <a
                             href={igUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-pink-400 hover:text-pink-300 font-semibold truncate max-w-[140px]"
+                            className="inline-flex items-center gap-1 text-pink-600 hover:underline font-semibold truncate max-w-[140px]"
                           >
-                            <Instagram className="w-3 h-3 text-pink-400 shrink-0" />
+                            <Instagram className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">@{igHandle}</span>
                           </a>
                           {lead.instagramVerificationStatus === 'Needs Review' && (
-                            <span className="text-[10px] text-amber-400 font-medium">
-                              Needs verification
-                            </span>
+                            <span className="text-[10px] text-amber-700 font-medium">Needs verification</span>
                           )}
                         </div>
                       ) : lead.instagramVerificationStatus === 'Not Found' ? (
                         <div className="flex items-center gap-1.5">
-                          <span className="text-slate-500 italic text-[11px]">Profile not found</span>
+                          <span className="text-slate-400 italic text-[11px]">Profile not found</span>
                           <button
+                            type="button"
                             onClick={() => handleDiscoverInstagram(lead)}
-                            title="Retry finding Instagram profile"
-                            className="text-[10px] text-blue-400 hover:text-blue-300 underline font-medium cursor-pointer"
+                            className="text-[10px] text-blue-600 hover:underline font-medium cursor-pointer"
                           >
                             Retry
                           </button>
                         </div>
                       ) : (
                         <button
+                          type="button"
                           onClick={() => handleDiscoverInstagram(lead)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 text-[11px] font-semibold border border-pink-500/20 cursor-pointer transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-pink-50 hover:bg-pink-100 text-pink-700 text-[11px] font-semibold border border-pink-200 cursor-pointer"
                         >
                           <Instagram className="w-3 h-3" />
                           <span>Find Profile</span>
@@ -681,103 +745,124 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       )}
                     </td>
 
-                    {/* Instagram Profile URL */}
                     <td className="py-3 px-3">
                       {igUrl ? (
                         <a
                           href={igUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-pink-300/90 hover:text-pink-200 font-mono text-[11px] truncate max-w-[200px]"
+                          className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-600 font-mono text-[11px] truncate max-w-[180px]"
                           title={igUrl}
                         >
                           <span className="truncate">{igUrl}</span>
-                          <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
+                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                         </a>
                       ) : (
-                        <span className="text-slate-600 italic">—</span>
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    {/* Business Email */}
                     <td className="py-3 px-3">
                       {lead.businessEmail ? (
-                        <div className="flex items-center gap-1.5">
+                        <div className="space-y-0.5">
                           <a
                             href={`mailto:${lead.businessEmail}`}
-                            className="text-slate-200 hover:text-blue-400 truncate max-w-[140px] font-mono text-[11px]"
+                            className="text-slate-800 hover:text-blue-600 truncate max-w-[155px] font-mono text-[11px] block"
                             title={lead.businessEmail}
                           >
                             {lead.businessEmail}
                           </a>
-                          <span className={`text-[9px] px-1 py-0.2 rounded border ${emailStatus.classes}`}>
+                          <span className={`inline-block text-[10px] px-1.5 py-0.2 rounded border ${emailStatus.classes}`}>
                             {emailStatus.label}
                           </span>
                         </div>
                       ) : (
-                        <span className="text-slate-600 italic">Missing</span>
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    {/* Business Phone */}
-                    <td className="py-3 px-3 font-mono text-[11px]">
-                      {lead.businessPhone ? (
-                        <div className="flex items-center gap-1">
-                          <Phone className="w-2.5 h-2.5 text-slate-500 shrink-0" />
-                          <span className="text-slate-300 truncate max-w-[120px]">{lead.businessPhone}</span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-600 italic">Missing</span>
-                      )}
+                    <td className="py-3 px-3 font-mono text-[11px] text-slate-700">
+                      {lead.businessPhone || <span className="text-slate-400">—</span>}
                     </td>
 
-                    {/* Website */}
                     <td className="py-3 px-3">
                       {lead.businessWebsite ? (
                         <a
                           href={lead.businessWebsite}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[11px] text-blue-400/90 hover:text-blue-300 flex items-center gap-1 truncate max-w-[150px]"
+                          className="text-[11px] text-blue-600 hover:underline flex items-center gap-1 truncate max-w-[140px]"
                           title={lead.businessWebsite}
                         >
                           <Globe className="w-3 h-3 shrink-0" />
                           <span className="truncate">{lead.businessWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
-                          <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
                         </a>
                       ) : (
-                        <span className="text-slate-600 italic">Missing</span>
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    {/* Location */}
-                    <td className="py-3 px-3 text-slate-400 text-[11px] truncate max-w-[120px]">
-                      <div className="flex items-center gap-1 truncate">
-                        <MapPin className="w-3 h-3 text-slate-500 shrink-0" />
-                        <span className="truncate">{lead.location || lead.businessCountry || 'N/A'}</span>
-                      </div>
+                    <td className="py-3 px-3">
+                      <select
+                        aria-label={`Outreach status for ${lead.fullName}`}
+                        value={lead.status}
+                        onChange={(e) => onUpdateStatus(lead.id, e.target.value as LeadStatus)}
+                        className="text-[11px] font-medium bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                      >
+                        {STATUS_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
                     </td>
 
-                    {/* Verification Status */}
+                    <td className="py-3 px-3">
+                      <select
+                        aria-label={`Follow-up status for ${lead.fullName}`}
+                        value={lead.followUpStatus || (lead.status === 'Follow-up Required' ? 'Pending' : 'None')}
+                        onChange={(e) =>
+                          onUpdateFollowUp &&
+                          onUpdateFollowUp(lead.id, e.target.value as FollowUpStatus, lead.followUpDate)
+                        }
+                        disabled={!onUpdateFollowUp}
+                        className="text-[11px] font-medium bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer disabled:opacity-60"
+                      >
+                        {FOLLOWUP_OPTIONS.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+
+                    <td className="py-3 px-3 text-[11px] text-slate-500 truncate max-w-[110px]">
+                      {lead.source || 'Discovery'}
+                    </td>
+
                     <td className="py-3 px-3 text-center">
                       <button
+                        type="button"
                         onClick={() => setExplainingLead(lead)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer ${getScoreColor(
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border cursor-pointer tabular-nums ${getScoreColor(
                           lead.relevanceScore
                         )}`}
-                        title="View verification & quality breakdown"
                       >
                         <Award className="w-3 h-3" />
                         <span>{lead.relevanceScore !== undefined ? `${lead.relevanceScore}%` : '85%'}</span>
                       </button>
                     </td>
 
-                    {/* Actions */}
                     <td className="py-3 px-3 text-center">
                       <button
-                        onClick={() => setDrawerLead(lead)}
-                        title="View Complete Lead Profile"
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                        type="button"
+                        onClick={() => {
+                          setDrawerLead(lead);
+                          setReassignTargetId(lead.clientId || activeClient?.id || '');
+                        }}
+                        title="Open lead details"
+                        aria-label={`View details for ${lead.fullName}`}
+                        className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
@@ -790,17 +875,17 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         </table>
       </div>
 
-      {/* Pagination Controls */}
-      <div className="p-4 bg-slate-950/40 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+      {/* Pagination */}
+      <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
         <div className="flex items-center gap-2">
-          <span>Rows per page:</span>
+          <span>Rows:</span>
           <select
             value={pageSize}
             onChange={(e) => {
               setPageSize(Number(e.target.value));
               setCurrentPage(1);
             }}
-            className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-white focus:outline-none"
+            className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-900 focus:outline-none"
           >
             {[10, 15, 25, 50, 100].map((n) => (
               <option key={n} value={n}>
@@ -808,75 +893,87 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
               </option>
             ))}
           </select>
-          <span className="ml-2">
-            Showing {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, processedLeads.length)} of {processedLeads.length}
+          <span className="tabular-nums ml-2">
+            Showing {processedLeads.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+            {Math.min(currentPage * pageSize, processedLeads.length)} of {processedLeads.length}
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
             disabled={currentPage === 1}
-            className="p-1.5 rounded-lg border border-slate-700 bg-slate-850 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
           >
-            <ChevronLeft className="w-4 h-4 text-white" />
+            <ChevronLeft className="w-4 h-4 text-slate-700" />
           </button>
-          <span className="px-3 font-semibold text-white">
+          <span className="px-3 font-semibold text-slate-900 tabular-nums">
             Page {currentPage} of {totalPages}
           </span>
           <button
+            type="button"
             onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
             disabled={currentPage >= totalPages}
-            className="p-1.5 rounded-lg border border-slate-700 bg-slate-850 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
           >
-            <ChevronRight className="w-4 h-4 text-white" />
+            <ChevronRight className="w-4 h-4 text-slate-700" />
           </button>
         </div>
       </div>
 
-      {/* INDIVIDUAL LEAD DETAILS DRAWER */}
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={showDeleteConfirm}
+        title="Delete selected leads?"
+        description={`This will permanently remove ${selectedIds.length} selected lead(s) from this client list.`}
+        confirmLabel="Delete Leads"
+        destructive
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setShowDeleteConfirm(false)}
+      />
+
+      {/* Lead Details Drawer */}
       {drawerLead && (
         <div className="fixed inset-0 z-50 overflow-hidden flex justify-end">
-          <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs transition-opacity" onClick={() => setDrawerLead(null)} />
-          <div className="relative w-full max-w-lg bg-slate-900 border-l border-slate-800 h-full shadow-2xl z-10 flex flex-col overflow-y-auto">
-            {/* Drawer Header */}
-            <div className="p-6 bg-slate-950 border-b border-slate-800 flex items-start justify-between">
+          <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs" onClick={() => setDrawerLead(null)} />
+          <div className="relative w-full max-w-lg bg-white border-l border-slate-200 h-full shadow-2xl z-10 flex flex-col overflow-y-auto">
+            <div className="p-6 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                    Lead Profile
-                  </span>
-                  <span className={`text-xs font-bold px-2 py-0.5 rounded border ${getScoreColor(drawerLead.relevanceScore)}`}>
-                    Score: {drawerLead.relevanceScore ?? 85}%
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-blue-600 uppercase tracking-wider">Lead Details</span>
+                  <span className="text-slate-400">•</span>
+                  <span className="font-semibold text-slate-700 tabular-nums">
+                    Score {drawerLead.relevanceScore ?? 85}%
                   </span>
                 </div>
-                <h3 className="text-xl font-bold text-white mt-2">{drawerLead.fullName}</h3>
-                <p className="text-xs text-slate-400 mt-0.5">{drawerLead.currentJobTitle} at {drawerLead.companyName}</p>
+                <h3 className="text-xl font-bold text-slate-900 mt-1">{drawerLead.fullName}</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {drawerLead.currentJobTitle} {drawerLead.companyName ? `at ${drawerLead.companyName}` : ''}
+                </p>
               </div>
               <button
+                type="button"
                 onClick={() => setDrawerLead(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close lead details"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Drawer Body */}
             <div className="p-6 space-y-6 flex-1 text-xs">
-              {/* Multi-Platform Channels */}
-              <div className="space-y-3">
-                <h4 className="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Contact &amp; Platforms</h4>
-                
-                {/* LinkedIn */}
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center border border-blue-500/20">
-                      <Linkedin className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <span className="font-semibold text-white block">LinkedIn Profile</span>
-                      <span className="text-slate-400 text-[11px] truncate max-w-[220px] block">
-                        {drawerLead.linkedInProfileUrl || 'No personal profile URL linked'}
+              {/* Contact Channels */}
+              <div className="space-y-2.5">
+                <h4 className="font-bold text-slate-500 uppercase tracking-wider text-[11px]">Contact &amp; Social Profiles</h4>
+
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Linkedin className="w-4 h-4 text-blue-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900 block">LinkedIn</span>
+                      <span className="text-slate-500 truncate block max-w-[230px]">
+                        {drawerLead.linkedInProfileUrl || 'Not listed'}
                       </span>
                     </div>
                   </div>
@@ -885,33 +982,23 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       href={drawerLead.linkedInProfileUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded bg-blue-600 text-white font-bold text-[11px] hover:bg-blue-500 flex items-center gap-1"
+                      className="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 shrink-0"
                     >
-                      Visit <ExternalLink className="w-2.5 h-2.5" />
+                      Open
                     </a>
                   )}
                 </div>
 
-                {/* Instagram */}
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-pink-600/20 text-pink-400 flex items-center justify-center border border-pink-500/20 shrink-0">
-                      <Instagram className="w-4 h-4" />
-                    </div>
+                    <Instagram className="w-4 h-4 text-pink-600 shrink-0" />
                     <div className="min-w-0">
-                      <span className="font-semibold text-white block">Business Instagram</span>
-                      <span className="text-slate-300 text-[11px] block truncate">
+                      <span className="font-semibold text-slate-900 block">Instagram</span>
+                      <span className="text-slate-600 truncate block">
                         {drawerLead.instagramUsername
                           ? `@${drawerLead.instagramUsername}`
-                          : drawerLead.instagramProfileUrl
-                          ? drawerLead.instagramProfileUrl
-                          : 'Not found'}
+                          : drawerLead.instagramProfileUrl || 'Not found'}
                       </span>
-                      {drawerLead.instagramSourceUrl && (
-                        <span className="text-slate-500 text-[10px] block truncate" title={drawerLead.instagramSourceUrl}>
-                          Source: {drawerLead.instagramSourceUrl}
-                        </span>
-                      )}
                     </div>
                   </div>
                   {(drawerLead.instagramUsername || drawerLead.instagramProfileUrl) && (
@@ -919,53 +1006,47 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                       href={drawerLead.instagramProfileUrl || `https://www.instagram.com/${drawerLead.instagramUsername}/`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded bg-pink-600 text-white font-bold text-[11px] hover:bg-pink-500 flex items-center gap-1 shrink-0"
+                      className="px-2.5 py-1 rounded-lg bg-pink-600 text-white font-semibold hover:bg-pink-700 shrink-0"
                     >
-                      Visit <ExternalLink className="w-2.5 h-2.5" />
+                      Open
                     </a>
                   )}
                 </div>
 
-                {/* Email */}
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-600/20 text-emerald-400 flex items-center justify-center border border-emerald-500/20">
-                      <Mail className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <span className="font-semibold text-white block">Business Email</span>
-                      <span className="text-slate-300 font-mono text-[11px] block">
-                        {drawerLead.businessEmail || 'Missing or unlisted'}
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Mail className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900 block">Business Email</span>
+                      <span className="text-slate-700 font-mono truncate block">
+                        {drawerLead.businessEmail || 'Not listed'}
                       </span>
                     </div>
                   </div>
                   {drawerLead.businessEmail && (
                     <a
                       href={`mailto:${drawerLead.businessEmail}`}
-                      className="px-2.5 py-1 rounded bg-slate-800 text-slate-200 font-bold text-[11px] hover:bg-slate-700"
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-100"
                     >
-                      Compose
+                      Email
                     </a>
                   )}
                 </div>
 
-                {/* Phone */}
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center border border-blue-500/20">
-                      <Phone className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <span className="font-semibold text-white block">Direct Phone</span>
-                      <span className="text-slate-300 font-mono text-[11px] block">
-                        {drawerLead.businessPhone || 'Missing or unlisted'}
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Phone className="w-4 h-4 text-amber-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900 block">Business Phone</span>
+                      <span className="text-slate-700 font-mono truncate block">
+                        {drawerLead.businessPhone || 'Not listed'}
                       </span>
                     </div>
                   </div>
                   {drawerLead.businessPhone && (
                     <a
                       href={`tel:${drawerLead.businessPhone}`}
-                      className="px-2.5 py-1 rounded bg-slate-800 text-slate-200 font-bold text-[11px] hover:bg-slate-700"
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-100"
                     >
                       Call
                     </a>
@@ -973,83 +1054,174 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
                 </div>
               </div>
 
-              {/* Company & Verification Audit */}
-              <div className="space-y-3 pt-2">
-                <h4 className="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Entity &amp; Provenance</h4>
-                <div className="grid grid-cols-2 gap-2 text-slate-300">
-                  <div className="p-3 bg-slate-950/30 rounded-xl border border-slate-800">
-                    <span className="text-slate-500 block text-[10px]">Company Website</span>
-                    <span className="font-semibold truncate block mt-0.5">{drawerLead.businessWebsite || 'N/A'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-950/30 rounded-xl border border-slate-800">
-                    <span className="text-slate-500 block text-[10px]">Physical Location</span>
-                    <span className="font-semibold truncate block mt-0.5">{drawerLead.location || 'N/A'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-950/30 rounded-xl border border-slate-800">
-                    <span className="text-slate-500 block text-[10px]">Discovery Source</span>
-                    <span className="font-semibold truncate block mt-0.5">{drawerLead.source || 'Wikidata & Maps'}</span>
-                  </div>
-                  <div className="p-3 bg-slate-950/30 rounded-xl border border-slate-800">
-                    <span className="text-slate-500 block text-[10px]">Date Added</span>
-                    <span className="font-semibold truncate block mt-0.5">{new Date(drawerLead.dateAdded).toLocaleDateString()}</span>
-                  </div>
+              {/* Discovery Source Info */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-slate-500 block text-[11px]">Website</span>
+                  <span className="font-semibold text-slate-900 truncate block mt-0.5">
+                    {drawerLead.businessWebsite || '—'}
+                  </span>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-slate-500 block text-[11px]">Discovery Source</span>
+                  <span className="font-semibold text-slate-900 truncate block mt-0.5">
+                    {drawerLead.source || 'Discovery'}
+                  </span>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-slate-500 block text-[11px]">Location</span>
+                  <span className="font-semibold text-slate-900 truncate block mt-0.5 flex items-center gap-1">
+                    <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                    {drawerLead.location || drawerLead.businessCountry || '—'}
+                  </span>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-slate-500 block text-[11px]">Date Added</span>
+                  <span className="font-semibold text-slate-900 block mt-0.5">
+                    {new Date(drawerLead.dateAdded).toLocaleDateString()}
+                  </span>
                 </div>
               </div>
 
-              {/* Outreach Status Selector */}
-              <div className="space-y-2 pt-2">
-                <h4 className="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Outreach Status</h4>
+              {/* Outreach & Follow-Up */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-slate-500 uppercase tracking-wider text-[11px]">Outreach &amp; Follow-Up</h4>
                 <div className="grid grid-cols-2 gap-1.5">
                   {STATUS_OPTIONS.map((opt) => (
                     <button
-                      key={opt.label}
+                      key={opt}
+                      type="button"
                       onClick={() => {
-                        onUpdateStatus(drawerLead.id, opt.label);
-                        setDrawerLead({ ...drawerLead, status: opt.label });
+                        onUpdateStatus(drawerLead.id, opt);
+                        setDrawerLead({ ...drawerLead, status: opt });
                       }}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold text-left transition-all border cursor-pointer ${
-                        drawerLead.status === opt.label
-                          ? 'bg-blue-600 text-white border-blue-500 font-bold shadow-xs'
-                          : 'bg-slate-950/50 text-slate-400 border-slate-800 hover:border-slate-700'
+                      className={`px-3 py-2 rounded-xl text-xs font-medium text-left border cursor-pointer ${
+                        drawerLead.status === opt
+                          ? 'bg-blue-600 text-white border-blue-600 font-semibold'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {opt.label}
+                      {opt}
                     </button>
                   ))}
                 </div>
+
+                {onUpdateFollowUp && (
+                  <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 mb-1">
+                        <CalendarClock className="w-3.5 h-3.5" /> Follow-Up Status
+                      </label>
+                      <select
+                        value={drawerLead.followUpStatus || 'None'}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as FollowUpStatus;
+                          onUpdateFollowUp(drawerLead.id, nextStatus, drawerLead.followUpDate);
+                          setDrawerLead({ ...drawerLead, followUpStatus: nextStatus });
+                        }}
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                      >
+                        {FOLLOWUP_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Follow-Up Date
+                      </label>
+                      <input
+                        type="date"
+                        value={drawerLead.followUpDate || ''}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          const nextStatus = drawerLead.followUpStatus && drawerLead.followUpStatus !== 'None'
+                            ? drawerLead.followUpStatus
+                            : 'Scheduled';
+                          onUpdateFollowUp(drawerLead.id, nextStatus, nextDate);
+                          setDrawerLead({ ...drawerLead, followUpStatus: nextStatus, followUpDate: nextDate });
+                        }}
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
+              {/* Client Reassignment */}
+              {onAssignClient && clients.length > 1 && (
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                    <FolderInput className="w-3.5 h-3.5 text-blue-600" /> Move to Another Client
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={reassignTargetId || drawerLead.clientId}
+                      onChange={(e) => setReassignTargetId(e.target.value)}
+                      className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                    >
+                      {clients.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.niche || 'B2B'})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={isReassigning || !reassignTargetId || reassignTargetId === drawerLead.clientId}
+                      onClick={async () => {
+                        if (!reassignTargetId) return;
+                        setIsReassigning(true);
+                        try {
+                          await onAssignClient(drawerLead.id, reassignTargetId);
+                          setDrawerLead(null);
+                        } finally {
+                          setIsReassigning(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer"
+                    >
+                      {isReassigning ? 'Moving...' : 'Move Lead'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Notes */}
-              <div className="space-y-2 pt-2">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Client Notes</h4>
+                  <h4 className="font-bold text-slate-500 uppercase tracking-wider text-[11px]">Lead Notes</h4>
                   <button
+                    type="button"
                     onClick={() => handleOpenNoteModal(drawerLead)}
-                    className="text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-blue-600 hover:underline flex items-center gap-1 font-semibold cursor-pointer"
                   >
-                    <Edit3 className="w-3 h-3" /> Edit
+                    <Edit3 className="w-3 h-3" /> Edit Notes
                   </button>
                 </div>
-                <div className="p-3 bg-slate-950/50 rounded-xl border border-slate-800 text-slate-300 italic">
-                  {drawerLead.notes || 'No custom notes logged for this prospect.'}
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-700 leading-relaxed">
+                  {drawerLead.notes || 'No notes added yet.'}
                 </div>
               </div>
             </div>
 
-            {/* Drawer Footer Actions */}
-            <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
               <button
+                type="button"
                 onClick={() => {
                   handleDiscoverInstagram(drawerLead);
                   setDrawerLead(null);
                 }}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold cursor-pointer"
+                className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-semibold cursor-pointer text-xs"
               >
-                <Instagram className="w-3.5 h-3.5" /> Re-verify Instagram
+                <Instagram className="w-3.5 h-3.5" /> Refresh Instagram
               </button>
               <button
+                type="button"
                 onClick={() => setDrawerLead(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer text-xs"
               >
                 Close
               </button>
@@ -1060,26 +1232,28 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
 
       {/* Note Editing Modal */}
       {editingNoteLead && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-white">Edit Notes for {editingNoteLead.fullName}</h3>
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">Notes for {editingNoteLead.fullName}</h3>
             <textarea
               rows={4}
               value={noteInputValue}
               onChange={(e) => setNoteInputValue(e.target.value)}
-              placeholder="Add key talking points, communication history, or client notes..."
-              className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-3 text-xs focus:outline-none focus:border-blue-500"
+              placeholder="Add outreach details, call outcomes, or next steps..."
+              className="w-full bg-slate-50 text-slate-900 border border-slate-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <div className="flex justify-end gap-2">
               <button
+                type="button"
                 onClick={() => setEditingNoteLead(null)}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleSaveNote}
-                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
               >
                 Save Notes
               </button>
@@ -1088,29 +1262,37 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
         </div>
       )}
 
-      {/* Transparency / Score Breakdown Modal */}
+      {/* Score Breakdown Modal */}
       {explainingLead && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Quality Score Breakdown</h3>
-              <button onClick={() => setExplainingLead(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <h3 className="text-base font-bold text-slate-900">Lead Quality Breakdown</h3>
+              <button
+                type="button"
+                onClick={() => setExplainingLead(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-slate-400">Prospect: <strong className="text-white">{explainingLead.fullName}</strong></p>
-            <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-2">
-              <div className="flex justify-between font-bold text-slate-200">
-                <span>Calculated Relevance Score:</span>
-                <span className="text-blue-400">{explainingLead.relevanceScore ?? 85}%</span>
+            <p className="text-slate-600">
+              Prospect: <strong className="text-slate-900">{explainingLead.fullName}</strong>
+            </p>
+            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+              <div className="flex justify-between font-bold text-slate-900">
+                <span>Match Score</span>
+                <span className="text-blue-600 tabular-nums">{explainingLead.relevanceScore ?? 85}%</span>
               </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                {explainingLead.relevanceExplanation || 'Score computed from verified occupation match, active corporate domain presence, confirmed phone/email contact readiness, and social identity presence.'}
+              <p className="text-slate-600 leading-relaxed">
+                {explainingLead.relevanceExplanation ||
+                  'Calculated from verified job role relevance, company website activity, contact email/phone availability, and social profile presence.'}
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setExplainingLead(null)}
-              className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-white font-semibold rounded-xl cursor-pointer"
+              className="w-full min-h-[40px] py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl cursor-pointer"
             >
               Close
             </button>

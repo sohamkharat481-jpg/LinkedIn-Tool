@@ -17,14 +17,17 @@ import {
   ShieldCheck,
   Sparkles,
   CheckSquare,
-  AlertTriangle
+  AlertTriangle,
+  Users
 } from 'lucide-react';
+import { formatUserFriendlyError } from '../utils/errorMessages';
 
 interface GoogleSheetsExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   clientName: string;
   leadsToExport: LeadRecord[];
+  allClientLeads?: LeadRecord[];
   currentGeneratedLeads?: LeadRecord[];
   currentGenerationBatchId?: string | null;
   customizedLeads?: LeadRecord[];
@@ -43,6 +46,7 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
   onClose,
   clientName,
   leadsToExport,
+  allClientLeads = [],
   currentGeneratedLeads = [],
   currentGenerationBatchId = null,
   customizedLeads = [],
@@ -56,7 +60,12 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
   isGoogleConnected
 }) => {
   const defaultMode: ExportSelectionMode =
-    initialExportMode || (leadsToExport.length > 0 ? 'selected_customized' : 'current_generated');
+    initialExportMode ||
+    (leadsToExport.length > 0
+      ? 'selected_customized'
+      : currentGeneratedLeads.length > 0
+        ? 'current_generated'
+        : 'complete_client');
 
   const [exportMode, setExportMode] = useState<ExportSelectionMode>(defaultMode);
   const [includeCustomizedBatch, setIncludeCustomizedBatch] = useState<boolean>(false);
@@ -77,12 +86,19 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
 
   useEffect(() => {
     if (isOpen) {
-      setExportMode(initialExportMode || (leadsToExport.length > 0 ? 'selected_customized' : 'current_generated'));
+      setExportMode(
+        initialExportMode ||
+          (leadsToExport.length > 0
+            ? 'selected_customized'
+            : currentGeneratedLeads.length > 0
+              ? 'current_generated'
+              : 'complete_client')
+      );
       setIncludeCustomizedBatch(false);
       setExportError(null);
       setExportResult(null);
     }
-  }, [isOpen, initialExportMode, leadsToExport.length]);
+  }, [isOpen, initialExportMode, leadsToExport.length, currentGeneratedLeads.length]);
 
   const selectedIdsSet = useMemo(
     () => new Set(leadsToExport.map((l) => l.id).filter(Boolean)),
@@ -135,8 +151,22 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
     customizedIdsSet
   ]);
 
+  const completeClientFilter = useMemo(() => {
+    const pool = allClientLeads.length > 0 ? allClientLeads : leadsToExport;
+    return filterEligibleLeadsForExport({
+      leads: pool,
+      mode: 'complete_client',
+      activeWorkspaceId,
+      activeClientId
+    });
+  }, [allClientLeads, leadsToExport, activeWorkspaceId, activeClientId]);
+
   const activeFilterResult =
-    exportMode === 'current_generated' ? currentGeneratedFilter : selectedCustomizedFilter;
+    exportMode === 'current_generated'
+      ? currentGeneratedFilter
+      : exportMode === 'complete_client'
+        ? completeClientFilter
+        : selectedCustomizedFilter;
 
   const activeValidation = useMemo(
     () => validateLeadsForExport(activeFilterResult.eligibleLeads),
@@ -157,31 +187,32 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
       if (eligibleLeads.length === 0) {
         throw new Error(
           exportMode === 'current_generated'
-            ? `Cannot export: 0 leads generated in the current session for "${clientName}". Run a lead search first or switch to "Export Selected Customized Leads".`
-            : `Cannot export: 0 leads selected or included in the customized export batch for "${clientName}". Select leads in the table first.`
+            ? `No newly discovered leads in this session for "${clientName}". Run a search first or choose Complete Client List.`
+            : exportMode === 'complete_client'
+              ? `No saved leads found for "${clientName}" yet.`
+              : `No leads are selected for "${clientName}". Check one or more leads in the table first.`
         );
       }
 
-      // Check existing OAuth token cleanly (never bypass OAuth or alter scopes)
       let token = await getPersistentGoogleToken();
       if (!token) {
-        setExportStepMessage('Waiting for Google authorization...');
+        setExportStepMessage('Waiting for Google account authorization...');
         const authRes = await googleSignIn();
         if (authRes) {
           token = authRes.accessToken;
           onGoogleAuthSuccess(currentUser as any, token);
         } else {
-          throw new Error('Google authorization failed or was cancelled.');
+          throw new Error('Google authorization was cancelled.');
         }
       }
 
-      setExportStepMessage('Opening Google Sheets REST API connection...');
-      await new Promise((r) => setTimeout(r, 250));
+      setExportStepMessage('Connecting to Google Sheets...');
+      await new Promise((r) => setTimeout(r, 200));
 
-      setExportStepMessage('Scanning existing sheet rows to prevent duplicate records...');
-      await new Promise((r) => setTimeout(r, 250));
+      setExportStepMessage('Checking existing rows to skip duplicates...');
+      await new Promise((r) => setTimeout(r, 200));
 
-      setExportStepMessage(`Exporting ${eligibleLeads.length} eligible lead record(s) & formatting Lead Report...`);
+      setExportStepMessage(`Exporting ${eligibleLeads.length} lead(s) and formatting report...`);
       const res = await exportLeadsToGoogleSheet(
         token,
         clientName,
@@ -191,7 +222,9 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
           exportModeLabel:
             exportMode === 'current_generated'
               ? 'Current Generated Leads'
-              : 'Selected & Customized Leads',
+              : exportMode === 'complete_client'
+                ? 'Complete Client Lead List'
+                : 'Selected & Customized Leads',
           filterOptions:
             exportMode === 'current_generated'
               ? {
@@ -200,14 +233,20 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                   activeClientId,
                   currentGenerationBatchId
                 }
-              : {
-                  mode: 'selected_customized',
-                  activeWorkspaceId,
-                  activeClientId,
-                  selectedLeadIds: selectedIdsSet,
-                  includeCustomizedBatch,
-                  customizedBatchIds: customizedIdsSet
-                }
+              : exportMode === 'complete_client'
+                ? {
+                    mode: 'complete_client',
+                    activeWorkspaceId,
+                    activeClientId
+                  }
+                : {
+                    mode: 'selected_customized',
+                    activeWorkspaceId,
+                    activeClientId,
+                    selectedLeadIds: selectedIdsSet,
+                    includeCustomizedBatch,
+                    customizedBatchIds: customizedIdsSet
+                  }
         }
       );
 
@@ -220,6 +259,7 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
         skippedDuplicatesCount: res.skippedDuplicatesCount,
         skippedInvalidCount: res.skippedInvalidCount,
         validationWarnings: res.validationWarnings,
+        sheetTabs: res.sheetTabs,
         spreadsheetUrl: res.spreadsheetUrl,
         message: res.message
       });
@@ -228,8 +268,7 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
         onExportSuccess(res.spreadsheetId, res.spreadsheetUrl, res.addedCount, res.skippedDuplicatesCount);
       }
     } catch (err: any) {
-      console.error('Export modal error:', err);
-      const msg = err.message || '';
+      const msg = err?.message || '';
       if (
         msg.includes('401') ||
         msg.includes('expired') ||
@@ -239,29 +278,41 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
       ) {
         setCachedAccessToken(null);
       }
-      setExportError(msg || 'Failed to export leads to Google Sheets.');
+      setExportError(formatUserFriendlyError(err, 'Could not export leads to Google Sheets.'));
     } finally {
       setIsExporting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl border border-gray-200 max-w-xl w-full overflow-hidden space-y-4">
-        {/* Modal Header */}
-        <div className="p-5 border-b border-gray-100 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 bg-emerald-500 text-white rounded-xl flex items-center justify-center font-bold">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-modal-title"
+    >
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden my-auto">
+        {/* Clean Light SaaS Modal Header */}
+        <div className="p-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 bg-emerald-600 text-white rounded-xl flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Export to Google Sheets</h3>
-              <p className="text-xs text-slate-300">
-                Client: <span className="text-white font-semibold">{clientName}</span>
+              <h3 id="export-modal-title" className="text-base font-bold text-slate-900">
+                Export Leads
+              </h3>
+              <p className="text-xs text-slate-500">
+                Client campaign: <span className="text-slate-900 font-semibold">{clientName}</span>
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white p-1 rounded-lg">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close export modal"
+            className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg cursor-pointer"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -269,35 +320,32 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
         <div className="p-6 space-y-4">
           {!exportResult && !isExporting && (
             <div className="space-y-4">
-              {/* Strict Export Mode Controls */}
               <div className="space-y-2">
-                <p className="text-xs font-bold text-gray-800 uppercase tracking-wider">
-                  Select Export Scope (Strict Filtering Active)
+                <p className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                  Choose which leads to export
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
                       setExportMode('current_generated');
                       setExportError(null);
                     }}
-                    className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                       exportMode === 'current_generated'
-                        ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20'
-                        : 'border-gray-200 bg-white hover:border-gray-300'
+                        ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-gray-900 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                        Export Current Generated Leads
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-gray-600 mt-1">
-                      Eligible: <span className="font-bold text-emerald-700">{currentGeneratedFilter.eligibleLeads.length}</span>
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      Current Session
+                    </span>
+                    <p className="text-xs text-slate-600 mt-1 tabular-nums">
+                      Ready: <span className="font-bold text-emerald-700">{currentGeneratedFilter.eligibleLeads.length}</span>
                     </p>
-                    <p className="text-[10px] text-gray-500 mt-0.5">
-                      Only newly discovered leads from this session.
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Leads discovered in this search session.
                     </p>
                   </button>
 
@@ -307,23 +355,45 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                       setExportMode('selected_customized');
                       setExportError(null);
                     }}
-                    className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                       exportMode === 'selected_customized'
-                        ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500/20'
-                        : 'border-gray-200 bg-white hover:border-gray-300'
+                        ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-gray-900 flex items-center gap-1.5">
-                        <CheckSquare className="w-3.5 h-3.5 text-blue-600" />
-                        Export Selected Customized Leads
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-gray-600 mt-1">
-                      Eligible: <span className="font-bold text-blue-700">{selectedCustomizedFilter.eligibleLeads.length}</span>
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <CheckSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      Selected Leads
+                    </span>
+                    <p className="text-xs text-slate-600 mt-1 tabular-nums">
+                      Ready: <span className="font-bold text-blue-700">{selectedCustomizedFilter.eligibleLeads.length}</span>
                     </p>
-                    <p className="text-[10px] text-gray-500 mt-0.5">
-                      Only explicitly selected or opted-in customized leads.
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Only checked rows or updated leads.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMode('complete_client');
+                      setExportError(null);
+                    }}
+                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                      exportMode === 'complete_client'
+                        ? 'border-indigo-600 bg-indigo-50/70 ring-1 ring-indigo-600'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                      Complete Client List
+                    </span>
+                    <p className="text-xs text-slate-600 mt-1 tabular-nums">
+                      Ready: <span className="font-bold text-indigo-700">{completeClientFilter.eligibleLeads.length}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      All saved leads for {clientName}.
                     </p>
                   </button>
                 </div>
@@ -337,69 +407,62 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                       className="rounded border-blue-300 text-blue-600 focus:ring-blue-500"
                     />
                     <span>
-                      Include leads customized/updated in this session ({customizedLeads.length})
+                      Include leads edited in this session ({customizedLeads.length})
                     </span>
                   </label>
                 )}
               </div>
 
-              {/* Eligible Count & Section A Preview */}
               {eligibleLeads.length > 0 ? (
                 <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-xl space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs font-bold text-emerald-900 flex items-center gap-1.5 tabular-nums">
                       <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                      {eligibleLeads.length} Eligible Lead(s) Ready to Export
+                      {eligibleLeads.length} Lead(s) Ready to Export
                     </p>
-                    <span className="text-[10px] font-semibold bg-white text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
-                      4-Section Lead Report + Leads Sheet
+                    <span className="text-[11px] font-medium text-emerald-800">
+                      Includes Instagram handles & contact status
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-center bg-white/80 p-2 rounded-lg border border-emerald-100 text-[11px]">
+                  <div className="grid grid-cols-4 gap-2 text-center bg-white/85 p-2.5 rounded-lg border border-emerald-100 text-[11px] tabular-nums">
                     <div>
-                      <span className="text-gray-500 block text-[10px]">Total New</span>
-                      <span className="font-bold text-gray-900">{overviewMetrics.totalNewLeads}</span>
+                      <span className="text-slate-500 block text-[10px]">Total Ready</span>
+                      <span className="font-bold text-slate-900">{overviewMetrics.totalNewLeads}</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 block text-[10px]">Verified</span>
+                      <span className="text-slate-500 block text-[10px]">Verified</span>
                       <span className="font-bold text-emerald-700">{overviewMetrics.verifiedLeads}</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 block text-[10px]">Needs Verify</span>
+                      <span className="text-slate-500 block text-[10px]">Needs Verify</span>
                       <span className="font-bold text-amber-700">{overviewMetrics.leadsRequiringVerification}</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 block text-[10px]">Missing Contact</span>
+                      <span className="text-slate-500 block text-[10px]">Missing Contact</span>
                       <span className="font-bold text-rose-700">{overviewMetrics.missingContactDetails}</span>
                     </div>
                   </div>
-                  {activeFilterResult.exclusionReasons.length > 0 && (
-                    <p className="text-[10px] text-emerald-800">
-                      Strict filter applied: {activeFilterResult.exclusionReasons.join(' • ')}
-                    </p>
-                  )}
                 </div>
               ) : (
                 <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl space-y-1.5 text-xs text-amber-900">
                   <p className="font-bold flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600" />
-                    0 Eligible Leads in Selected Scope
+                    No Eligible Leads in Selected Scope
                   </p>
                   <p className="text-[11px] text-amber-800">
                     {exportMode === 'current_generated'
-                      ? 'Run a search in Lead Finder to generate leads in this session, or switch to "Export Selected Customized Leads".'
-                      : 'Check one or more lead rows in the Leads table (or include session-customized leads) before exporting.'}
-                  </p>
-                  <p className="text-[10px] text-amber-700">
-                    Old CRM leads, demo/mock records, and unrelated workspace leads are strictly excluded.
+                      ? 'Run a search in Lead Finder first, or choose "Complete Client List" to export previously saved leads.'
+                      : exportMode === 'complete_client'
+                        ? `Save leads to "${clientName}" before exporting this client list.`
+                        : 'Select one or more rows in the Leads table, or switch to "Complete Client List".'}
                   </p>
                 </div>
               )}
 
-              <div className="text-xs space-y-1 text-gray-600 bg-gray-50 p-3 rounded-xl border border-gray-200">
-                <p className="font-bold text-gray-800">Structured Report Formatting Included:</p>
-                <p className="text-[10px] text-gray-500 leading-relaxed">
-                  Exports a boxed 4-section <strong>Lead Report</strong> tab (A. Lead Overview, B. Business Information, C. Social Media, D. Verification) plus the full 25-column <strong>Leads</strong> tab with frozen headers, column filters, cell borders, alternating rows, clickable links, and preserved VERIFIED / FOUND_NOT_VERIFIED / NOT_FOUND statuses.
+              <div className="text-xs space-y-1 text-slate-600 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                <p className="font-semibold text-slate-800">What gets exported:</p>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Google Sheets exports include a formatted <strong>Lead Report</strong> summary and full <strong>Leads</strong> tab with company, job title, email, phone, website, LinkedIn URL, Instagram username & profile URL, and verification statuses. Duplicates are automatically skipped.
                 </p>
               </div>
 
@@ -409,12 +472,12 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                 </div>
               )}
 
-              <div className="pt-2 flex flex-col gap-3">
+              <div className="pt-1 flex flex-col gap-2.5">
                 <button
                   type="button"
                   disabled={eligibleLeads.length === 0}
                   onClick={handleStartExport}
-                  className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold py-3 rounded-xl transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold py-2.5 rounded-xl transition-colors cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4" />
                   {isGoogleConnected
@@ -422,21 +485,17 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                     : `Connect Google & Export (${eligibleLeads.length})`}
                 </button>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     disabled={eligibleLeads.length === 0}
                     onClick={async () => {
                       setExportError(null);
-                      if (eligibleLeads.length === 0) {
-                        setExportError(`Cannot download CSV: 0 eligible leads for "${clientName}".`);
-                        return;
-                      }
                       const m = await import('../services/sheetsExport');
                       m.exportLeadsToCsv(clientName, eligibleLeads);
                       onClose();
                     }}
-                    className="flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer"
+                    className="min-h-[40px] flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-semibold py-2 rounded-xl transition-colors cursor-pointer"
                   >
                     Download CSV ({eligibleLeads.length})
                   </button>
@@ -445,24 +504,20 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
                     disabled={eligibleLeads.length === 0}
                     onClick={async () => {
                       setExportError(null);
-                      if (eligibleLeads.length === 0) {
-                        setExportError(`Cannot download XLSX: 0 eligible leads for "${clientName}".`);
-                        return;
-                      }
                       const m = await import('../services/sheetsExport');
                       await m.exportLeadsToXlsx(clientName, eligibleLeads);
                       onClose();
                     }}
-                    className="flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-bold py-2.5 rounded-xl transition-all cursor-pointer"
+                    className="min-h-[40px] flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-semibold py-2 rounded-xl transition-colors cursor-pointer"
                   >
-                    Download XLSX ({eligibleLeads.length})
+                    Download Excel ({eligibleLeads.length})
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={onClose}
-                  className="mt-1 w-full text-xs font-semibold text-gray-500 hover:text-gray-800 py-1 cursor-pointer"
+                  className="w-full text-xs font-medium text-slate-500 hover:text-slate-800 py-1.5 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -470,16 +525,14 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
             </div>
           )}
 
-          {/* Exporting Progress */}
           {isExporting && (
-            <div className="py-8 text-center space-y-3">
+            <div className="py-10 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
-              <h4 className="text-sm font-bold text-gray-900">{exportStepMessage}</h4>
-              <p className="text-xs text-gray-500">Please keep this window open while writing rows...</p>
+              <h4 className="text-sm font-bold text-slate-900">{exportStepMessage}</h4>
+              <p className="text-xs text-slate-500">Keep this dialog open until export completes.</p>
             </div>
           )}
 
-          {/* Export Completed Result */}
           {exportResult && (
             <div className="space-y-4 text-center py-2">
               <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
@@ -487,59 +540,52 @@ export const GoogleSheetsExportModal: React.FC<GoogleSheetsExportModalProps> = (
               </div>
 
               <div>
-                <h3 className="text-base font-bold text-gray-900">{exportResult.message}</h3>
-                <p className="text-xs text-gray-500 mt-1">Google Sheet updated successfully for {clientName}.</p>
+                <h3 className="text-base font-bold text-slate-900">{exportResult.message}</h3>
+                <p className="text-xs text-slate-500 mt-1">Google Sheet updated for {clientName}.</p>
               </div>
 
-              <div className="bg-gray-50 p-3 rounded-xl border border-gray-200 grid grid-cols-2 gap-2 text-xs">
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-2 gap-2 text-xs tabular-nums">
                 <div>
-                  <span className="text-[10px] text-gray-500 uppercase font-semibold block">Leads Inserted</span>
+                  <span className="text-[11px] text-slate-500 uppercase font-semibold block">Leads Inserted</span>
                   <span className="font-bold text-emerald-600 text-base">+{exportResult.addedCount}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-gray-500 uppercase font-semibold block">Duplicates Skipped</span>
+                  <span className="text-[11px] text-slate-500 uppercase font-semibold block">Duplicates Skipped</span>
                   <span className="font-bold text-amber-600 text-base">{exportResult.skippedDuplicatesCount}</span>
                 </div>
               </div>
 
               {exportResult.sheetTabs && exportResult.sheetTabs.length > 0 && (
-                <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] rounded-xl p-2.5 text-left">
-                  <span className="font-bold">Verified Sheet Tabs: </span>
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-xl p-2.5 text-left">
+                  <span className="font-semibold">Sheet Tabs: </span>
                   {exportResult.sheetTabs.map((t) => t.title).join(', ')}
                 </div>
               )}
 
-              {exportResult.formattingWarning && (
-                <div className="bg-rose-50 border border-rose-200 text-rose-800 text-[11px] rounded-xl p-3 text-left space-y-1">
-                  <p className="font-bold">Report Formatting Warning:</p>
-                  <p>{exportResult.formattingWarning}</p>
-                </div>
-              )}
-
               {exportResult.validationWarnings && exportResult.validationWarnings.length > 0 && (
-                <div className="bg-amber-50 border border-amber-200 text-amber-800 text-[11px] rounded-xl p-3 text-left space-y-1">
-                  <p className="font-bold">Data Validation Notes:</p>
+                <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl p-3 text-left space-y-1">
+                  <p className="font-semibold">Validation Notes:</p>
                   {exportResult.validationWarnings.map((w, idx) => (
                     <p key={idx}>• {w}</p>
                   ))}
                 </div>
               )}
 
-              <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <a
                   href={exportResult.spreadsheetUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="w-full sm:w-auto flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-5 py-2.5 rounded-xl transition-all"
+                  className="w-full sm:w-auto min-h-[42px] flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-5 py-2.5 rounded-xl transition-colors"
                 >
-                  Open Google Sheet ↗ <ExternalLink className="w-3.5 h-3.5" />
+                  Open Google Sheet <ExternalLink className="w-3.5 h-3.5" />
                 </a>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="w-full sm:w-auto px-4 py-2.5 bg-gray-100 text-gray-700 text-xs font-bold rounded-xl hover:bg-gray-200"
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-200 cursor-pointer"
                 >
-                  Close Window
+                  Close
                 </button>
               </div>
             </div>

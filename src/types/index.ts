@@ -10,7 +10,9 @@ export type LeadStatus = 'Not Contacted' | 'Contacted' | 'Follow-up Required' | 
 
 export type FieldVerificationStatus = 'VERIFIED' | 'FOUND_NOT_VERIFIED' | 'NOT_FOUND' | 'LOOKUP_FAILED';
 
-export type ExportSelectionMode = 'current_generated' | 'selected_customized';
+export type ExportSelectionMode = 'current_generated' | 'selected_customized' | 'complete_client';
+
+export type FollowUpStatus = 'None' | 'Pending' | 'Scheduled' | 'Completed';
 
 export interface LeadFilter {
   jobTitles: string[];
@@ -18,6 +20,7 @@ export interface LeadFilter {
   country: string;
   city?: string;
   companyName?: string;
+  companyWebsite?: string;
   seniority: SeniorityLevel[];
   companySize: CompanySizeRange[];
   maxLeads: number;
@@ -215,6 +218,8 @@ export interface LeadRecord {
   dateOfBirth?: string;
   entityPeriod?: EntityPeriod;
   activeEvidence?: string;
+  followUpStatus?: FollowUpStatus;
+  followUpDate?: string;
 }
 
 export interface Client {
@@ -282,11 +287,26 @@ export interface TeamInvitation {
   createdAt: string;
 }
 
+export interface WorkspacePreferences {
+  agencyName?: string;
+  industry?: string;
+  defaultCountry?: string;
+  defaultMaxLeads?: number;
+  preferredDiscoveryMode?: 'unified' | 'business' | 'wikidata';
+  onboardingCompleted?: boolean;
+  onboardingCompletedSteps?: number[];
+  onboardingSkippedSteps?: number[];
+  onboardingUpdatedAt?: string;
+}
+
 export interface Workspace {
   id: string;
   organizationId: string;
   name: string;
   description: string;
+  agencyName?: string;
+  industry?: string;
+  preferences?: WorkspacePreferences;
 }
 
 export interface GoogleIntegration {
@@ -447,5 +467,48 @@ export interface ProviderStatusInfo {
   responseTimeMs: string | number;
   isExternal: boolean;
 }
+
+export type PlanTierId = 'starter' | 'growth' | 'agency' | 'enterprise';
+
+export interface PlanLimits {
+  maxWorkspaces: number;
+  maxClients: number;
+  maxTeamMembers: number;
+  maxLeadsPerSearch: number;
+  monthlySearchLimit: number;
+  monthlyExportLimit: number;
+}
+
+export interface PlanTierConfig {
+  id: PlanTierId;
+  name: string;
+  tagline: string;
+  limits: PlanLimits;
+}
+
+export interface WorkspacePlanUsage {
+  workspaceId: string;
+  tier: PlanTierId;
+  tierName: string;
+  limits: PlanLimits;
+  enforcementEnabled: boolean;
+  usage: {
+    workspacesCount: number;
+    clientsCount: number;
+    teamMembersCount: number;
+    savedLeadsCount: number;
+    searchesThisMonth: number;
+    exportsThisMonth: number;
+  };
+}
+
+export interface SupportConfig {
+  supportEmail: string;
+  supportPortalUrl: string;
+  documentationUrl: string;
+  supportHours: string;
+  organizationName: string;
+}
+
 
 

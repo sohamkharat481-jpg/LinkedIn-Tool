@@ -35,6 +35,13 @@ import {
     scanOrphanedWorkspaceLeads,
     recoverOrphanedWorkspaceLeads
 } from './leadPersistenceService';
+import {
+    checkQuotaBeforeAction,
+    getWorkspacePlanUsageSummary,
+    getWorkspacePreferencesMemory,
+    setWorkspacePlanConfig,
+    setWorkspacePreferencesMemory
+} from './planLimitsService';
 
 export const dataRouter = express.Router();
 
@@ -443,14 +450,26 @@ dataRouter.get('/workspaces', async (req: Request, res: Response) => {
             }
 
             if (!error && Array.isArray(data) && data.length > 0) {
-                const workspaces = data.map((w: any) => ({
-                    id: w.id,
-                    organizationId: w.organization_id || userOrgId,
-                    name: w.name || workspaceName,
-                    description: w.description || ''
-                }));
+                const workspaces = data.map((w: any) => {
+                    const prefs = getWorkspacePreferencesMemory(w.id);
+                    return {
+                        id: w.id,
+                        organizationId: w.organization_id || userOrgId,
+                        name: w.name || workspaceName,
+                        description: w.description || '',
+                        agencyName: prefs.agencyName,
+                        industry: prefs.industry,
+                        preferences: prefs
+                    };
+                });
                 if (!workspaces.some(w => w.id === userWsId)) {
-                    workspaces.unshift(defaultWorkspace);
+                    const defaultPrefs = getWorkspacePreferencesMemory(userWsId);
+                    workspaces.unshift({
+                        ...defaultWorkspace,
+                        agencyName: defaultPrefs.agencyName,
+                        industry: defaultPrefs.industry,
+                        preferences: defaultPrefs
+                    });
                 }
                 return res.json({ workspaces });
             }
@@ -461,7 +480,17 @@ dataRouter.get('/workspaces', async (req: Request, res: Response) => {
                 }
             }
         }
-        res.json({ workspaces: [defaultWorkspace] });
+        const defaultPrefs = getWorkspacePreferencesMemory(userWsId);
+        res.json({
+            workspaces: [
+                {
+                    ...defaultWorkspace,
+                    agencyName: defaultPrefs.agencyName,
+                    industry: defaultPrefs.industry,
+                    preferences: defaultPrefs
+                }
+            ]
+        });
     } catch (err: any) {
         logger.error('Workspace fetch exception', { userId, error: err.message });
         if (process.env.NODE_ENV === 'test') {
@@ -542,6 +571,125 @@ dataRouter.post('/workspaces', async (req: Request, res: Response) => {
     }
 });
 
+dataRouter.put('/workspaces/:workspaceId', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    const { name, description, agencyName, industry, preferences } = req.body || {};
+    const updateFields: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (typeof name === 'string' && name.trim()) updateFields.name = name.trim();
+    if (typeof description === 'string') updateFields.description = description.trim();
+
+    if (agencyName !== undefined || industry !== undefined || preferences) {
+        setWorkspacePreferencesMemory(workspaceId, {
+            ...(preferences || {}),
+            ...(agencyName !== undefined ? { agencyName: String(agencyName || '').trim() } : {}),
+            ...(industry !== undefined ? { industry: String(industry || '').trim() } : {})
+        });
+    }
+    const mergedPrefs = getWorkspacePreferencesMemory(workspaceId);
+
+    try {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient && (updateFields.name || updateFields.description !== undefined)) {
+            const { data, error } = await dbClient
+                .from('workspaces')
+                .update(updateFields)
+                .eq('id', workspaceId)
+                .select()
+                .maybeSingle();
+
+            if (!error && data) {
+                return res.json({
+                    workspace: {
+                        id: data.id,
+                        organizationId: data.organization_id || auth.user?.organizationId || '',
+                        name: data.name,
+                        description: data.description || '',
+                        agencyName: mergedPrefs.agencyName,
+                        industry: mergedPrefs.industry,
+                        preferences: mergedPrefs
+                    }
+                });
+            }
+        }
+        if (process.env.NODE_ENV === 'test') {
+            dbService.addOrUpdateWorkspace({
+                id: workspaceId,
+                organizationId: auth.user?.organizationId || '',
+                name: updateFields.name || 'Workspace',
+                description: updateFields.description || '',
+                agencyName: mergedPrefs.agencyName,
+                industry: mergedPrefs.industry,
+                preferences: mergedPrefs
+            });
+        }
+        return res.json({
+            workspace: {
+                id: workspaceId,
+                organizationId: auth.user?.organizationId || '',
+                name: updateFields.name || 'Workspace',
+                description: updateFields.description || '',
+                agencyName: mergedPrefs.agencyName,
+                industry: mergedPrefs.industry,
+                preferences: mergedPrefs
+            }
+        });
+    } catch (err: any) {
+        logger.error('Workspace update failed', { workspaceId, error: err.message });
+        res.status(500).json({ error: err.message || 'Failed to update workspace' });
+    }
+});
+
+dataRouter.get('/workspaces/:workspaceId/preferences', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    return res.json({ preferences: getWorkspacePreferencesMemory(workspaceId) });
+});
+
+dataRouter.put('/workspaces/:workspaceId/preferences', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    const saved = setWorkspacePreferencesMemory(workspaceId, req.body || {});
+    return res.json({ success: true, preferences: saved });
+});
+
+dataRouter.get('/workspaces/:workspaceId/plan', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    const dbClient = getRequestDbClient(req);
+    const planUsage = await getWorkspacePlanUsageSummary(workspaceId, auth.user?.organizationId, dbClient);
+    return res.json({ plan: planUsage });
+});
+
+dataRouter.put('/workspaces/:workspaceId/plan', async (req: Request, res: Response) => {
+    const { workspaceId } = req.params;
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    if (auth.user?.role !== 'owner' && auth.user?.role !== 'admin') {
+        return res.status(403).json({ error: 'Only workspace owners or administrators can update plan settings.' });
+    }
+
+    const { tier, customLimits } = req.body || {};
+    const validTiers = new Set(['starter', 'growth', 'agency', 'enterprise']);
+    if (!tier || !validTiers.has(String(tier).toLowerCase())) {
+        return res.status(400).json({ error: 'Invalid plan tier specified.' });
+    }
+
+    setWorkspacePlanConfig(workspaceId, String(tier).toLowerCase() as any, customLimits);
+    const dbClient = getRequestDbClient(req);
+    const planUsage = await getWorkspacePlanUsageSummary(workspaceId, auth.user?.organizationId, dbClient);
+    return res.json({ success: true, plan: planUsage });
+});
+
 // --- CLIENTS ---
 
 dataRouter.get('/workspaces/:workspaceId/clients', async (req: Request, res: Response) => {
@@ -617,6 +765,10 @@ dataRouter.post('/workspaces/:workspaceId/clients', async (req: Request, res: Re
 
     try {
         const dbClient = getRequestDbClient(req);
+        const quota = await checkQuotaBeforeAction('create_client', workspaceId, auth.user?.organizationId, dbClient);
+        if (!quota.allowed) {
+            return res.status(429).json({ error: quota.reason, quotaExceeded: true });
+        }
         if (dbClient) {
             const { data, error } = await dbClient
                 .from('clients')
@@ -1175,6 +1327,149 @@ dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/notes', async (req: Req
         }
         logger.error('Lead notes update failed', { workspaceId, leadId, error: err.message });
         res.status(500).json({ error: 'Failed to update lead notes' });
+    }
+});
+
+dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/client', async (req: Request, res: Response) => {
+    const { workspaceId, leadId } = req.params;
+    const { targetClientId, sourceClientId } = req.body || {};
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    if (!targetClientId || typeof targetClientId !== 'string' || !targetClientId.trim()) {
+        return res.status(400).json({ error: 'Target client ID is required.' });
+    }
+
+    const cleanTargetClientId = targetClientId.trim();
+
+    try {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            // Strict workspace isolation: confirm target client belongs to this exact workspace
+            const { data: targetClient, error: clientErr } = await dbClient
+                .from('clients')
+                .select('id, workspace_id')
+                .eq('id', cleanTargetClientId)
+                .eq('workspace_id', workspaceId)
+                .maybeSingle();
+
+            if (clientErr || !targetClient) {
+                return res.status(403).json({ error: 'Target client does not exist in this workspace.' });
+            }
+
+            // Confirm lead belongs to this exact workspace
+            const { data: leadRow, error: leadErr } = await dbClient
+                .from('leads')
+                .select('id, client_id')
+                .eq('id', leadId)
+                .eq('workspace_id', workspaceId)
+                .maybeSingle();
+
+            if (leadErr || !leadRow) {
+                return res.status(404).json({ error: 'Lead not found in this workspace.' });
+            }
+
+            await dbClient
+                .from('leads')
+                .update({ client_id: cleanTargetClientId, updated_at: new Date().toISOString() })
+                .eq('id', leadId)
+                .eq('workspace_id', workspaceId);
+
+            // Re-link in client_leads cleanly
+            if (sourceClientId && sourceClientId !== cleanTargetClientId) {
+                await dbClient
+                    .from('client_leads')
+                    .delete()
+                    .eq('lead_id', leadId)
+                    .eq('client_id', sourceClientId)
+                    .eq('workspace_id', workspaceId);
+            }
+
+            await dbClient
+                .from('client_leads')
+                .upsert(
+                    {
+                        workspace_id: workspaceId,
+                        client_id: cleanTargetClientId,
+                        lead_id: leadId,
+                        updated_at: new Date().toISOString()
+                    },
+                    { onConflict: 'client_id,lead_id' }
+                );
+
+            return res.status(200).json({ success: true, leadId, clientId: cleanTargetClientId });
+        }
+
+        if (process.env.NODE_ENV === 'test') {
+            const clients = dbService.getClients(workspaceId);
+            if (!clients.some((c) => c.id === cleanTargetClientId)) {
+                return res.status(403).json({ error: 'Target client does not exist in this workspace.' });
+            }
+            const assigned = dbService.assignLeadToClient(workspaceId, leadId, cleanTargetClientId);
+            if (!assigned) return res.status(404).json({ error: 'Lead not found in this workspace.' });
+            return res.status(200).json({ success: true, leadId, clientId: cleanTargetClientId });
+        }
+        return res.status(503).json({ error: 'Database service unavailable' });
+    } catch (err: any) {
+        if (process.env.NODE_ENV === 'test') {
+            const assigned = dbService.assignLeadToClient(workspaceId, leadId, cleanTargetClientId);
+            if (!assigned) return res.status(404).json({ error: 'Lead not found in this workspace.' });
+            return res.status(200).json({ success: true, leadId, clientId: cleanTargetClientId });
+        }
+        logger.error('Lead client reassignment failed', { workspaceId, leadId, error: err.message });
+        return res.status(500).json({ error: 'Failed to assign lead to client.' });
+    }
+});
+
+dataRouter.patch('/workspaces/:workspaceId/leads/:leadId/followup', async (req: Request, res: Response) => {
+    const { workspaceId, leadId } = req.params;
+    const { followUpStatus, followUpDate, clientId } = req.body || {};
+    const auth = await verifyWorkspaceAccess(req, workspaceId);
+    if (!auth.authorized) return res.status(auth.status).json({ error: auth.error });
+
+    try {
+        const dbClient = getRequestDbClient(req);
+        if (dbClient) {
+            const syncStatus =
+                followUpStatus === 'Pending' || followUpStatus === 'Scheduled'
+                    ? 'Follow-up Required'
+                    : undefined;
+
+            if (syncStatus && clientId) {
+                await dbClient
+                    .from('client_leads')
+                    .update({ status: syncStatus, updated_at: new Date().toISOString() })
+                    .eq('lead_id', leadId)
+                    .eq('client_id', clientId)
+                    .eq('workspace_id', workspaceId);
+            }
+
+            // Schema-safe update if follow_up columns are present
+            const { error: colErr } = await dbClient
+                .from('client_leads')
+                .update({
+                    follow_up_status: followUpStatus || 'None',
+                    follow_up_date: followUpDate || null,
+                    updated_at: new Date().toISOString()
+                })
+                .eq('lead_id', leadId)
+                .eq('workspace_id', workspaceId);
+
+            if (colErr && !/column|schema cache/i.test(colErr.message || '')) {
+                throw colErr;
+            }
+        }
+        if (process.env.NODE_ENV === 'test') {
+            dbService.updateLeadFollowUp(workspaceId, leadId, followUpStatus || 'None', followUpDate);
+        }
+        return res.status(200).json({ success: true, followUpStatus: followUpStatus || 'None', followUpDate });
+    } catch (err: any) {
+        if (process.env.NODE_ENV === 'test') {
+            dbService.updateLeadFollowUp(workspaceId, leadId, followUpStatus || 'None', followUpDate);
+            return res.status(200).json({ success: true, followUpStatus: followUpStatus || 'None', followUpDate });
+        }
+        logger.error('Lead follow-up update failed', { workspaceId, leadId, error: err.message });
+        return res.status(500).json({ error: 'Failed to update lead follow-up status.' });
     }
 });
 

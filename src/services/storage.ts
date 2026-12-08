@@ -255,6 +255,38 @@ class StorageService {
     }
   }
 
+  assignLeadToClient(workspaceId: string, leadId: string, targetClientId: string): boolean {
+    const key = getScopedKey(BASE_STORAGE_KEYS.LEADS, workspaceId);
+    const allLeads = this.getAllLeads(workspaceId);
+    const index = allLeads.findIndex((l) => l.id === leadId);
+    if (index === -1) return false;
+    allLeads[index] = { ...allLeads[index], clientId: targetClientId };
+    this.setItem(key, allLeads);
+    return true;
+  }
+
+  updateLeadFollowUp(
+    workspaceId: string,
+    leadId: string,
+    followUpStatus: LeadRecord['followUpStatus'],
+    followUpDate?: string
+  ): void {
+    const key = getScopedKey(BASE_STORAGE_KEYS.LEADS, workspaceId);
+    const allLeads = this.getAllLeads(workspaceId);
+    const index = allLeads.findIndex((l) => l.id === leadId);
+    if (index !== -1) {
+      allLeads[index] = {
+        ...allLeads[index],
+        followUpStatus: followUpStatus || 'None',
+        followUpDate: followUpDate || undefined,
+        ...(followUpStatus === 'Pending' || followUpStatus === 'Scheduled'
+          ? { status: 'Follow-up Required' as LeadStatus }
+          : {})
+      };
+      this.setItem(key, allLeads);
+    }
+  }
+
   getLeadsForClient(workspaceId: string, clientId: string): LeadRecord[] {
     const allLeads = this.getAllLeads(workspaceId);
     return allLeads.filter((l) => l.clientId === clientId);

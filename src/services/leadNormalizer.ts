@@ -796,6 +796,16 @@ export function normalizeLeadRecord(
       overrides.activeEvidence,
       source.activeEvidence,
       source.active_evidence
+    ),
+    followUpStatus: (pickNonEmpty(
+      overrides.followUpStatus,
+      source.followUpStatus,
+      source.follow_up_status
+    ) as any) || (status === 'Follow-up Required' ? 'Pending' : 'None'),
+    followUpDate: pickNonEmpty(
+      overrides.followUpDate,
+      source.followUpDate,
+      source.follow_up_date
     )
   };
 

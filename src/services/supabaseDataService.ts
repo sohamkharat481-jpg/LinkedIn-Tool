@@ -11,7 +11,13 @@ import {
   GoogleIntegration,
   ExportHistoryRecord,
   Organization,
-  Workspace
+  Workspace,
+  WorkspacePreferences,
+  WorkspacePlanUsage,
+  PlanTierId,
+  PlanLimits,
+  SupportConfig,
+  FollowUpStatus
 } from '../types';
 import { apiUrl } from './apiClient';
 import { getAuthToken } from './auth';
@@ -164,6 +170,139 @@ export class SupabaseDataService {
     );
     if (!res.success || !res.data) throw new Error(res.error || 'Onboarding failed');
     return res.data;
+  }
+
+  static async getWorkspaces(): Promise<Workspace[]> {
+    const apiRes = await callDataApi<{ workspaces: Workspace[] }>('/api/workspaces');
+    if (apiRes.success && Array.isArray(apiRes.data?.workspaces)) {
+      return apiRes.data.workspaces;
+    }
+    if (process.env.NODE_ENV === 'test') {
+      return dbService.getWorkspaces();
+    }
+    throw new Error(apiRes.error || 'Failed to fetch workspaces.');
+  }
+
+  static async createWorkspace(name: string, description = ''): Promise<Workspace> {
+    if (!name || !name.trim()) throw new Error('Workspace name is required.');
+    const apiRes = await callDataApi<{ workspace: Workspace }>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim(), description: description.trim() })
+    });
+    if (apiRes.success && apiRes.data?.workspace) return apiRes.data.workspace;
+    if (process.env.NODE_ENV === 'test') {
+      return dbService.createWorkspace('', name.trim(), description.trim());
+    }
+    throw new Error(apiRes.error || 'Failed to create workspace.');
+  }
+
+  static async updateWorkspace(
+    workspaceId: string,
+    updates: {
+      name?: string;
+      description?: string;
+      agencyName?: string;
+      industry?: string;
+      preferences?: Partial<WorkspacePreferences>;
+    }
+  ): Promise<Workspace> {
+    const apiRes = await callDataApi<{ workspace: Workspace }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(updates)
+      }
+    );
+    if (apiRes.success && apiRes.data?.workspace) return apiRes.data.workspace;
+    throw new Error(apiRes.error || 'Failed to update workspace.');
+  }
+
+  static async getWorkspacePreferences(workspaceId: string): Promise<WorkspacePreferences> {
+    const localKey = `llf_ws_prefs_${workspaceId}`;
+    let localPrefs: WorkspacePreferences = {};
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(localKey);
+        if (raw) localPrefs = JSON.parse(raw);
+      } catch {}
+    }
+    const apiRes = await callDataApi<{ preferences: WorkspacePreferences }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/preferences`
+    );
+    if (apiRes.success && apiRes.data?.preferences) {
+      return { ...localPrefs, ...apiRes.data.preferences };
+    }
+    return localPrefs;
+  }
+
+  static async saveWorkspacePreferences(
+    workspaceId: string,
+    prefs: Partial<WorkspacePreferences>
+  ): Promise<WorkspacePreferences> {
+    const localKey = `llf_ws_prefs_${workspaceId}`;
+    let existing: WorkspacePreferences = {};
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(localKey);
+        if (raw) existing = JSON.parse(raw);
+      } catch {}
+    }
+    const merged: WorkspacePreferences = {
+      ...existing,
+      ...prefs,
+      onboardingUpdatedAt: new Date().toISOString()
+    };
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(localKey, JSON.stringify(merged));
+      } catch {}
+    }
+    const apiRes = await callDataApi<{ preferences: WorkspacePreferences }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/preferences`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(merged)
+      }
+    );
+    if (apiRes.success && apiRes.data?.preferences) {
+      return { ...merged, ...apiRes.data.preferences };
+    }
+    return merged;
+  }
+
+  static async getWorkspacePlanUsage(workspaceId: string): Promise<WorkspacePlanUsage | null> {
+    const apiRes = await callDataApi<{ plan: WorkspacePlanUsage }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/plan`
+    );
+    return apiRes.success && apiRes.data?.plan ? apiRes.data.plan : null;
+  }
+
+  static async updateWorkspacePlan(
+    workspaceId: string,
+    tier: PlanTierId,
+    customLimits?: Partial<PlanLimits>
+  ): Promise<WorkspacePlanUsage> {
+    const apiRes = await callDataApi<{ plan: WorkspacePlanUsage }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/plan`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ tier, customLimits })
+      }
+    );
+    if (apiRes.success && apiRes.data?.plan) return apiRes.data.plan;
+    throw new Error(apiRes.error || 'Failed to update workspace plan.');
+  }
+
+  static async getSupportConfig(): Promise<SupportConfig> {
+    const apiRes = await callDataApi<SupportConfig>('/api/support-config');
+    if (apiRes.success && apiRes.data) return apiRes.data;
+    return {
+      supportEmail: '',
+      supportPortalUrl: '',
+      documentationUrl: '',
+      supportHours: 'Monday–Friday, 9:00 AM – 6:00 PM',
+      organizationName: 'LinkedIn Lead Finder Support'
+    };
   }
 
   /**
@@ -437,6 +576,39 @@ export class SupabaseDataService {
       { method: 'PATCH', body: JSON.stringify({ notes, clientId }) }
     );
     if (!apiRes.success) throw new Error(apiRes.error || 'Failed to update lead notes.');
+  }
+
+  static async assignLeadToClient(
+    workspaceId: string,
+    leadId: string,
+    targetClientId: string,
+    sourceClientId?: string
+  ): Promise<void> {
+    const apiRes = await callDataApi(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/${encodeURIComponent(leadId)}/client`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ targetClientId, sourceClientId })
+      }
+    );
+    if (!apiRes.success) throw new Error(apiRes.error || 'Failed to reassign lead to client.');
+  }
+
+  static async updateLeadFollowUp(
+    workspaceId: string,
+    leadId: string,
+    followUpStatus: FollowUpStatus,
+    followUpDate?: string,
+    clientId?: string
+  ): Promise<void> {
+    const apiRes = await callDataApi(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/leads/${encodeURIComponent(leadId)}/followup`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ followUpStatus, followUpDate, clientId })
+      }
+    );
+    if (!apiRes.success) throw new Error(apiRes.error || 'Failed to update follow-up status.');
   }
 
   /**
