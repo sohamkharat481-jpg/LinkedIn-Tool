@@ -707,6 +707,8 @@ export default function App() {
       companySize?: string[];
       maxLeads: number;
       keywords?: string;
+      targetDecisionMakers?: boolean;
+      bypassCache?: boolean;
     },
     targetClient: Client
   ) => {

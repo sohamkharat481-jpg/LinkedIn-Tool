@@ -23,6 +23,7 @@ import {
   normalizeOfficialWebsiteUrl
 } from '../services/leadNormalizer';
 import { WebsiteDiscoveryService } from './websiteDiscoveryService';
+import { isSafeUrlForCrawling } from './ssrfGuard';
 
 export interface InstagramDiscoveryTarget {
   leadId?: string;
@@ -1144,22 +1145,7 @@ export class InstagramDiscoveryService {
       const parsed = new URL(trimmed);
       const hostname = parsed.hostname.toLowerCase();
 
-      // Prevent SSRF, localhost, private IP ranges, unsafe protocols
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-      if (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname === '0.0.0.0' ||
-        hostname.startsWith('10.') ||
-        hostname.startsWith('192.168.') ||
-        hostname.startsWith('169.254.') ||
-        hostname.endsWith('.local') ||
-        hostname.endsWith('.internal') ||
-        hostname.endsWith('.onion') ||
-        hostname.endsWith('.i2p') ||
-        hostname.endsWith('.bit') ||
-        hostname.endsWith('.crypto')
-      ) {
+      if (!isSafeUrlForCrawling(trimmed)) {
         return null;
       }
 

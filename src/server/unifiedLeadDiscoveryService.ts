@@ -2,12 +2,15 @@
  * Unified Multi-Platform B2B Lead Discovery & Contact Enrichment Service
  *
  * Orchestrates multi-platform lead discovery by combining:
- * 1. Professional & Executive Discovery (Wikidata SPARQL Query Service)
- * 2. Business Places Discovery (SalesPilot Maps & Google Maps Places API)
- * 3. Deep Website Contact Crawling (/contact, /about, /team, /impressum)
- * 4. Public Instagram ID & Profile URL Discovery (website links, JSON-LD sameAs, OpenGraph, Wikidata P2003)
- * 5. DNS MX email deliverability and phone format verification
- * 6. Qualification and deduplication
+ * 1. Advanced Search Query Generation & Decision-Maker Expansion
+ * 2. Professional & Executive Discovery (Wikidata SPARQL Query Service)
+ * 3. Business Places Discovery (SalesPilot Maps & Google Maps Places API when configured)
+ * 4. Deep Website Contact Crawling (/contact, /about, /team, /impressum)
+ * 5. Public Instagram ID & Profile URL Discovery (website links, JSON-LD sameAs, OpenGraph, Wikidata P2003)
+ * 6. DNS MX email deliverability and phone format verification
+ * 7. 0-100 Lead Quality Scoring & Evidence-based qualification
+ * 8. Intelligent Deduplication preserving strongest source-backed information
+ * 9. Search Caching & Exponential Backoff Resilience
  */
 
 import {
@@ -22,13 +25,15 @@ import { ServerLeadProviderService } from './leadProviderService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { LeadEnrichmentService } from './leadEnrichmentService';
-import { filterAndDeduplicateLeads } from '../services/deduplication';
+import { filterAndDeduplicateLeads, mergeStrongestLeadData } from '../services/deduplication';
 import {
   normalizeOfficialWebsiteUrl,
   isGenuineLinkedInProfileUrl,
   isValidHttpUrl
 } from '../services/leadNormalizer';
 import { verifyBusinessEmail, verifyBusinessPhone } from './dnsVerificationService';
+import { SearchQueryGenerator } from './searchQueryGenerator';
+import { applyQualityScoreToLead } from '../services/leadQualityScorer';
 
 export interface UnifiedDiscoveryParams {
   industry?: string | string[];
@@ -41,6 +46,8 @@ export interface UnifiedDiscoveryParams {
   companySize?: string[];
   maxLeads: number;
   keywords?: string;
+  targetDecisionMakers?: boolean;
+  bypassCache?: boolean;
   clientId?: string;
   workspaceId?: string;
 }
@@ -67,6 +74,15 @@ export interface UnifiedDiscoveryResult {
   warnings: string[];
 }
 
+interface CacheRecord {
+  timestamp: number;
+  result: UnifiedDiscoveryResult;
+}
+
+const SEARCH_CACHE = new Map<string, CacheRecord>();
+const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_CACHE_SIZE = 100;
+
 function cleanStringArray(input?: string | string[]): string[] {
   if (!input) return [];
   if (Array.isArray(input)) {
@@ -78,25 +94,104 @@ function cleanStringArray(input?: string | string[]): string[] {
     .filter(Boolean);
 }
 
+function generateCacheKey(params: UnifiedDiscoveryParams): string {
+  const parts = [
+    cleanStringArray(params.industry || params.niche).sort().join(','),
+    cleanStringArray(params.jobTitles).sort().join(','),
+    (params.country || '').trim().toLowerCase(),
+    (params.city || '').trim().toLowerCase(),
+    (params.companyName || '').trim().toLowerCase(),
+    (params.companyWebsite || '').trim().toLowerCase(),
+    Boolean(params.targetDecisionMakers),
+    params.maxLeads || 20
+  ];
+  return parts.join('|');
+}
+
 export class UnifiedLeadDiscoveryService {
   /**
-   * Executes unified multi-platform discovery and contact enrichment.
+   * Clears expired entries from the in-memory cache
+   */
+  static clearExpiredCache(): void {
+    const now = Date.now();
+    for (const [key, record] of SEARCH_CACHE.entries()) {
+      if (now - record.timestamp > CACHE_TTL_MS) {
+        SEARCH_CACHE.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Executes unified multi-platform discovery, contact enrichment, and 0-100 quality scoring.
    */
   static async searchAndEnrich(params: UnifiedDiscoveryParams): Promise<UnifiedDiscoveryResult> {
     const pipelineTrace: PipelineStageTrace[] = [];
     const warnings: string[] = [];
+
+    // Check search cache
+    const cacheKey = generateCacheKey(params);
+    if (!params.bypassCache) {
+      const cached = SEARCH_CACHE.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+        return {
+          ...cached.result,
+          pipelineTrace: [
+            ...cached.result.pipelineTrace,
+            {
+              stage: 'cache_hit',
+              requestReceived: `Cache retrieved for key: ${cacheKey}`,
+              providerInvoked: 'In-Memory Search Cache',
+              responseStatus: 'HIT',
+              recordsProcessed: cached.result.leads.length,
+              successfulRecords: cached.result.leads.length,
+              errorMessages: [],
+              durationMs: 1
+            }
+          ]
+        };
+      }
+    }
 
     const targetQualifiedCount = Math.min(Math.max(Number(params.maxLeads) || 20, 1), 200);
     const country = (params.country || '').trim();
     const city = params.city?.trim();
     const companyName = params.companyName?.trim();
     const normalizedInputWebsite = normalizeOfficialWebsiteUrl(params.companyWebsite);
-    const jobTitles = cleanStringArray(params.jobTitles);
+    const rawJobTitles = cleanStringArray(params.jobTitles);
     const industries = cleanStringArray(params.industry || params.niche);
-    const primaryNiche = industries[0] || (jobTitles[0] ? `${jobTitles[0]} Services` : 'Business');
 
-    const filter: LeadFilter = {
-      jobTitles: jobTitles.length > 0 ? jobTitles : [primaryNiche],
+    // Stage 0: Search Query Generation & Decision-Maker Expansion
+    const queryGenStart = Date.now();
+    const expandedJobTitles = SearchQueryGenerator.expandJobTitles(
+      rawJobTitles.length > 0 ? rawJobTitles : ['Founder', 'CEO', 'Director'],
+      params.targetDecisionMakers
+    );
+
+    const generatedQueries = SearchQueryGenerator.generateSearchQueries({
+      jobTitles: expandedJobTitles,
+      industry: industries,
+      country,
+      city,
+      companyName,
+      targetDecisionMakers: params.targetDecisionMakers,
+      maxBatches: 2
+    });
+
+    pipelineTrace.push({
+      stage: 'query_expansion',
+      requestReceived: `Generate queries for ${expandedJobTitles.slice(0, 3).join(', ')} in ${country}`,
+      providerInvoked: 'SearchQueryGenerator',
+      responseStatus: 'COMPLETED',
+      recordsProcessed: generatedQueries.length,
+      successfulRecords: generatedQueries.length,
+      errorMessages: [],
+      durationMs: Date.now() - queryGenStart
+    });
+
+    const primaryNiche = industries[0] || (expandedJobTitles[0] ? `${expandedJobTitles[0]} Services` : 'Business');
+
+    const primaryFilter: LeadFilter = {
+      jobTitles: expandedJobTitles,
       industry: industries,
       country,
       city,
@@ -108,7 +203,6 @@ export class UnifiedLeadDiscoveryService {
       keywords: params.keywords
     };
 
-    const startTime = Date.now();
     let peopleCandidates: RawLead[] = [];
     let businessCandidates: RawLead[] = [];
 
@@ -120,7 +214,7 @@ export class UnifiedLeadDiscoveryService {
       businessCandidates.push({
         fullName: companyName || hostLabel,
         headline: industries[0] ? `${industries[0]} company website lookup` : 'Company website lookup',
-        currentJobTitle: jobTitles[0] || industries[0] || 'Business Contact',
+        currentJobTitle: expandedJobTitles[0] || industries[0] || 'Business Contact',
         companyName: companyName || hostLabel,
         location: [city, country].filter(Boolean).join(', ') || country || 'Global',
         profileUrl: normalizedInputWebsite,
@@ -133,78 +227,100 @@ export class UnifiedLeadDiscoveryService {
       });
     }
 
-    // Stage 1: Parallel Multi-Platform Candidate Discovery
+    // Stage 1: Parallel Candidate Discovery across providers & query batches
     const discoveryStart = Date.now();
+    const shouldRunBroadDiscovery =
+      Boolean(country) &&
+      (!normalizedInputWebsite || Boolean(industries.length > 0 || expandedJobTitles.length > 0 || companyName));
 
-    const shouldRunBroadDiscovery = Boolean(country) && (!normalizedInputWebsite || Boolean(industries.length > 0 || jobTitles.length > 0 || companyName));
+    if (shouldRunBroadDiscovery) {
+      const discoveryPromises: Array<Promise<RawLead[]>> = [];
 
-    const [peopleResult, placesResult] = shouldRunBroadDiscovery
-      ? await Promise.allSettled([
-      // 1. Wikidata Executive & Professional Search
-      (async () => {
-        try {
-          return await ServerLeadProviderService.fetchCandidateLeads(filter);
-        } catch (err: any) {
-          warnings.push(`People discovery notice: ${err?.message || 'Wikidata SPARQL lookup had no matching entries'}`);
+      // 1. Primary Wikidata Query
+      discoveryPromises.push(
+        ServerLeadProviderService.fetchCandidateLeads(primaryFilter).catch((err: any) => {
+          warnings.push(`Primary discovery notice: ${err?.message || 'Wikidata SPARQL returned no records'}`);
           return [];
-        }
-      })(),
+        })
+      );
 
-      // 2. Maps Place Discovery (SalesPilot Maps with Google Maps fallback)
-      (async () => {
-        try {
-          const salesPilotDiag = SalesPilotMapsProvider.getDiagnostics();
-          if (salesPilotDiag.endpointConfigured) {
-            const spRes = await SalesPilotMapsProvider.searchBusinesses({
-              niche: primaryNiche,
-              country,
-              city,
-              maxResults: Math.min(targetQualifiedCount * 2, 40)
-            });
-            return spRes.map((b) => SalesPilotMapsProvider.mapBusinessToRawLead(b, { niche: primaryNiche, country, city }));
-          }
+      // 2. Secondary Executive Query (if targeted decision-makers or multiple queries generated)
+      if (generatedQueries.length > 1) {
+        const secondaryFilter: LeadFilter = {
+          ...primaryFilter,
+          jobTitles: generatedQueries[1].jobTitles
+        };
+        discoveryPromises.push(
+          ServerLeadProviderService.fetchCandidateLeads(secondaryFilter).catch(() => [])
+        );
+      }
 
-          const gDiag = GoogleMapsPlacesService.getDiagnostics();
-          if (gDiag.authStatus === 'API Key Configured') {
-            const places = await GoogleMapsPlacesService.searchPlaces({
+      // 3. Optional Maps Place Discovery (Only if explicitly configured)
+      const salesPilotDiag = SalesPilotMapsProvider.getDiagnostics();
+      if (salesPilotDiag.endpointConfigured) {
+        discoveryPromises.push(
+          SalesPilotMapsProvider.searchBusinesses({
+            niche: primaryNiche,
+            country,
+            city,
+            maxResults: Math.min(targetQualifiedCount * 2, 40)
+          })
+            .then((spRes) =>
+              spRes.map((b) =>
+                SalesPilotMapsProvider.mapBusinessToRawLead(b, { niche: primaryNiche, country, city })
+              )
+            )
+            .catch((err: any) => {
+              warnings.push(`Place discovery notice: ${err?.message || 'SalesPilot Maps skipped'}`);
+              return [];
+            })
+        );
+      } else {
+        const gDiag = GoogleMapsPlacesService.getDiagnostics();
+        if (gDiag.authStatus === 'API Key Configured') {
+          discoveryPromises.push(
+            GoogleMapsPlacesService.searchPlaces({
               niche: primaryNiche,
               country,
               city,
               maxResults: Math.min(targetQualifiedCount * 2, 20)
-            });
-            return places.map((p) => ({
-              fullName: p.businessName,
-              headline: p.category || `${primaryNiche} in ${city || country}`,
-              currentJobTitle: p.category || primaryNiche,
-              companyName: p.businessName,
-              location: p.address || [city, country].filter(Boolean).join(', '),
-              profileUrl: p.website || p.googleMapsUrl || `https://maps.google.com/?cid=${p.placeId}`,
-              source: 'Google Maps Places API (New)',
-              businessWebsite: p.website,
-              businessPhone: p.phoneNumber,
-              businessAddress: p.address,
-              businessCity: city,
-              businessCountry: country,
-              latitude: p.latitude,
-              longitude: p.longitude,
-              leadType: 'business' as const
-            }));
-          }
-
-          return [];
-        } catch (err: any) {
-          warnings.push(`Place discovery notice: ${err?.message || 'Maps service skipped'}`);
-          return [];
+            })
+              .then((places) =>
+                places.map((p) => ({
+                  fullName: p.businessName,
+                  headline: p.category || `${primaryNiche} in ${city || country}`,
+                  currentJobTitle: p.category || primaryNiche,
+                  companyName: p.businessName,
+                  location: p.address || [city, country].filter(Boolean).join(', '),
+                  profileUrl: p.website || p.googleMapsUrl || `https://maps.google.com/?cid=${p.placeId}`,
+                  source: 'Google Maps Places API (New)',
+                  businessWebsite: p.website,
+                  businessPhone: p.phoneNumber,
+                  businessAddress: p.address,
+                  businessCity: city,
+                  businessCountry: country,
+                  latitude: p.latitude,
+                  longitude: p.longitude,
+                  leadType: 'business' as const
+                }))
+              )
+              .catch(() => [])
+          );
         }
-      })()
-    ])
-      : [{ status: 'fulfilled' as const, value: [] }, { status: 'fulfilled' as const, value: [] }];
+      }
 
-    if (peopleResult.status === 'fulfilled') {
-      peopleCandidates = peopleResult.value;
-    }
-    if (placesResult.status === 'fulfilled') {
-      businessCandidates = [...businessCandidates, ...placesResult.value];
+      const results = await Promise.allSettled(discoveryPromises);
+      for (const res of results) {
+        if (res.status === 'fulfilled') {
+          for (const item of res.value) {
+            if (item.leadType === 'business') {
+              businessCandidates.push(item);
+            } else {
+              peopleCandidates.push(item);
+            }
+          }
+        }
+      }
     }
 
     const totalDiscoveredCount = peopleCandidates.length + businessCandidates.length;
@@ -212,7 +328,7 @@ export class UnifiedLeadDiscoveryService {
     pipelineTrace.push({
       stage: 'candidate_discovery',
       requestReceived: `Search prospects in ${city ? `${city}, ${country}` : country}`,
-      providerInvoked: 'Wikidata SPARQL + SalesPilot/Google Maps',
+      providerInvoked: 'Wikidata SPARQL + Multi-Batch Query Engine',
       responseStatus: 'OK',
       recordsProcessed: totalDiscoveredCount,
       successfulRecords: totalDiscoveredCount,
@@ -220,7 +336,7 @@ export class UnifiedLeadDiscoveryService {
       durationMs: Date.now() - discoveryStart
     });
 
-    // Stage 2: Cross-Referencing & Intelligent Deduplication
+    // Stage 2: Cross-Referencing & Strongest-Data Merging
     const seenWebsites = new Map<string, RawLead>();
     const seenNames = new Map<string, RawLead>();
     const mergedList: RawLead[] = [];
@@ -254,22 +370,8 @@ export class UnifiedLeadDiscoveryService {
       const matchingBiz = (pDomain && seenWebsites.get(pDomain)) || (pComp && seenNames.get(pComp));
 
       if (matchingBiz) {
-        matchingBiz.fullName = person.fullName;
-        matchingBiz.currentJobTitle = person.currentJobTitle || matchingBiz.currentJobTitle;
-        matchingBiz.headline = person.headline || matchingBiz.headline;
-        if (person.linkedInProfileUrl && isGenuineLinkedInProfileUrl(person.linkedInProfileUrl)) {
-          matchingBiz.linkedInProfileUrl = person.linkedInProfileUrl;
-        }
-        if (person.instagramUsername && !matchingBiz.instagramUsername) {
-          matchingBiz.instagramUsername = person.instagramUsername;
-          matchingBiz.instagramProfileUrl = person.instagramProfileUrl;
-        }
-        if (person.businessEmail && !matchingBiz.businessEmail) {
-          matchingBiz.businessEmail = person.businessEmail;
-        }
-        if (person.businessPhone && !matchingBiz.businessPhone) {
-          matchingBiz.businessPhone = person.businessPhone;
-        }
+        const merged = mergeStrongestLeadData(matchingBiz, person);
+        Object.assign(matchingBiz, merged);
       } else {
         if (pDomain) seenWebsites.set(pDomain, person);
         if (pComp) seenNames.set(pComp, person);
@@ -277,7 +379,7 @@ export class UnifiedLeadDiscoveryService {
       }
     }
 
-    // Stage 3: Deep Website & Social Contact Enrichment
+    // Stage 3: Deep Website & Social Contact Enrichment (SSRF protected)
     const enrichStart = Date.now();
     const enrichedLeads = await LeadEnrichmentService.enrichLeadsBatch(mergedList, {
       maxLeadsToEnrich: Math.min(mergedList.length, 35),
@@ -310,9 +412,8 @@ export class UnifiedLeadDiscoveryService {
         ? 'FOUND_NOT_VERIFIED'
         : 'NOT_FOUND';
 
-      l.websiteVerificationStatus = l.businessWebsite && isValidHttpUrl(l.businessWebsite)
-        ? 'VERIFIED'
-        : 'NOT_FOUND';
+      l.websiteVerificationStatus =
+        l.businessWebsite && isValidHttpUrl(l.businessWebsite) ? 'VERIFIED' : 'NOT_FOUND';
     }
 
     pipelineTrace.push({
@@ -326,14 +427,20 @@ export class UnifiedLeadDiscoveryService {
       durationMs: Date.now() - enrichStart
     });
 
-    // Stage 4: Qualification & Deduplication Gate
+    // Stage 4: Qualification, Deduplication Gate & 0-100 Quality Scoring
     const dedupeStart = Date.now();
-    const dedupeResult = filterAndDeduplicateLeads(enrichedLeads, filter);
+    const dedupeResult = filterAndDeduplicateLeads(enrichedLeads, primaryFilter);
+
+    // Apply quality scores with breakdown to every qualifying lead
+    const scoredLeads = dedupeResult.finalUniqueLeads.map((l) =>
+      applyQualityScoreToLead(l, primaryFilter, primaryNiche)
+    );
+    dedupeResult.finalUniqueLeads = scoredLeads;
 
     pipelineTrace.push({
-      stage: 'qualification_and_deduplication',
-      requestReceived: `Qualify ${enrichedLeads.length} enriched records`,
-      providerInvoked: 'filterAndDeduplicateLeads',
+      stage: 'qualification_and_scoring',
+      requestReceived: `Qualify and score ${enrichedLeads.length} enriched records`,
+      providerInvoked: 'filterAndDeduplicateLeads + LeadQualityScorer',
       responseStatus: 'COMPLETED',
       recordsProcessed: enrichedLeads.length,
       successfulRecords: dedupeResult.finalUniqueLeads.length,
@@ -354,7 +461,7 @@ export class UnifiedLeadDiscoveryService {
       finalQualifiedCount: dedupeResult.finalUniqueLeads.length
     };
 
-    return {
+    const finalResult: UnifiedDiscoveryResult = {
       success: true,
       leads: dedupeResult.finalUniqueLeads,
       metrics,
@@ -364,5 +471,19 @@ export class UnifiedLeadDiscoveryService {
       pipelineTrace,
       warnings
     };
+
+    // Store in cache (if leads were found)
+    if (finalResult.leads.length > 0) {
+      if (SEARCH_CACHE.size >= MAX_CACHE_SIZE) {
+        UnifiedLeadDiscoveryService.clearExpiredCache();
+        if (SEARCH_CACHE.size >= MAX_CACHE_SIZE) {
+          const firstKey = SEARCH_CACHE.keys().next().value;
+          if (firstKey) SEARCH_CACHE.delete(firstKey);
+        }
+      }
+      SEARCH_CACHE.set(cacheKey, { timestamp: Date.now(), result: finalResult });
+    }
+
+    return finalResult;
   }
 }

@@ -13,6 +13,7 @@ import { googleAuthRouter } from './googleAuthRoutes';
 import { GoogleMapsPlacesService } from './googleMapsPlacesService';
 import { SalesPilotMapsProvider } from './salesPilotMapsProvider';
 import { UnifiedLeadDiscoveryService } from './unifiedLeadDiscoveryService';
+import { SearchQueryGenerator } from './searchQueryGenerator';
 import { getServerBuildVersionInfo } from '../shared/buildInfo';
 import { getConfigurableSupportInfo } from './planLimitsService';
 
@@ -297,6 +298,8 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
       companySize: rawParams.companySize,
       maxLeads: Number(rawParams.maxLeads) || 20,
       keywords: rawParams.keywords ? String(rawParams.keywords) : undefined,
+      targetDecisionMakers: Boolean(rawParams.targetDecisionMakers),
+      bypassCache: Boolean(rawParams.bypassCache),
       clientId: rawParams.clientId ? String(rawParams.clientId) : undefined,
       workspaceId: rawParams.workspaceId ? String(rawParams.workspaceId) : undefined
     });
@@ -308,6 +311,47 @@ apiRouter.post('/leads/unified-search', async (req: Request, res: Response) => {
     res.status(isTimeout ? 504 : 500).json({
       success: false,
       error: msg
+    });
+  }
+});
+
+apiRouter.post('/search/suggestions', async (req: Request, res: Response) => {
+  try {
+    const raw = req.body || {};
+    const inputTitles = Array.isArray(raw.jobTitles)
+      ? raw.jobTitles
+      : raw.jobTitles
+      ? [String(raw.jobTitles)]
+      : [];
+    const inputIndustries = Array.isArray(raw.industry)
+      ? raw.industry
+      : raw.industry
+      ? [String(raw.industry)]
+      : [];
+
+    const queries = SearchQueryGenerator.generateSearchQueries({
+      jobTitles: inputTitles,
+      industry: inputIndustries,
+      country: raw.country ? String(raw.country) : '',
+      city: raw.city ? String(raw.city) : undefined,
+      companyName: raw.companyName ? String(raw.companyName) : undefined,
+      targetDecisionMakers: Boolean(raw.targetDecisionMakers)
+    });
+
+    const expandedTitles = SearchQueryGenerator.expandJobTitles(
+      inputTitles.length > 0 ? inputTitles : ['Founder', 'CEO'],
+      Boolean(raw.targetDecisionMakers)
+    );
+
+    res.json({
+      success: true,
+      queries,
+      expandedTitles
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to generate search suggestions'
     });
   }
 });

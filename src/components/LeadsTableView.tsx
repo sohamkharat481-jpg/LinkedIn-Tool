@@ -124,6 +124,10 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickMissingFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [minQualityFilter, setMinQualityFilter] = useState<number>(0);
+  const [channelEmailOnly, setChannelEmailOnly] = useState<boolean>(false);
+  const [channelPhoneOnly, setChannelPhoneOnly] = useState<boolean>(false);
+  const [channelLinkedInOnly, setChannelLinkedInOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'dateAdded' | 'fullName' | 'companyName' | 'status' | 'relevanceScore'>('dateAdded');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
@@ -206,6 +210,20 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
             lead.followUpStatus === 'Scheduled';
         }
 
+        if (minQualityFilter > 0) {
+          const score = lead.qualityScore ?? lead.relevanceScore ?? 0;
+          if (score < minQualityFilter) return false;
+        }
+        if (channelEmailOnly && (!lead.businessEmail || lead.emailVerificationStatus !== 'VERIFIED')) {
+          return false;
+        }
+        if (channelPhoneOnly && !lead.businessPhone) {
+          return false;
+        }
+        if (channelLinkedInOnly && !lead.linkedInProfileUrl) {
+          return false;
+        }
+
         return matchesQuery && matchesStatus && matchesQuick;
       })
       .sort((a, b) => {
@@ -221,15 +239,15 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
           valA = a.status || '';
           valB = b.status || '';
         } else if (sortBy === 'relevanceScore') {
-          valA = a.relevanceScore ?? 0;
-          valB = b.relevanceScore ?? 0;
+          valA = a.qualityScore ?? a.relevanceScore ?? 0;
+          valB = b.qualityScore ?? b.relevanceScore ?? 0;
         }
 
         if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
         if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
         return 0;
       });
-  }, [leads, searchQuery, statusFilter, quickFilter, sortBy, sortOrder]);
+  }, [leads, searchQuery, statusFilter, quickFilter, minQualityFilter, channelEmailOnly, channelPhoneOnly, channelLinkedInOnly, sortBy, sortOrder]);
 
   const paginatedLeads = useMemo(() => {
     const startIndex = (currentPage - 1) * pageSize;
@@ -509,6 +527,63 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
               </button>
             );
           })}
+
+          <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
+          <select
+            value={minQualityFilter}
+            onChange={(e) => {
+              setMinQualityFilter(Number(e.target.value));
+              setCurrentPage(1);
+            }}
+            className="text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+          >
+            <option value={0}>All Scores</option>
+            <option value={80}>80+ High Quality</option>
+            <option value={60}>60+ Good</option>
+            <option value={40}>40+ Moderate</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              setChannelEmailOnly((p) => !p);
+              setCurrentPage(1);
+            }}
+            className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
+              channelEmailOnly
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Mail className="w-3 h-3" /> Verified Email
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChannelPhoneOnly((p) => !p);
+              setCurrentPage(1);
+            }}
+            className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
+              channelPhoneOnly
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Phone className="w-3 h-3" /> Phone
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChannelLinkedInOnly((p) => !p);
+              setCurrentPage(1);
+            }}
+            className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
+              channelLinkedInOnly
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Linkedin className="w-3 h-3" /> LinkedIn
+          </button>
         </div>
 
         {selectedIds.length > 0 && (
@@ -1279,16 +1354,48 @@ export const LeadsTableView: React.FC<LeadsTableViewProps> = ({
             <p className="text-slate-600">
               Prospect: <strong className="text-slate-900">{explainingLead.fullName}</strong>
             </p>
-            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-              <div className="flex justify-between font-bold text-slate-900">
-                <span>Match Score</span>
-                <span className="text-blue-600 tabular-nums">{explainingLead.relevanceScore ?? 85}%</span>
+            {explainingLead.qualityBreakdown ? (
+              <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex justify-between items-center">
+                  <span className="font-bold text-slate-800">Quality Score:</span>
+                  <span className="text-base font-black text-blue-600 tabular-nums">
+                    {explainingLead.qualityScore ?? explainingLead.relevanceScore ?? 0} / 100 ({explainingLead.qualityBreakdown.tier})
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl">
+                  {[
+                    { label: '1. Job Title', s: explainingLead.qualityBreakdown.jobTitleScore, m: 20, d: explainingLead.qualityBreakdown.jobTitleDetails },
+                    { label: '2. Industry', s: explainingLead.qualityBreakdown.industryScore, m: 15, d: explainingLead.qualityBreakdown.industryDetails },
+                    { label: '3. Company', s: explainingLead.qualityBreakdown.companyScore, m: 10, d: explainingLead.qualityBreakdown.companyDetails },
+                    { label: '4. Location', s: explainingLead.qualityBreakdown.locationScore, m: 10, d: explainingLead.qualityBreakdown.locationDetails },
+                    { label: '5. Email', s: explainingLead.qualityBreakdown.emailScore, m: 15, d: explainingLead.qualityBreakdown.emailDetails },
+                    { label: '6. Phone', s: explainingLead.qualityBreakdown.phoneScore, m: 10, d: explainingLead.qualityBreakdown.phoneDetails },
+                    { label: '7. Website', s: explainingLead.qualityBreakdown.websiteScore, m: 10, d: explainingLead.qualityBreakdown.websiteDetails },
+                    { label: '8. LinkedIn', s: explainingLead.qualityBreakdown.linkedInScore, m: 5, d: explainingLead.qualityBreakdown.linkedInDetails },
+                    { label: '9. Completeness', s: explainingLead.qualityBreakdown.completenessScore, m: 5, d: explainingLead.qualityBreakdown.completenessDetails }
+                  ].map((row) => (
+                    <div key={row.label} className="p-2.5">
+                      <div className="flex justify-between text-xs font-semibold">
+                        <span>{row.label}</span>
+                        <span className="font-mono text-slate-700">{row.s} / {row.m} pts</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{row.d}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <p className="text-slate-600 leading-relaxed">
-                {explainingLead.relevanceExplanation ||
-                  'Calculated from verified job role relevance, company website activity, contact email/phone availability, and social profile presence.'}
-              </p>
-            </div>
+            ) : (
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex justify-between font-bold text-slate-900">
+                  <span>Match Score</span>
+                  <span className="text-blue-600 tabular-nums">{explainingLead.relevanceScore ?? 85}%</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  {explainingLead.relevanceExplanation ||
+                    'Calculated from verified job role relevance, company website activity, contact email/phone availability, and social profile presence.'}
+                </p>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setExplainingLead(null)}

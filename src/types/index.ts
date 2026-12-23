@@ -42,6 +42,29 @@ export interface RelevanceBreakdown {
   details: string[];
 }
 
+export interface LeadQualityBreakdown {
+  jobTitleScore: number;
+  jobTitleDetails: string;
+  industryScore: number;
+  industryDetails: string;
+  companyScore: number;
+  companyDetails: string;
+  locationScore: number;
+  locationDetails: string;
+  emailScore: number;
+  emailDetails: string;
+  phoneScore: number;
+  phoneDetails: string;
+  websiteScore: number;
+  websiteDetails: string;
+  linkedInScore: number;
+  linkedInDetails: string;
+  completenessScore: number;
+  completenessDetails: string;
+  totalScore: number;
+  tier: 'High' | 'Medium' | 'Low' | 'Needs Review';
+}
+
 export interface RawLead {
   fullName: string;
   headline: string;
@@ -101,6 +124,8 @@ export interface RawLead {
   relevanceScore?: number;
   relevanceExplanation?: string;
   relevanceBreakdown?: RelevanceBreakdown;
+  qualityScore?: number;
+  qualityBreakdown?: LeadQualityBreakdown;
   b2bClassification?: B2BLeadClassification;
   isDeceased?: boolean;
   dateOfDeath?: string;
@@ -212,6 +237,8 @@ export interface LeadRecord {
   relevanceScore?: number;
   relevanceExplanation?: string;
   relevanceBreakdown?: RelevanceBreakdown;
+  qualityScore?: number;
+  qualityBreakdown?: LeadQualityBreakdown;
   b2bClassification?: B2BLeadClassification;
   isDeceased?: boolean;
   dateOfDeath?: string;

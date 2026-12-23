@@ -122,6 +122,7 @@ interface LeadFinderViewProps {
       companySize?: string[];
       maxLeads: number;
       keywords?: string;
+      targetDecisionMakers?: boolean;
     },
     targetClient: Client
   ) => Promise<{
@@ -234,6 +235,16 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
   const [unifiedCompanyWebsite, setUnifiedCompanyWebsite] = useState('');
   const [unifiedCompanySize, setUnifiedCompanySize] = useState<CompanySizeRange[]>([]);
   const [unifiedMaxLeads, setUnifiedMaxLeads] = useState<number>(defaultMaxLeads);
+  const [unifiedTargetDecisionMakers, setUnifiedTargetDecisionMakers] = useState<boolean>(true);
+  const [selectedLeadForBreakdown, setSelectedLeadForBreakdown] = useState<RawLead | null>(null);
+
+  // Result Filtering State for discovered prospects
+  const [resultSearchText, setResultSearchText] = useState('');
+  const [resultMinQuality, setResultMinQuality] = useState(0);
+  const [resultEmailOnly, setResultEmailOnly] = useState(false);
+  const [resultPhoneOnly, setResultPhoneOnly] = useState(false);
+  const [resultLinkedInOnly, setResultLinkedInOnly] = useState(false);
+  const [resultInstagramOnly, setResultInstagramOnly] = useState(false);
 
   // Local Business Discovery Mode state
   const [bizNiche, setBizNiche] = useState('Dental Clinic');
@@ -576,7 +587,8 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
             companyName: unifiedCompanyName.trim() || undefined,
             companyWebsite: unifiedCompanyWebsite.trim() || undefined,
             companySize: unifiedCompanySize.length > 0 ? unifiedCompanySize : undefined,
-            maxLeads: unifiedMaxLeads
+            maxLeads: unifiedMaxLeads,
+            targetDecisionMakers: unifiedTargetDecisionMakers
           },
           activeClient
         );
@@ -940,6 +952,26 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+
+            {/* Decision Maker Discovery Toggle */}
+            <div className="md:col-span-2 p-3 bg-blue-50/70 border border-blue-100 rounded-xl flex items-center justify-between">
+              <div>
+                <label htmlFor="unified-decision-makers" className="text-xs font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer">
+                  <span>Target Executive Decision Makers</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-600 text-white font-medium">Recommended</span>
+                </label>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Automatically prioritize Founders, CEOs, Managing Directors, VPs, and Marketing Heads for outreach.
+                </p>
+              </div>
+              <input
+                id="unified-decision-makers"
+                type="checkbox"
+                checked={unifiedTargetDecisionMakers}
+                onChange={(e) => setUnifiedTargetDecisionMakers(e.target.checked)}
+                className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
+              />
             </div>
           </div>
 
@@ -1509,120 +1541,232 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                 </div>
               </div>
 
-              {/* Clean Customer Results List */}
-              {leads.length > 0 && (
-                <div className="space-y-3 pt-2">
-                  <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Discovered Prospects ({leads.length})
-                  </h4>
-                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                        <tr>
-                          <th className="py-2.5 px-3">Contact / Company</th>
-                          <th className="py-2.5 px-3">Channels</th>
-                          <th className="py-2.5 px-3">Email &amp; Phone</th>
-                          <th className="py-2.5 px-3">Website</th>
-                          <th className="py-2.5 px-3">Location</th>
-                          <th className="py-2.5 px-3">Source</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {leads.slice(0, 25).map((lead, idx) => {
-                          const igUser = lead.instagramUsername || extractInstagramUsername(undefined, lead.instagramProfileUrl);
-                          const igUrl = lead.instagramProfileUrl || (igUser ? `https://www.instagram.com/${igUser}/` : '');
-                          const igOnly = isInstagramOnlyLead(lead);
+              {/* Clean Customer Results List with Advanced Filtering & Quality Scoring */}
+              {leads.length > 0 && (() => {
+                const displayedLeads = leads.filter((lead) => {
+                  if (resultSearchText.trim()) {
+                    const term = resultSearchText.toLowerCase().trim();
+                    const haystack = `${lead.fullName} ${lead.companyName || ''} ${lead.currentJobTitle || ''} ${lead.location || ''}`.toLowerCase();
+                    if (!haystack.includes(term)) return false;
+                  }
+                  const score = lead.qualityScore ?? lead.relevanceScore ?? 0;
+                  if (resultMinQuality > 0 && score < resultMinQuality) {
+                    return false;
+                  }
+                  if (resultEmailOnly && (!lead.businessEmail || lead.emailVerificationStatus !== 'VERIFIED')) {
+                    return false;
+                  }
+                  if (resultPhoneOnly && !lead.businessPhone) {
+                    return false;
+                  }
+                  if (resultLinkedInOnly && !lead.linkedInProfileUrl) {
+                    return false;
+                  }
+                  if (resultInstagramOnly && !lead.instagramUsername && !lead.instagramProfileUrl) {
+                    return false;
+                  }
+                  return true;
+                });
 
-                          return (
-                            <tr key={`${lead.profileUrl}-${idx}`} className="hover:bg-slate-50/70">
-                              <td className="py-2.5 px-3">
-                                <div className="font-semibold text-slate-900">{lead.fullName}</div>
-                                <div className="text-[11px] text-slate-500">
-                                  {lead.companyName || '—'} {lead.currentJobTitle ? `• ${lead.currentJobTitle}` : ''}
-                                </div>
-                                {igOnly && (
-                                  <span className="inline-block mt-0.5 text-[10px] font-medium text-pink-700">
-                                    Instagram-only prospect
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 space-y-1">
-                                {lead.linkedInProfileUrl && (
-                                  <div>
-                                    <a
-                                      href={lead.linkedInProfileUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-blue-600 hover:underline font-medium"
-                                    >
-                                      <Linkedin className="w-3 h-3" /> LinkedIn
-                                    </a>
+                return (
+                  <div className="space-y-3 pt-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                          Discovered Prospects
+                        </h4>
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold tabular-nums">
+                          Showing {displayedLeads.length} of {leads.length}
+                        </span>
+                      </div>
+
+                      {/* Advanced Result Filter Controls */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          placeholder="Filter results..."
+                          value={resultSearchText}
+                          onChange={(e) => setResultSearchText(e.target.value)}
+                          className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-blue-500 w-36"
+                        />
+                        <select
+                          value={resultMinQuality}
+                          onChange={(e) => setResultMinQuality(Number(e.target.value))}
+                          className="text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        >
+                          <option value={0}>All Quality Scores</option>
+                          <option value={80}>Top Tier (80+ High)</option>
+                          <option value={60}>Good (60+ Score)</option>
+                          <option value={40}>Moderate (40+ Score)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setResultEmailOnly((prev) => !prev)}
+                          className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                            resultEmailOnly ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Mail className="w-3 h-3" /> Verified Email
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setResultPhoneOnly((prev) => !prev)}
+                          className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                            resultPhoneOnly ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Phone className="w-3 h-3" /> Phone
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setResultLinkedInOnly((prev) => !prev)}
+                          className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                            resultLinkedInOnly ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Linkedin className="w-3 h-3" /> LinkedIn
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                          <tr>
+                            <th className="py-2.5 px-3">Contact / Company</th>
+                            <th className="py-2.5 px-3">Quality Score</th>
+                            <th className="py-2.5 px-3">Channels & Verification</th>
+                            <th className="py-2.5 px-3">Email &amp; Phone</th>
+                            <th className="py-2.5 px-3">Website</th>
+                            <th className="py-2.5 px-3">Location</th>
+                            <th className="py-2.5 px-3">Source</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {displayedLeads.slice(0, 30).map((lead, idx) => {
+                            const igUser = lead.instagramUsername || extractInstagramUsername(undefined, lead.instagramProfileUrl);
+                            const igUrl = lead.instagramProfileUrl || (igUser ? `https://www.instagram.com/${igUser}/` : '');
+                            const igOnly = isInstagramOnlyLead(lead);
+                            const qScore = lead.qualityScore ?? lead.relevanceScore ?? 50;
+                            const qTier = lead.qualityBreakdown?.tier || (qScore >= 80 ? 'High' : qScore >= 60 ? 'Medium' : qScore >= 40 ? 'Low' : 'Review');
+
+                            return (
+                              <tr key={`${lead.profileUrl}-${idx}`} className="hover:bg-slate-50/70">
+                                <td className="py-2.5 px-3">
+                                  <div className="font-semibold text-slate-900">{lead.fullName}</div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {lead.companyName || '—'} {lead.currentJobTitle ? `• ${lead.currentJobTitle}` : ''}
                                   </div>
-                                )}
-                                {igUser && (
-                                  <div>
-                                    <a
-                                      href={igUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-pink-600 hover:underline font-medium"
-                                    >
-                                      <Instagram className="w-3 h-3" /> @{igUser}
-                                    </a>
-                                  </div>
-                                )}
-                                {!lead.linkedInProfileUrl && !igUser && <span className="text-slate-400">—</span>}
-                              </td>
-                              <td className="py-2.5 px-3 space-y-0.5 font-mono text-[11px]">
-                                {lead.businessEmail && (
-                                  <div className="flex items-center gap-1 text-slate-800">
-                                    <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                                    <span className="truncate max-w-[160px]">{lead.businessEmail}</span>
-                                  </div>
-                                )}
-                                {lead.businessPhone && (
-                                  <div className="flex items-center gap-1 text-slate-600">
-                                    <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                                    <span>{lead.businessPhone}</span>
-                                  </div>
-                                )}
-                                {!lead.businessEmail && !lead.businessPhone && <span className="text-slate-400">—</span>}
-                              </td>
-                              <td className="py-2.5 px-3">
-                                {lead.businessWebsite ? (
-                                  <a
-                                    href={lead.businessWebsite}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-blue-600 hover:underline inline-flex items-center gap-1 truncate max-w-[150px]"
+                                  {igOnly && (
+                                    <span className="inline-block mt-0.5 text-[10px] font-medium text-pink-700">
+                                      Instagram-only prospect
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedLeadForBreakdown(lead)}
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer hover:opacity-90 transition-all flex items-center gap-1.5 tabular-nums ${
+                                      qScore >= 80
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : qScore >= 60
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : qScore >= 40
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                                    }`}
+                                    title="Click to view 9-dimension quality score breakdown"
                                   >
-                                    <span>{lead.businessWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
-                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                                  </a>
-                                ) : (
-                                  <span className="text-slate-400">—</span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-600">
-                                <span className="inline-flex items-center gap-1">
-                                  <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                                  {lead.location || lead.businessCountry || '—'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-600">
-                                <div>{lead.source || 'Discovery'}</div>
-                                <div className="text-[10px] text-emerald-700 font-semibold">
-                                  {lead.b2bClassification || 'Verified'}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                                    <span>{qScore}/100</span>
+                                    <span className="text-[10px] font-semibold">{qTier}</span>
+                                  </button>
+                                </td>
+                                <td className="py-2.5 px-3 space-y-1">
+                                  <div className="flex flex-wrap gap-1">
+                                    {lead.emailVerificationStatus === 'VERIFIED' && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        <ShieldCheck className="w-2.5 h-2.5" /> MX Verified
+                                      </span>
+                                    )}
+                                    {lead.phoneVerificationStatus === 'VERIFIED' && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                                        <Phone className="w-2.5 h-2.5" /> Valid E.164
+                                      </span>
+                                    )}
+                                    {lead.linkedInProfileUrl && (
+                                      <a
+                                        href={lead.linkedInProfileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200 hover:underline"
+                                      >
+                                        <Linkedin className="w-2.5 h-2.5" /> LinkedIn
+                                      </a>
+                                    )}
+                                    {igUser && (
+                                      <a
+                                        href={igUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-pink-50 text-pink-700 border border-pink-200 hover:underline"
+                                      >
+                                        <Instagram className="w-2.5 h-2.5" /> @{igUser}
+                                      </a>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 space-y-0.5 font-mono text-[11px]">
+                                  {lead.businessEmail && (
+                                    <div className="flex items-center gap-1 text-slate-800">
+                                      <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                                      <span className="truncate max-w-[160px]">{lead.businessEmail}</span>
+                                    </div>
+                                  )}
+                                  {lead.businessPhone && (
+                                    <div className="flex items-center gap-1 text-slate-600">
+                                      <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                                      <span>{lead.businessPhone}</span>
+                                    </div>
+                                  )}
+                                  {!lead.businessEmail && !lead.businessPhone && <span className="text-slate-400">—</span>}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {lead.businessWebsite ? (
+                                    <a
+                                      href={lead.businessWebsite}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 hover:underline inline-flex items-center gap-1 truncate max-w-[150px]"
+                                    >
+                                      <span>{lead.businessWebsite.replace(/^https?:\/\/(www\.)?/, '')}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                    </a>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">
+                                  <span className="inline-flex items-center gap-1">
+                                    <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                                    {lead.location || lead.businessCountry || '—'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">
+                                  <div>{lead.source || 'Discovery'}</div>
+                                  <div className="text-[10px] text-emerald-700 font-semibold">
+                                    {lead.b2bClassification || 'Verified'}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Instagram Profiles Summary Table */}
               {(() => {
@@ -1777,6 +1921,100 @@ export const LeadFinderView: React.FC<LeadFinderViewProps> = ({
                   className="min-h-[40px] flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-xl cursor-pointer"
                 >
                   Open Client Leads <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {/* 0-100 Lead Quality Score Breakdown Modal */}
+      {selectedLeadForBreakdown && (() => {
+        const lead = selectedLeadForBreakdown;
+        const score = lead.qualityScore ?? lead.relevanceScore ?? 0;
+        const breakdown = lead.qualityBreakdown;
+        const tier = breakdown?.tier || (score >= 80 ? 'High' : score >= 60 ? 'Medium' : score >= 40 ? 'Low' : 'Needs Review');
+
+        const criteriaList = [
+          { name: '1. Job Title Relevance', score: breakdown?.jobTitleScore ?? 0, max: 20, details: breakdown?.jobTitleDetails || 'Evaluated role designation and decision-maker status' },
+          { name: '2. Industry & Niche', score: breakdown?.industryScore ?? 0, max: 15, details: breakdown?.industryDetails || 'Evaluated industry and business niche alignment' },
+          { name: '3. Company Affiliation', score: breakdown?.companyScore ?? 0, max: 10, details: breakdown?.companyDetails || 'Verified company name and organization record' },
+          { name: '4. Location Relevance', score: breakdown?.locationScore ?? 0, max: 10, details: breakdown?.locationDetails || 'Evaluated country and city geographic targeting' },
+          { name: '5. Email Deliverability', score: breakdown?.emailScore ?? 0, max: 15, details: breakdown?.emailDetails || 'Evaluated DNS MX record and website extraction' },
+          { name: '6. Phone Validation', score: breakdown?.phoneScore ?? 0, max: 10, details: breakdown?.phoneDetails || 'Evaluated international E.164 phone formatting' },
+          { name: '7. Official Website', score: breakdown?.websiteScore ?? 0, max: 10, details: breakdown?.websiteDetails || 'Verified company web domain and reachability' },
+          { name: '8. LinkedIn Profile', score: breakdown?.linkedInScore ?? 0, max: 5, details: breakdown?.linkedInDetails || 'Verified direct LinkedIn profile link' },
+          { name: '9. Data Completeness', score: breakdown?.completenessScore ?? 0, max: 5, details: breakdown?.completenessDetails || 'Evaluated contact channel availability across channels' }
+        ];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto space-y-4">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">{lead.fullName}</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {lead.companyName || 'Organization'} • {lead.currentJobTitle || 'Professional'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLeadForBreakdown(null)}
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Total Score Header */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-semibold text-slate-500">Lead Quality Score</div>
+                  <div className="text-2xl font-black text-slate-900 tabular-nums">
+                    {score} <span className="text-sm font-semibold text-slate-500">/ 100</span>
+                  </div>
+                </div>
+                <span className={`px-3 py-1 rounded-full text-xs font-bold ${
+                  score >= 80
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : score >= 60
+                    ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                    : score >= 40
+                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                }`}>
+                  {tier} Quality
+                </span>
+              </div>
+
+              {/* 9 Dimensions Breakdown */}
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Transparent Score Breakdown
+                </h4>
+                <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden">
+                  {criteriaList.map((crit) => (
+                    <div key={crit.name} className="p-3 bg-white hover:bg-slate-50/50">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-800">{crit.name}</span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                          {crit.score} / {crit.max} pts
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                        {crit.details}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSelectedLeadForBreakdown(null)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Close Breakdown
                 </button>
               </div>
             </div>

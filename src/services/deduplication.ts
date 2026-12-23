@@ -8,10 +8,12 @@ import {
 } from '../types';
 import {
   extractInstagramHandleFromUrl,
+  isGenuineLinkedInProfileUrl,
   isOfficialBusinessWebsiteUrl,
   normalizeInstagramProfileUrl,
   sanitizeInstagramUsername
 } from './leadNormalizer';
+import { applyQualityScoreToLead } from './leadQualityScorer';
 
 export function normalizeLinkedInUrl(url: string): string {
   if (!url || typeof url !== 'string') return '';
@@ -60,6 +62,120 @@ export function generatePersonCompositeKey(lead: RawLead): string {
   const normUrl = normalizeProfileUrl(lead.profileUrl);
   const normAddress = (lead.businessAddress || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return `${normName}_${normCompany}_${normUrl || normAddress}`;
+}
+
+export function normalizeEmailKey(email?: string): string {
+  if (!email || typeof email !== 'string') return '';
+  const trimmed = email.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : '';
+}
+
+export function normalizePhoneKey(phone?: string): string {
+  if (!phone || typeof phone !== 'string') return '';
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 7 ? digits : '';
+}
+
+export function normalizeDomainKey(url?: string): string {
+  if (!url || typeof url !== 'string') return '';
+  try {
+    const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
+    return parsed.hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Merges two duplicate lead records preserving the strongest, most verified source-backed data
+ */
+export function mergeStrongestLeadData(existing: RawLead, incoming: RawLead): RawLead {
+  const merged = { ...existing };
+
+  // Email: prefer VERIFIED email, or non-empty over empty
+  if (!merged.businessEmail && incoming.businessEmail) {
+    merged.businessEmail = incoming.businessEmail;
+    merged.emailVerificationStatus = incoming.emailVerificationStatus;
+    merged.emailSourceUrl = incoming.emailSourceUrl;
+  } else if (
+    merged.businessEmail &&
+    incoming.businessEmail &&
+    incoming.emailVerificationStatus === 'VERIFIED' &&
+    merged.emailVerificationStatus !== 'VERIFIED'
+  ) {
+    merged.businessEmail = incoming.businessEmail;
+    merged.emailVerificationStatus = 'VERIFIED';
+    merged.emailSourceUrl = incoming.emailSourceUrl || merged.emailSourceUrl;
+  }
+
+  // Phone: prefer VERIFIED phone, or E.164 over unformatted, or non-empty
+  if (!merged.businessPhone && incoming.businessPhone) {
+    merged.businessPhone = incoming.businessPhone;
+    merged.phoneVerificationStatus = incoming.phoneVerificationStatus;
+  } else if (
+    merged.businessPhone &&
+    incoming.businessPhone &&
+    incoming.phoneVerificationStatus === 'VERIFIED' &&
+    merged.phoneVerificationStatus !== 'VERIFIED'
+  ) {
+    merged.businessPhone = incoming.businessPhone;
+    merged.phoneVerificationStatus = 'VERIFIED';
+  }
+
+  // Website: prefer verified or official website over missing
+  if (!merged.businessWebsite && incoming.businessWebsite) {
+    merged.businessWebsite = incoming.businessWebsite;
+    merged.websiteVerificationStatus = incoming.websiteVerificationStatus;
+  } else if (
+    incoming.websiteVerificationStatus === 'VERIFIED' &&
+    merged.websiteVerificationStatus !== 'VERIFIED'
+  ) {
+    merged.websiteVerificationStatus = 'VERIFIED';
+  }
+
+  // LinkedIn: prefer genuine personal profile URL over company or missing
+  if (!merged.linkedInProfileUrl && incoming.linkedInProfileUrl) {
+    merged.linkedInProfileUrl = incoming.linkedInProfileUrl;
+    merged.linkedInVerificationStatus = incoming.linkedInVerificationStatus;
+  } else if (
+    incoming.linkedInProfileUrl &&
+    isGenuineLinkedInProfileUrl(incoming.linkedInProfileUrl) &&
+    (!merged.linkedInProfileUrl || !isGenuineLinkedInProfileUrl(merged.linkedInProfileUrl))
+  ) {
+    merged.linkedInProfileUrl = incoming.linkedInProfileUrl;
+    merged.linkedInVerificationStatus = 'VERIFIED';
+  }
+
+  // Instagram: preserve username and verified status
+  if (!merged.instagramUsername && incoming.instagramUsername) {
+    merged.instagramUsername = incoming.instagramUsername;
+    merged.instagramProfileUrl = incoming.instagramProfileUrl;
+    merged.instagramVerificationStatus = incoming.instagramVerificationStatus;
+    merged.instagramProfileStatus = incoming.instagramProfileStatus;
+  } else if (
+    incoming.instagramVerificationStatus === 'Verified' &&
+    merged.instagramVerificationStatus !== 'Verified'
+  ) {
+    merged.instagramVerificationStatus = 'Verified';
+  }
+
+  // Location: fill in if missing
+  if (!merged.businessCity && incoming.businessCity) merged.businessCity = incoming.businessCity;
+  if (!merged.businessCountry && incoming.businessCountry) merged.businessCountry = incoming.businessCountry;
+  if ((!merged.location || merged.location === 'Global') && incoming.location) merged.location = incoming.location;
+
+  // Title / headline: prefer more specific role
+  if ((!merged.currentJobTitle || merged.currentJobTitle === 'Business Contact') && incoming.currentJobTitle) {
+    merged.currentJobTitle = incoming.currentJobTitle;
+  }
+
+  // Socials: combine unique social URLs
+  const socialSet = new Set([...(merged.otherSocialUrls || []), ...(incoming.otherSocialUrls || [])]);
+  if (socialSet.size > 0) {
+    merged.otherSocialUrls = Array.from(socialSet);
+  }
+
+  return merged;
 }
 
 export function isInstagramOnlyLead(lead: RawLead | Record<string, any>): boolean {
@@ -415,6 +531,8 @@ export function filterAndDeduplicateLeads(
       perLeadDiagnostics[entry.origIdx].exactRejectionReason = 'duplicate';
       if (rawLead.leadType === 'business') duplicateBusinessesRemoved++;
       else duplicateProfilesRemoved++;
+      const existingEntry = uniqueUrlLeadsMap.get(dedupeKey)!;
+      existingEntry.lead = mergeStrongestLeadData(existingEntry.lead, normalizedLead);
     } else {
       uniqueUrlLeadsMap.set(dedupeKey, { lead: normalizedLead, origIdx: entry.origIdx });
     }
@@ -432,12 +550,16 @@ export function filterAndDeduplicateLeads(
       perLeadDiagnostics[entry.origIdx].exactRejectionReason = 'duplicate';
       if (lead.leadType === 'business') duplicateBusinessesRemoved++;
       else duplicatePeopleRemoved++;
+      const existingLead = uniquePeopleMap.get(compositeKey)!;
+      uniquePeopleMap.set(compositeKey, mergeStrongestLeadData(existingLead, lead));
     } else {
       uniquePeopleMap.set(compositeKey, lead);
     }
   }
 
-  const finalUniqueLeads = Array.from(uniquePeopleMap.values());
+  const finalUniqueLeads = Array.from(uniquePeopleMap.values()).map((l) =>
+    applyQualityScoreToLead(l, _filters)
+  );
   const totalDuplicatesRemoved = duplicateProfilesRemoved + duplicatePeopleRemoved + duplicateBusinessesRemoved;
 
   exclusionBreakdown.totalExcluded =

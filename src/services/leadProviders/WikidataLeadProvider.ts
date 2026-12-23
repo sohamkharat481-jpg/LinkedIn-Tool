@@ -6,7 +6,7 @@ import { hasVerifiedContactEvidence, isOfficialBusinessWebsiteUrl } from '../lea
 const SOURCE_NAME = 'Wikidata SPARQL Query Service';
 const PRIMARY_TIMEOUT_MS = 15000;
 const FALLBACK_TIMEOUT_MS = 10000;
-const USER_AGENT = 'LinkedInLeadFinder/1.0 (https://github.com/sohamkharat481-jpg/LinkedIn-Tool; contact@example.com)';
+const USER_AGENT = 'LinkedInLeadFinder/1.0 (https://github.com/sohamkharat481-jpg/LinkedIn-Tool; sohamkharat481@gmail.com)';
 
 // Verified Wikidata QIDs for human occupations and leadership positions
 export const OCCUPATION_MAP: Record<string, string[]> = {

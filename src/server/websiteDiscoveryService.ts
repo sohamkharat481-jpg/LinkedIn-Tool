@@ -31,7 +31,7 @@ export interface DiscoveredWebsiteResult {
 }
 
 const WIKIDATA_UA =
-  'LinkedInLeadFinder/1.0 (https://github.com/sohamkharat481-jpg/LinkedIn-Tool; contact@example.com)';
+  'LinkedInLeadFinder/1.0 (https://github.com/sohamkharat481-jpg/LinkedIn-Tool; sohamkharat481@gmail.com)';
 
 const RESERVED_IG = new Set([
   'p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'developer', 'legal',

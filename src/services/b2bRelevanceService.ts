@@ -6,6 +6,7 @@ import {
   EntityPeriod,
   RelevanceBreakdown
 } from '../types';
+import { computeLeadQualityScore } from './leadQualityScorer';
 
 export interface HistoricalDetectionResult {
   isDeceased: boolean;
@@ -332,6 +333,16 @@ export function enrichRawLead(
     clientNiche
   );
 
+  const quality = computeLeadQualityScore(
+    {
+      ...raw,
+      isDeceased: historical.isDeceased,
+      entityPeriod: historical.entityPeriod
+    },
+    filters,
+    clientNiche
+  );
+
   return {
     ...raw,
     isDeceased: historical.isDeceased,
@@ -341,6 +352,8 @@ export function enrichRawLead(
     relevanceScore: relevance.score,
     relevanceExplanation: relevance.explanation,
     relevanceBreakdown: relevance.breakdown,
+    qualityScore: quality.score,
+    qualityBreakdown: quality.breakdown,
     b2bClassification: relevance.classification,
     activeEvidence: relevance.activeEvidence
   };
@@ -374,6 +387,16 @@ export function enrichLeadRecord(
     clientNiche
   );
 
+  const quality = computeLeadQualityScore(
+    {
+      ...lead,
+      isDeceased: historical.isDeceased,
+      entityPeriod: historical.entityPeriod
+    },
+    filters,
+    clientNiche
+  );
+
   return {
     ...lead,
     isDeceased: historical.isDeceased,
@@ -383,6 +406,8 @@ export function enrichLeadRecord(
     relevanceScore: relevance.score,
     relevanceExplanation: relevance.explanation,
     relevanceBreakdown: relevance.breakdown,
+    qualityScore: quality.score,
+    qualityBreakdown: quality.breakdown,
     b2bClassification: relevance.classification,
     activeEvidence: relevance.activeEvidence
   };
